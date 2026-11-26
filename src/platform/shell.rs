@@ -8,7 +8,7 @@ use windows::Win32::System::Registry::{
     KEY_SET_VALUE, REG_SZ,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_D,
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_A, VK_CONTROL, VK_D,
     VK_LEFT, VK_LWIN, VK_N, VK_RIGHT, VK_S, VK_SHIFT, VK_TAB, VK_V,
 };
 use windows::Win32::UI::Shell::{
@@ -44,6 +44,11 @@ pub fn toggle_show_desktop() {
 
 pub fn open_notifications_center() {
     send_key_combo(&[VK_LWIN.0, VK_N.0]);
+}
+
+/// Windows 11 Quick Settings panel (Win+A).
+pub fn open_windows_quick_settings() {
+    send_key_combo(&[VK_LWIN.0, VK_A.0]);
 }
 
 pub fn toggle_on_screen_keyboard() {

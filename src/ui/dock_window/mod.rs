@@ -333,6 +333,38 @@ pub(super) struct DockState {
     /// cursor positions and rects handed to other windows are physical pixels.
     pub(super) scale: f32,
     pub(super) pinned_tray_items: Vec<crate::platform::tray::TrayAppItem>,
+    /// Slots that just appeared (an app started, the media widget came back): they
+    /// grow / fade in while their neighbours glide apart (FLIP offsets).
+    pub(super) appear: HashMap<String, Instant>,
+    /// Slots that just went away, drawn shrinking / fading at their last position.
+    pub(super) leaving: Vec<LeavingSlot>,
+    /// Last time media was playing (the media widget hides after a short grace).
+    pub(super) media_last_playing: Option<Instant>,
+}
+
+/// A slot that left the dock and is still animating out.
+pub(super) struct LeavingSlot {
+    pub(super) slot: DockSlot,
+    /// Start of the slot along the dock axis, in screen DIPs (survives window moves).
+    pub(super) axis_pos: f32,
+    pub(super) start: Instant,
+}
+
+pub(super) const APPEAR_MS: f32 = 240.0;
+pub(super) const LEAVE_MS: f32 = 190.0;
+/// Grace period before an idle media widget hides (pauses between tracks, seeking).
+const MEDIA_IDLE_HIDE_MS: u128 = 6000;
+
+/// Visibility of a slot mid open/close transition: Some(0..1), None when settled.
+pub(super) fn transition_factor(st: &DockState, key: &str) -> Option<f32> {
+    if let Some(k) = key.strip_prefix("leave:") {
+        let l = st.leaving.iter().find(|l| l.slot.key == k)?;
+        let p = (l.start.elapsed().as_secs_f32() * 1000.0 / LEAVE_MS).clamp(0.0, 1.0);
+        return Some(1.0 - p * p); // ease-in: lingers a moment, then goes
+    }
+    let t = st.appear.get(key)?;
+    let p = (t.elapsed().as_secs_f32() * 1000.0 / APPEAR_MS).clamp(0.0, 1.0);
+    (p < 1.0).then(|| 1.0 - (1.0 - p).powi(3)) // ease-out cubic
 }
 
 /// Per-animation frame pacing statistics, logged when an animation settles.
@@ -466,6 +498,9 @@ impl DockWindow {
             width_floor: HashMap::new(),
             scale: monitor.scale_factor(),
             pinned_tray_items: Vec::new(),
+            appear: HashMap::new(),
+            leaving: Vec::new(),
+            media_last_playing: None,
         });
         let ptr = (&mut *state as *mut DockState) as isize;
         let hwnd = create_popup_window(DOCK_CLASS, "BBTaskbar Dock", phys, true, true, ptr)?;
@@ -581,6 +616,28 @@ impl DockWindow {
             self.state.last_recycle_query = Some(Instant::now());
         }
 
+        // Where every slot is on screen right now (DIPs along the dock axis), so slots
+        // that move because something appeared / went away can glide (FLIP).
+        // (rebuild_slots replaces the list wholesale, so the old one is moved, not cloned.)
+        let before: Vec<(DockSlot, f32)> = {
+            let st = &mut self.state;
+            let g = st.geometry.clone();
+            let offsets = &st.reorder_offsets;
+            std::mem::take(&mut st.slots)
+                .into_iter()
+                .map(|s| {
+                    let off = offsets.get(&s.key).copied().unwrap_or(0.0);
+                    let pos = if g.is_vertical {
+                        g.window_rect.y + s.rect.y
+                    } else {
+                        g.window_rect.x + s.rect.x
+                    } + off;
+                    (s, pos)
+                })
+                .collect()
+        };
+        let was_vertical = self.state.geometry.is_vertical;
+
         rebuild_slots(&mut self.state, running_apps, data);
 
         if autohide_hidden {
@@ -598,6 +655,7 @@ impl DockWindow {
             self.state.content_length,
         );
         layout_slots(&mut self.state);
+        begin_slot_transitions(&mut self.state, &before, was_vertical);
 
         let wr = self.state.geometry.window_rect;
         if (wr.width - old_w).abs() > 0.5 || (wr.height - old_h).abs() > 0.5 {
@@ -883,6 +941,21 @@ pub(super) fn rebuild_slots(
             {
                 continue;
             }
+            if wid == "Media" && st.settings.taskbar_widget_hide_when_paused {
+                let playing = data
+                    .media
+                    .active()
+                    .is_some_and(|m| m.status == crate::media::MediaPlaybackState::Playing);
+                if playing {
+                    st.media_last_playing = Some(Instant::now());
+                }
+                let recent = st
+                    .media_last_playing
+                    .is_some_and(|t| t.elapsed().as_millis() < MEDIA_IDLE_HIDE_MS);
+                if !playing && !recent {
+                    continue;
+                }
+            }
             let w_render = format_widget_tile(wid, data);
             let glyph = widget_glyph(&w_render.id, data);
             let columns = widget_columns(&w_render.id, data).unwrap_or_default();
@@ -967,7 +1040,7 @@ pub(super) fn rebuild_slots(
             base_len: if matches!(st.settings.edge, DockEdge::Left | DockEdge::Right) {
                 icon_slot
             } else {
-                74.0
+                80.0
             },
             rect: RectF::default(),
             scale: 1.0,
@@ -1469,6 +1542,13 @@ unsafe extern "system" fn wnd_proc(
                 o.abs() > 0.3
             });
             if !st.reorder_offsets.is_empty() || st.drag.is_some() {
+                any_active = true;
+            }
+            st.appear
+                .retain(|_, t| t.elapsed().as_secs_f32() * 1000.0 < APPEAR_MS);
+            st.leaving
+                .retain(|l| l.start.elapsed().as_secs_f32() * 1000.0 < LEAVE_MS);
+            if !st.appear.is_empty() || !st.leaving.is_empty() {
                 any_active = true;
             }
             if let Some(t) = st.bin_anim {
@@ -2039,6 +2119,63 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// After a rebuild: slots that are new grow in, slots that vanished shrink out at their
+/// old spot, and everything that shifted because of it glides from where it was.
+/// Only runs when the set of slots changed (not for every widget-width wobble).
+fn begin_slot_transitions(st: &mut DockState, before: &[(DockSlot, f32)], was_vertical: bool) {
+    if before.is_empty()
+        || st.drag.is_some()
+        || st.drag_order.is_some()
+        || was_vertical != st.geometry.is_vertical
+        || !st.settings.effective_animations_enabled()
+    {
+        return;
+    }
+    let same_set = before.len() == st.slots.len()
+        && before.iter().zip(&st.slots).all(|((a, _), b)| a.key == b.key);
+    if same_set {
+        return;
+    }
+    let g = &st.geometry;
+    let now = Instant::now();
+    let mut changed = false;
+    for s in &st.slots {
+        let new_pos = if g.is_vertical {
+            g.window_rect.y + s.rect.y
+        } else {
+            g.window_rect.x + s.rect.x
+        };
+        match before.iter().find(|(b, _)| b.key == s.key) {
+            Some((_, old_pos)) => {
+                let d = old_pos - new_pos;
+                if d.abs() > 0.5 {
+                    st.reorder_offsets.insert(s.key.clone(), d);
+                    changed = true;
+                }
+            }
+            None => {
+                st.appear.insert(s.key.clone(), now);
+                changed = true;
+            }
+        }
+    }
+    for (b, pos) in before {
+        if !st.slots.iter().any(|s| s.key == b.key) {
+            st.leaving.retain(|l| l.slot.key != b.key);
+            st.leaving.push(LeavingSlot {
+                slot: b.clone(),
+                axis_pos: *pos,
+                start: now,
+            });
+            changed = true;
+        }
+    }
+    if changed {
+        let hwnd = st.hwnd;
+        start_anim_timer(hwnd, st);
     }
 }
 

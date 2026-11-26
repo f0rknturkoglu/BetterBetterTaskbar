@@ -500,6 +500,20 @@ pub fn friendly_player_name(aumid: &str) -> String {
         "foobar2000".to_string()
     } else if lower.contains("applemusic") {
         "Apple Music".to_string()
+    } else if lower.contains("limusic") {
+        "limusic".to_string()
+    } else if lower.contains("ardia") {
+        "Dia".to_string()
+    } else if lower.contains("brave") {
+        "Brave".to_string()
+    } else if lower.contains("opera") {
+        "Opera".to_string()
+    } else if lower.contains("vivaldi") {
+        "Vivaldi".to_string()
+    } else if lower.contains("thebrowsercompany.arc") {
+        "Arc".to_string()
+    } else if lower.contains("308046b0af4a39cb") {
+        "Firefox".to_string()
     } else {
         aumid
             .split(['!', '\\', '.'])

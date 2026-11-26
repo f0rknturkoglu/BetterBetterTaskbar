@@ -419,5 +419,14 @@
   "SetBtn_open_data": "Veri Klasörü",
   "SetTitle_quit_app": "Windows Görev Çubuğunu Geri Yükle ve Çık",
   "SetSub_quit_app": "Shell_TrayWnd'yi güvenle geri yükler ve çıkar",
-  "SetBtn_quit_app": "Geri Yükle ve Çık"
+  "SetBtn_quit_app": "Geri Yükle ve Çık",
+  "GroupHotCorners": "Etkin köşeler",
+  "SetTitle_hc_mode": "Etkin Köşeler",
+  "SetSub_hc_mode": "İmleci ekran köşesinde bekletince bir eylem çalışır",
+  "SetTitle_hc_tl": "Sol üst köşe",
+  "SetTitle_hc_tr": "Sağ üst köşe",
+  "SetTitle_hc_bl": "Sol alt köşe",
+  "SetTitle_hc_br": "Sağ alt köşe",
+  "SetTitle_tm_hide_idle": "Bir Şey Çalmıyorken Gizle",
+  "SetSub_tm_hide_idle": "Çalma durunca birkaç saniye sonra kayarak gizlenir, başlayınca geri gelir"
 }

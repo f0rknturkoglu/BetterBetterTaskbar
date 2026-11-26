@@ -41,6 +41,61 @@ pub enum DockLayout {
     FullWidth,
 }
 
+/// When screen-corner actions are armed.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum HotCornersMode {
+    Off,
+    /// Only while the dock is a full-width taskbar.
+    #[default]
+    FullTaskbarOnly,
+    Always,
+}
+
+/// What resting the pointer in a screen corner does.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum HotCornerAction {
+    #[default]
+    None,
+    ShowDesktop,
+    TaskView,
+    StartMenu,
+    Launcher,
+    Notifications,
+    QuickSettings,
+    LockPc,
+}
+
+impl HotCornerAction {
+    pub const ALL: [HotCornerAction; 8] = [
+        HotCornerAction::None,
+        HotCornerAction::ShowDesktop,
+        HotCornerAction::TaskView,
+        HotCornerAction::StartMenu,
+        HotCornerAction::Launcher,
+        HotCornerAction::Notifications,
+        HotCornerAction::QuickSettings,
+        HotCornerAction::LockPc,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HotCornerAction::None => "Nothing",
+            HotCornerAction::ShowDesktop => "Show desktop",
+            HotCornerAction::TaskView => "Task View",
+            HotCornerAction::StartMenu => "Start menu",
+            HotCornerAction::Launcher => "Smart Launcher",
+            HotCornerAction::Notifications => "Notifications",
+            HotCornerAction::QuickSettings => "Quick Settings",
+            HotCornerAction::LockPc => "Lock PC",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        let i = Self::ALL.iter().position(|a| *a == self).unwrap_or(0);
+        Self::ALL[(i + 1) % Self::ALL.len()]
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum EmptySpaceDoubleClickAction {
     Off,
@@ -618,6 +673,9 @@ pub struct AppSettings {
     pub taskbar_widget_enabled: bool,
     pub taskbar_widget_auto_hide: bool,
     pub taskbar_widget_hide_completely: bool,
+    /// Hide the dock media widget while nothing is playing (after a short grace
+    /// period) and slide it back in when playback starts.
+    pub taskbar_widget_hide_when_paused: bool,
     pub taskbar_widget_fixed_width: bool,
     pub taskbar_widget_show_pause_overlay: bool,
     pub taskbar_widget_show_media_player_icon: bool,
@@ -676,6 +734,11 @@ pub struct AppSettings {
     pub dynamic_maximized_opacity: f64,
     pub hover_spotlight_enabled: bool,
     pub empty_space_double_click: EmptySpaceDoubleClickAction,
+    pub hot_corners_mode: HotCornersMode,
+    pub hot_corner_top_left: HotCornerAction,
+    pub hot_corner_top_right: HotCornerAction,
+    pub hot_corner_bottom_left: HotCornerAction,
+    pub hot_corner_bottom_right: HotCornerAction,
     pub wheel_switch_app_windows: bool,
     pub middle_click_new_instance: bool,
     pub self_healing_auto_restart: bool,
@@ -866,6 +929,7 @@ impl Default for AppSettings {
             taskbar_widget_enabled: true,
             taskbar_widget_auto_hide: false,
             taskbar_widget_hide_completely: false,
+            taskbar_widget_hide_when_paused: true,
             taskbar_widget_fixed_width: false,
             taskbar_widget_show_pause_overlay: true,
             taskbar_widget_show_media_player_icon: true,
@@ -926,6 +990,11 @@ impl Default for AppSettings {
             dynamic_maximized_opacity: 0.94,
             hover_spotlight_enabled: true,
             empty_space_double_click: EmptySpaceDoubleClickAction::ShowDesktop,
+            hot_corners_mode: HotCornersMode::FullTaskbarOnly,
+            hot_corner_top_left: HotCornerAction::TaskView,
+            hot_corner_top_right: HotCornerAction::None,
+            hot_corner_bottom_left: HotCornerAction::StartMenu,
+            hot_corner_bottom_right: HotCornerAction::ShowDesktop,
             wheel_switch_app_windows: true,
             middle_click_new_instance: true,
             self_healing_auto_restart: true,

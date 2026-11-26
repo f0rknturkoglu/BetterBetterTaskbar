@@ -87,6 +87,17 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
             }
         }
     }
+    // Slots animating out of the dock, drawn at their last on-screen position.
+    for l in &st.leaving {
+        let mut gs = l.slot.clone();
+        gs.key = format!("leave:{}", l.slot.key);
+        if g.is_vertical {
+            gs.rect.y = l.axis_pos - g.window_rect.y;
+        } else {
+            gs.rect.x = l.axis_pos - g.window_rect.x;
+        }
+        slots.push(gs);
+    }
     if let Some(ref d) = st.drag {
         if let Some(i) = slots.iter().position(|sl| sl.key == d.key) {
             let mut ds = slots.remove(i);
@@ -248,6 +259,9 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
         };
         let total_lift = (lift + bounce) * lift_dir;
         let is_hovered = st.hovered_slot_key.as_deref() == Some(slot.key.as_str());
+        // Opening / closing transition: scale about the slot centre and fade.
+        let transition = transition_factor(st, &slot.key)
+            .map(|f| push_slot_transition(&rt, dc.as_ref(), slot.rect, f));
         // Keep size/position fractional: rounding to whole pixels makes the fisheye
         // growth advance in visible 1px steps instead of a smooth curve.
         let icon_sz = g.icon_size * slot.scale as f32;
@@ -294,10 +308,10 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                     &rt,
                     st,
                     slot.rect,
-                    18.0,
+                    SYS_GLYPH,
                     0.0,
                     GlyphKind::TrayChevron,
-                    st.tokens.text_secondary,
+                    st.tokens.text_primary,
                     is_hovered,
                 );
             }
@@ -333,8 +347,8 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                     GlyphKind::Bluetooth
                 };
                 let glyphs = [wifi_glyph, vol_glyph, third_glyph];
-                let gs = 14.0f32;
-                let step = if g.is_vertical { 16.0 } else { 20.0 };
+                let gs = SYS_GLYPH;
+                let step = if g.is_vertical { 18.0 } else { 23.0 };
                 let total_span = step * (glyphs.len() as f32 - 1.0);
                 for (gi, gk) in glyphs.iter().enumerate() {
                     let off = -total_span * 0.5 + gi as f32 * step;
@@ -412,22 +426,24 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                     &rt,
                     st,
                     slot.rect,
-                    18.0,
+                    SYS_GLYPH,
                     0.0,
                     GlyphKind::ShowDesktop,
-                    st.tokens.text_secondary,
+                    st.tokens.text_primary,
                     is_hovered,
                 );
             }
             SlotKind::RecycleBin { count } => {
+                // Same size and colour as the Quick Settings glyphs next to it (it still
+                // follows the fisheye scale, so it grows with its neighbours on hover).
                 let (glyph, mut col) = if *count > 0 || st.recycle_count > 0 {
                     (GlyphKind::RecycleBinFull, st.tokens.text_primary)
                 } else {
-                    (GlyphKind::RecycleBin, st.tokens.text_secondary)
+                    (GlyphKind::RecycleBin, st.tokens.text_primary)
                 };
                 // Drop animation: a sheet of paper tumbles into the bin, the bin squashes
                 // on impact and springs back (damped), and a ripple spreads at its base.
-                let isz = icon_sz * 0.84;
+                let isz = SYS_GLYPH * slot.scale as f32;
                 let ir = RectF::new(
                     slot.rect.x + (slot.rect.width - isz) * 0.5,
                     slot.rect.y + (slot.rect.height - isz) * 0.5 - total_lift,
@@ -1108,6 +1124,9 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                     draw_two_lines(st, &rt, &font, left, card, tw, &p, secondary, align);
                 }
             }
+        }
+        if let Some(saved) = transition {
+            pop_slot_transition(&rt, dc.as_ref(), saved);
         }
     }
 
@@ -2003,6 +2022,64 @@ unsafe fn paint_media_tile(
 }
 
 /// `a` then `b` (Direct2D row-vector convention).
+/// Starts drawing a slot that is `f` (0..1) of the way into the dock: scaled about its
+/// centre and faded through an opacity layer. Returns what `pop_slot_transition` needs.
+unsafe fn push_slot_transition(
+    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    dc: Option<&ID2D1DeviceContext>,
+    r: RectF,
+    f: f32,
+) -> (Matrix3x2, bool) {
+    use windows::Win32::Graphics::Direct2D::{
+        ID2D1Layer, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_LAYER_OPTIONS1_NONE,
+        D2D1_LAYER_PARAMETERS1,
+    };
+    let mut base = Matrix3x2::default();
+    rt.GetTransform(&mut base);
+    let s = 0.45 + 0.55 * f;
+    let (cx, cy) = (r.x + r.width * 0.5, r.y + r.height * 0.5);
+    rt.SetTransform(&mat_mul(
+        &Matrix3x2 {
+            M11: s,
+            M12: 0.0,
+            M21: 0.0,
+            M22: s,
+            M31: cx * (1.0 - s),
+            M32: cy * (1.0 - s),
+        },
+        &base,
+    ));
+    let layered = if let Some(dc) = dc {
+        let params = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: d2d_rect(r.x - 40.0, r.y - 60.0, r.width + 80.0, r.height + 120.0),
+            geometricMask: std::mem::ManuallyDrop::new(None),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: f.clamp(0.0, 1.0),
+            opacityBrush: std::mem::ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+        };
+        dc.PushLayer(&params, None::<&ID2D1Layer>);
+        true
+    } else {
+        false
+    };
+    (base, layered)
+}
+
+unsafe fn pop_slot_transition(
+    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    dc: Option<&ID2D1DeviceContext>,
+    saved: (Matrix3x2, bool),
+) {
+    if saved.1 {
+        if let Some(dc) = dc {
+            dc.PopLayer();
+        }
+    }
+    rt.SetTransform(&saved.0);
+}
+
 fn mat_mul(a: &Matrix3x2, b: &Matrix3x2) -> Matrix3x2 {
     Matrix3x2 {
         M11: a.M11 * b.M11 + a.M12 * b.M21,
@@ -2015,6 +2092,10 @@ fn mat_mul(a: &Matrix3x2, b: &Matrix3x2) -> Matrix3x2 {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// One size for the small monochrome system glyphs on the right of the dock
+/// (Quick Settings cluster, tray chevron, recycle bin, Show desktop).
+const SYS_GLYPH: f32 = 16.0;
+
 unsafe fn draw_icon_slot(
     rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
     st: &DockState,

@@ -12,8 +12,8 @@ use crate::render::primitives::{
 };
 use crate::theme::{ColorRgba, ThemeTokens};
 use crate::ui::window_base::{
-    anchor_flyout_rect, compute_flyout_rect, create_popup_window, draw_text, hide_window,
-    is_cursor_over_hwnd, register_class, show_window_topmost,
+    anchor_flyout_rect, compute_flyout_rect, create_popup_window, draw_text,
+    is_cursor_over_hwnd, register_class,
 };
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
@@ -64,6 +64,10 @@ struct MediaFlyoutState {
     seek_rect: RectF,
     last_art_key: String,
     hover: Option<(f32, f32)>,
+    /// Slide distance of the open / close transition (physical px, signed).
+    slide: f32,
+    /// Detected source brand for the active session: (session key, brand).
+    brand_cache: (String, Option<crate::render::primitives::BrandMark>),
 }
 
 pub struct MediaFlyoutWindow {
@@ -99,6 +103,8 @@ impl MediaFlyoutWindow {
             seek_rect: RectF::default(),
             last_art_key: String::new(),
             hover: None,
+            slide: 10.0,
+            brand_cache: (String::new(), None),
         });
         let ptr = (&mut *state as *mut MediaFlyoutState) as isize;
         let hwnd = create_popup_window(
@@ -157,6 +163,12 @@ impl MediaFlyoutWindow {
             });
 
         let (w, h) = flyout_size(&self.state.settings);
+        // Slide toward the screen edge the flyout lives on (up from a bottom dock).
+        let from_top = match anchor {
+            Some(_) => self.state.settings.edge == crate::config::DockEdge::Top,
+            None => self.state.settings.flyout_position.is_top(),
+        };
+        self.state.slide = if from_top { -10.0 } else { 10.0 } * mon.scale_factor();
         let rect = match anchor {
             Some(a) => anchor_flyout_rect(a, monitors, self.state.settings.edge, w, h),
             None => {
@@ -188,9 +200,12 @@ impl MediaFlyoutWindow {
             self.state.tokens.is_dark,
             CornerKind::Round,
         );
-        show_window_topmost(self.hwnd, rect, false);
         unsafe {
             let _ = InvalidateRect(self.hwnd, None, false);
+        }
+        // Quick fade + slide in (re-showing an open flyout just moves it).
+        crate::ui::window_base::show_window_animated_dir(self.hwnd, rect, false, self.state.slide, 150.0);
+        unsafe {
             SetTimer(self.hwnd, TIMER_HIDE, 150, None);
         }
         rect
@@ -209,7 +224,7 @@ impl MediaFlyoutWindow {
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_HIDE);
         }
-        hide_window(self.hwnd);
+        crate::ui::window_base::hide_window_animated_dir(self.hwnd, self.state.slide * 0.6);
     }
 }
 
@@ -246,7 +261,7 @@ unsafe extern "system" fn wnd_proc(
                 if Instant::now() >= deadline {
                     let _ = KillTimer(hwnd, TIMER_HIDE);
                     st.visible = false;
-                    hide_window(hwnd);
+                    crate::ui::window_base::hide_window_animated_dir(hwnd, st.slide * 0.6);
                 }
             }
             LRESULT(0)
@@ -560,36 +575,59 @@ unsafe fn paint_media_flyout(st: &mut MediaFlyoutState) {
         st.btn_pin = RectF::new(sz.width - pad - pin_sz + 4.0, pad - 4.0, pin_sz, pin_sz);
         if st.settings.player_info_enabled && has_media {
             let multi = st.snapshot.sessions.len() > 1;
+            // Source badge (Spotify, YouTube, X, ...) instead of a bare app name. The
+            // lookup reads browser window titles, so it is cached per track.
+            let brand = active.as_ref().and_then(|a| {
+                let key = format!("{}|{}", a.id, a.title);
+                if st.brand_cache.0 != key {
+                    st.brand_cache = (key, crate::media::brands::detect(&a.id, &a.title));
+                }
+                st.brand_cache.1
+            });
+            let label = brand.map(|b| b.label().to_string()).unwrap_or(player.clone());
+            let badge = if brand.is_some() { 16.0 } else { 0.0 };
+            let lead = if brand.is_some() { badge + 6.0 } else { 0.0 };
             let pw = st
                 .ctx
-                .measure_text(&player, &font, 10.5, TextWeight::SemiBold)
-                .min(text_w - pin_sz - 30.0);
-            let chip_w = pw + if multi { 30.0 } else { 16.0 };
+                .measure_text(&label, &font, 10.5, TextWeight::SemiBold)
+                .min(text_w - pin_sz - 30.0 - lead);
+            let chip_w = lead + pw + if multi { 30.0 } else { 16.0 };
             st.btn_session_next = RectF::new(text_x - 6.0, pad - 3.0, chip_w, 20.0);
             let chip_bg = if multi && is_hover(st.btn_session_next) {
                 hover_bg
+            } else if brand.is_some() {
+                st.tokens.widget_card
             } else {
                 accent.with_alpha(0.14)
             };
-            draw_button_bg(&rt, st.btn_session_next, chip_bg, false);
+            draw_button_bg(&rt, st.btn_session_next, chip_bg, true);
+            if let Some(b) = brand {
+                crate::render::primitives::draw_brand_badge(
+                    &st.ctx.d2d_factory,
+                    &rt,
+                    RectF::new(text_x - 4.0, pad - 1.0, badge, badge),
+                    b,
+                );
+            }
+            let label_col = if brand.is_some() { fg } else { accent };
             draw_text(
                 &mut st.ctx,
                 &rt,
-                &player,
-                RectF::new(text_x + 2.0, pad - 3.0, pw + 2.0, 20.0),
+                &label,
+                RectF::new(text_x + 2.0 + lead - 2.0, pad - 3.0, pw + 2.0, 20.0),
                 &font,
                 10.5,
                 TextWeight::SemiBold,
                 TextAlign::Leading,
-                accent,
+                label_col,
             );
             if multi {
                 draw_glyph(
                     &st.ctx.d2d_factory,
                     &rt,
-                    RectF::new(text_x + pw + 6.0, pad + 1.0, 12.0, 12.0),
+                    RectF::new(text_x + lead + pw + 4.0, pad + 1.0, 12.0, 12.0),
                     GlyphKind::ChevronDown,
-                    accent,
+                    label_col,
                 );
             }
             let pinned = active.as_ref().is_some_and(|a| {

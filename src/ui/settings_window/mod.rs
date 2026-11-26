@@ -828,6 +828,18 @@ fn apply_row_click(st: &mut SettingsState, id: &str, click_frac: Option<f32>) {
             };
         }
         "all_monitors" => s.show_on_all_monitors = !s.show_on_all_monitors,
+        "hc_mode" => {
+            use crate::config::HotCornersMode;
+            s.hot_corners_mode = match s.hot_corners_mode {
+                HotCornersMode::Off => HotCornersMode::FullTaskbarOnly,
+                HotCornersMode::FullTaskbarOnly => HotCornersMode::Always,
+                HotCornersMode::Always => HotCornersMode::Off,
+            };
+        }
+        "hc_tl" => s.hot_corner_top_left = s.hot_corner_top_left.next(),
+        "hc_tr" => s.hot_corner_top_right = s.hot_corner_top_right.next(),
+        "hc_bl" => s.hot_corner_bottom_left = s.hot_corner_bottom_left.next(),
+        "hc_br" => s.hot_corner_bottom_right = s.hot_corner_bottom_right.next(),
         "cur_desktop" => s.current_desktop_only = !s.current_desktop_only,
         "weather_unit" => {
             s.weather_unit = match s.weather_unit {
@@ -881,6 +893,9 @@ fn apply_row_click(st: &mut SettingsState, id: &str, click_frac: Option<f32>) {
         "tm_enabled" => s.taskbar_widget_enabled = !s.taskbar_widget_enabled,
         "tm_ctrls" => s.taskbar_widget_controls_enabled = !s.taskbar_widget_controls_enabled,
         "tm_fixed" => s.taskbar_widget_fixed_width = !s.taskbar_widget_fixed_width,
+        "tm_hide_idle" => {
+            s.taskbar_widget_hide_when_paused = !s.taskbar_widget_hide_when_paused
+        }
         "tv_enabled" => s.taskbar_visualizer_enabled = !s.taskbar_visualizer_enabled,
         "tv_bars" => {
             if let Some(f) = click_frac {

@@ -290,6 +290,12 @@ fn is_fading_out(hwnd: HWND) -> bool {
 /// Shows a popup with a quick fade-in and an 8px rise. Re-showing a popup that is
 /// already up just moves it (no flicker); one that is fading out turns around smoothly.
 pub fn show_window_animated(hwnd: HWND, rect: RectF, activate: bool) {
+    show_window_animated_dir(hwnd, rect, activate, 8.0, 140.0);
+}
+
+/// [`show_window_animated`] with an explicit slide (`dy` physical px; negative = the
+/// popup drops in from above, for top-edge docks) and duration.
+pub fn show_window_animated_dir(hwnd: HWND, rect: RectF, activate: bool, dy: f32, dur_ms: f32) {
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
         let visible = IsWindowVisible(hwnd).as_bool();
@@ -302,7 +308,6 @@ pub fn show_window_animated(hwnd: HWND, rect: RectF, activate: bool) {
             return;
         }
         let from = if visible { current_alpha(hwnd) } else { 0.0 };
-        let dy = 8.0 * (rect.height / rect.height.max(1.0)).max(1.0);
         set_alpha(hwnd, from);
         let off = (dy * (1.0 - from)).round();
         show_window_topmost(
@@ -314,7 +319,7 @@ pub fn show_window_animated(hwnd: HWND, rect: RectF, activate: bool) {
             hwnd,
             Fade {
                 start: std::time::Instant::now(),
-                dur_ms: 140.0,
+                dur_ms,
                 from,
                 to: 1.0,
                 hide_at_end: false,
@@ -328,6 +333,11 @@ pub fn show_window_animated(hwnd: HWND, rect: RectF, activate: bool) {
 
 /// Fades a popup out (and lets it sink 6px) before hiding it.
 pub fn hide_window_animated(hwnd: HWND) {
+    hide_window_animated_dir(hwnd, 6.0);
+}
+
+/// [`hide_window_animated`] sliding `dy` physical px (negative = upward).
+pub fn hide_window_animated_dir(hwnd: HWND, dy: f32) {
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
         if !IsWindowVisible(hwnd).as_bool() || is_fading_out(hwnd) {
@@ -345,7 +355,7 @@ pub fn hide_window_animated(hwnd: HWND) {
                 hide_at_end: true,
                 x: rc.left,
                 y: rc.top,
-                dy: 6.0,
+                dy,
             },
         );
     }

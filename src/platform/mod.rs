@@ -1,5 +1,6 @@
 pub mod app_icon;
 pub mod backdrop;
+pub mod hot_corners;
 pub mod hotkeys;
 pub mod http;
 pub mod jumplist;

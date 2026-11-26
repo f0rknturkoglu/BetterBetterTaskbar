@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod brands;
 pub mod smtc;
 pub mod visualizer;
 

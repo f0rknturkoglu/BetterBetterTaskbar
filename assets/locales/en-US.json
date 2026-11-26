@@ -419,5 +419,14 @@
   "SetBtn_open_data": "Data Dir",
   "SetTitle_quit_app": "Restore Native Windows Taskbar & Quit",
   "SetSub_quit_app": "Safely restores Shell_TrayWnd and exits",
-  "SetBtn_quit_app": "Restore & Quit"
+  "SetBtn_quit_app": "Restore & Quit",
+  "GroupHotCorners": "Hot corners",
+  "SetTitle_hc_mode": "Hot Corners",
+  "SetSub_hc_mode": "Rest the pointer in a screen corner to run an action",
+  "SetTitle_hc_tl": "Top-left corner",
+  "SetTitle_hc_tr": "Top-right corner",
+  "SetTitle_hc_bl": "Bottom-left corner",
+  "SetTitle_hc_br": "Bottom-right corner",
+  "SetTitle_tm_hide_idle": "Hide When Nothing Is Playing",
+  "SetSub_tm_hide_idle": "Slides away a few seconds after playback stops, back in when it starts"
 }

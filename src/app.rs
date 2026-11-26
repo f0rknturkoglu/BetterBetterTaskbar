@@ -178,6 +178,8 @@ pub fn run_interactive(open_settings_on_start: bool) {
     let (tray_tx, tray_rx) = mpsc::channel::<TrayPopupAction>();
     let (set_tx, set_rx) = mpsc::channel::<SettingsUiAction>();
     let (hk_tx, hk_rx) = mpsc::channel::<HotkeyEvent>();
+    let (hc_tx, hc_rx) = mpsc::channel::<crate::platform::hot_corners::Corner>();
+    let hot_corners = crate::platform::hot_corners::HotCornerWorker::start(hc_tx);
     let (win_tx, win_rx) = mpsc::channel::<WindowTrackerEvent>();
     let (wx_tx, wx_rx) = mpsc::channel::<Option<WeatherSnapshot>>();
     let (smart_tx, smart_rx) = mpsc::channel::<SmartCommand>();
@@ -385,6 +387,8 @@ pub fn run_interactive(open_settings_on_start: bool) {
         tray_rx,
         set_rx,
         hk_rx,
+        hc_rx,
+        hot_corners,
         win_rx,
         wx_rx,
         viz_pending,
@@ -401,6 +405,7 @@ pub fn run_interactive(open_settings_on_start: bool) {
         ai_rx,
     });
 
+    state.configure_hot_corners();
     state.refresh_all(true);
 
     unsafe {
@@ -510,6 +515,8 @@ struct AppController {
     tray_rx: Receiver<TrayPopupAction>,
     set_rx: Receiver<SettingsUiAction>,
     hk_rx: Receiver<HotkeyEvent>,
+    hc_rx: Receiver<crate::platform::hot_corners::Corner>,
+    hot_corners: crate::platform::hot_corners::HotCornerWorker,
     win_rx: Receiver<WindowTrackerEvent>,
     wx_rx: Receiver<Option<WeatherSnapshot>>,
     viz_pending: Arc<std::sync::atomic::AtomicBool>,
@@ -1105,6 +1112,10 @@ impl AppController {
             }
         }
 
+        while let Ok(corner) = self.hc_rx.try_recv() {
+            self.run_hot_corner(corner);
+        }
+
         while let Ok(hk) = self.hk_rx.try_recv() {
             match hk {
                 HotkeyEvent::ToggleLauncher => {
@@ -1638,7 +1649,86 @@ impl AppController {
         {
             self.sync_monitors_and_docks();
         }
+        self.configure_hot_corners();
         self.refresh_all(false);
+    }
+
+    /// Without an Audio widget the volume OSD sits where Windows puts its own: centred
+    /// on the screen, just off the (horizontal) dock. Returns a thin anchor at that spot.
+    fn osd_center_anchor(&self) -> Option<RectF> {
+        use crate::config::DockEdge;
+        if matches!(self.settings.edge, DockEdge::Left | DockEdge::Right) {
+            return None;
+        }
+        let bar = self.docks.first()?.bar_screen_rect();
+        let (bx, by) = (bar.x + bar.width * 0.5, bar.y + bar.height * 0.5);
+        let mon = self
+            .monitors
+            .iter()
+            .find(|m| m.bounds.contains(bx, by))
+            .or_else(|| self.monitors.first())?;
+        let cx = mon.bounds.x + mon.bounds.width * 0.5;
+        Some(RectF::new(cx - 1.0, bar.y, 2.0, bar.height))
+    }
+
+    /// Arms the screen corners that have an action (see `platform::hot_corners`).
+    fn configure_hot_corners(&mut self) {
+        use crate::config::{HotCornerAction, HotCornersMode};
+        let s = &self.settings;
+        let active = match s.hot_corners_mode {
+            HotCornersMode::Off => false,
+            HotCornersMode::Always => true,
+            HotCornersMode::FullTaskbarOnly => s.layout == crate::config::DockLayout::FullWidth,
+        };
+        let mut mask = 0u8;
+        if active {
+            for (bit, a) in [
+                (1u8, s.hot_corner_top_left),
+                (2, s.hot_corner_top_right),
+                (4, s.hot_corner_bottom_left),
+                (8, s.hot_corner_bottom_right),
+            ] {
+                if a != HotCornerAction::None {
+                    mask |= bit;
+                }
+            }
+        }
+        let bounds: Vec<RectF> = self.monitors.iter().map(|m| m.bounds).collect();
+        self.hot_corners.configure(&bounds, mask);
+    }
+
+    fn run_hot_corner(&mut self, corner: crate::platform::hot_corners::Corner) {
+        use crate::config::HotCornerAction;
+        use crate::platform::hot_corners::Corner;
+        // Never fire over a fullscreen game / video.
+        if is_fullscreen_app_running(std::process::id()) {
+            return;
+        }
+        let action = match corner {
+            Corner::TopLeft => self.settings.hot_corner_top_left,
+            Corner::TopRight => self.settings.hot_corner_top_right,
+            Corner::BottomLeft => self.settings.hot_corner_bottom_left,
+            Corner::BottomRight => self.settings.hot_corner_bottom_right,
+        };
+        match action {
+            HotCornerAction::None => {}
+            HotCornerAction::ShowDesktop => crate::platform::shell::toggle_show_desktop(),
+            HotCornerAction::TaskView => crate::platform::shell::open_task_view(),
+            HotCornerAction::StartMenu => crate::platform::shell::open_windows_start(),
+            HotCornerAction::Notifications => {
+                crate::platform::shell::open_notifications_center()
+            }
+            HotCornerAction::QuickSettings => {
+                crate::platform::shell::open_windows_quick_settings()
+            }
+            HotCornerAction::LockPc => crate::platform::shell::lock_workstation(),
+            HotCornerAction::Launcher => {
+                let idx = monitor_with_cursor(&self.monitors);
+                if let (Some(ref mut l), Some(mon)) = (&mut self.launcher, self.monitors.get(idx)) {
+                    l.toggle(mon, &self.settings, &self.tokens);
+                }
+            }
+        }
     }
 
     fn apply_flashing_state(&mut self) {
@@ -2337,7 +2427,8 @@ impl AppController {
         self.audio_anchor = self
             .docks
             .iter()
-            .find_map(|d| d.slot_anchor("widget:Audio"));
+            .find_map(|d| d.slot_anchor("widget:Audio"))
+            .or_else(|| self.osd_center_anchor());
         for (i, isl) in self.islands.iter_mut().enumerate() {
             if let Some(mon) = self.monitors.get(i) {
                 isl.update(mon, &data_ctx, &self.tokens, fs_active, desktop_fg);
@@ -2421,6 +2512,7 @@ unsafe extern "system" fn ctrl_wnd_proc(
         WM_DISPLAYCHANGE => {
             app.monitors = enumerate_monitors();
             app.sync_monitors_and_docks();
+            app.configure_hot_corners();
             if app.settings.replace_native_taskbar {
                 TaskbarReplacementSession::enforce_hidden();
             }

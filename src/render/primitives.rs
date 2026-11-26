@@ -1607,3 +1607,217 @@ pub unsafe fn draw_button_bg(rt: &ID2D1RenderTarget, rect: RectF, color: ColorRg
         rt.FillRoundedRectangle(&rr, &br);
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// Media source brand badges
+//
+// Small circular badges that identify where media is playing (Spotify, YouTube, ...).
+// They are simplified vector marks drawn on the same 24-unit grid as the glyphs above,
+// so they stay crisp at every DPI without bundling bitmap assets.
+// ---------------------------------------------------------------------------------------
+
+/// A recognisable media source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrandMark {
+    Spotify,
+    AppleMusic,
+    YouTube,
+    YouTubeMusic,
+    X,
+    Facebook,
+    Instagram,
+    SoundCloud,
+    Twitch,
+    Netflix,
+    Deezer,
+    Tidal,
+    AmazonMusic,
+    Vlc,
+    Limusic,
+}
+
+impl BrandMark {
+    pub fn label(self) -> &'static str {
+        match self {
+            BrandMark::Spotify => "Spotify",
+            BrandMark::AppleMusic => "Apple Music",
+            BrandMark::YouTube => "YouTube",
+            BrandMark::YouTubeMusic => "YouTube Music",
+            BrandMark::X => "X",
+            BrandMark::Facebook => "Facebook",
+            BrandMark::Instagram => "Instagram",
+            BrandMark::SoundCloud => "SoundCloud",
+            BrandMark::Twitch => "Twitch",
+            BrandMark::Netflix => "Netflix",
+            BrandMark::Deezer => "Deezer",
+            BrandMark::Tidal => "TIDAL",
+            BrandMark::AmazonMusic => "Amazon Music",
+            BrandMark::Vlc => "VLC",
+            BrandMark::Limusic => "limusic",
+        }
+    }
+
+    /// Badge background colour.
+    pub fn color(self) -> ColorRgba {
+        let hex = match self {
+            BrandMark::Spotify => "#FF1ED760",
+            BrandMark::AppleMusic => "#FFFA2D48",
+            BrandMark::YouTube | BrandMark::YouTubeMusic => "#FFFF0033",
+            BrandMark::X | BrandMark::Netflix | BrandMark::Tidal => "#FF0F0F0F",
+            BrandMark::Facebook => "#FF0866FF",
+            BrandMark::Instagram => "#FFE4405F",
+            BrandMark::SoundCloud => "#FFFF5500",
+            BrandMark::Twitch => "#FF9146FF",
+            BrandMark::Deezer => "#FFA238FF",
+            BrandMark::AmazonMusic => "#FF1C2A3A",
+            BrandMark::Vlc => "#FFFF8800",
+            BrandMark::Limusic => "#FF171A1F",
+        };
+        ColorRgba::from_hex(hex).unwrap_or(ColorRgba::new(0.4, 0.4, 0.4, 1.0))
+    }
+}
+
+/// Draws a round brand badge centred in `rect`.
+///
+/// # Safety
+/// `factory` and `rt` must be valid Direct2D objects on the active UI thread.
+pub unsafe fn draw_brand_badge(
+    factory: &ID2D1Factory1,
+    rt: &ID2D1RenderTarget,
+    rect: RectF,
+    mark: BrandMark,
+) {
+    let Some(mut p) = Pen::new(factory, rt, rect, mark.color()) else {
+        return;
+    };
+    p.fill_circle(12.0, 12.0, 12.0);
+    let white = ColorRgba::new(1.0, 1.0, 1.0, 1.0);
+    p.set_color(white);
+    match mark {
+        BrandMark::Spotify => {
+            p.set_color(ColorRgba::new(0.07, 0.07, 0.07, 1.0));
+            for (y0, y1, x0, x1, w) in [
+                (9.4f32, 10.4f32, 6.0f32, 18.0f32, 2.3f32),
+                (12.7, 13.5, 6.9, 17.1, 1.9),
+                (15.8, 16.4, 7.7, 16.0, 1.6),
+            ] {
+                p.sw = w * p.k;
+                let mid = (x0 + x1) * 0.5;
+                p.path(false, true, |b| {
+                    b.m(x0, y0, false);
+                    b.q(mid, y0 - 2.6, x1, y1);
+                });
+            }
+        }
+        BrandMark::AppleMusic => {
+            p.fill_circle(9.2, 16.4, 2.3);
+            p.fill_circle(15.6, 15.0, 2.3);
+            p.sw = 1.6 * p.k;
+            p.line(11.3, 16.2, 11.3, 7.9);
+            p.line(17.7, 14.8, 17.7, 6.4);
+            p.fill_poly(&[(10.5, 7.6), (18.5, 5.8), (18.5, 8.6), (10.5, 10.4)], 0.4);
+        }
+        BrandMark::YouTube => {
+            // The badge is the red "screen"; a white rounded rect reads too heavy at
+            // 16px, so only the play triangle is knocked out in white.
+            p.fill_poly(&[(9.6, 7.6), (17.0, 12.0), (9.6, 16.4)], 1.0);
+        }
+        BrandMark::YouTubeMusic => {
+            p.sw = 1.5 * p.k;
+            p.circle(12.0, 12.0, 6.4);
+            p.fill_poly(&[(10.3, 9.2), (15.0, 12.0), (10.3, 14.8)], 0.6);
+        }
+        BrandMark::X => {
+            p.sw = 2.0 * p.k;
+            p.line(7.4, 6.8, 16.6, 17.2);
+            p.sw = 1.2 * p.k;
+            p.line(16.6, 6.8, 7.4, 17.2);
+        }
+        BrandMark::Facebook => {
+            p.sw = 2.4 * p.k;
+            p.path(false, true, |b| {
+                b.m(13.2, 24.0, false);
+                b.l(13.2, 10.6);
+                b.q(13.2, 7.4, 16.6, 7.4);
+            });
+            p.sw = 2.0 * p.k;
+            p.line(10.0, 12.6, 16.4, 12.6);
+        }
+        BrandMark::Instagram => {
+            p.sw = 1.6 * p.k;
+            p.rrect(6.4, 6.4, 11.2, 11.2, 3.6);
+            p.circle(12.0, 12.0, 2.7);
+            p.fill_circle(15.4, 8.6, 0.85);
+        }
+        BrandMark::SoundCloud => {
+            p.fill_circle(14.6, 12.6, 3.4);
+            p.fill_circle(11.3, 13.4, 2.4);
+            p.fill_rrect(9.4, 13.0, 9.6, 3.2, 1.6);
+            p.sw = 1.1 * p.k;
+            for x in [5.2f32, 6.6, 8.0] {
+                p.line(x, 12.6, x, 16.0);
+            }
+        }
+        BrandMark::Twitch => {
+            p.sw = 1.5 * p.k;
+            p.poly(
+                &[(7.2, 6.2), (17.6, 6.2), (17.6, 13.2), (14.6, 16.2), (11.8, 16.2), (9.8, 18.2), (9.8, 16.2), (7.2, 16.2)],
+                0.6,
+                true,
+            );
+            p.line(11.6, 9.2, 11.6, 12.2);
+            p.line(14.4, 9.2, 14.4, 12.2);
+        }
+        BrandMark::Netflix => {
+            p.set_color(ColorRgba::from_hex("#FFE50914").unwrap_or(white));
+            p.fill_poly(&[(8.6, 6.4), (10.9, 6.4), (10.9, 17.6), (8.6, 17.6)], 0.2);
+            p.fill_poly(&[(13.1, 6.4), (15.4, 6.4), (15.4, 17.6), (13.1, 17.6)], 0.2);
+            p.fill_poly(&[(8.6, 6.4), (10.9, 6.4), (15.4, 17.6), (13.1, 17.6)], 0.2);
+        }
+        BrandMark::Deezer => {
+            for (i, h) in [3.0f32, 5.0, 8.0, 6.0, 4.0].iter().enumerate() {
+                let x = 5.6 + i as f32 * 2.7;
+                p.fill_rrect(x, 17.0 - h, 2.0, *h, 0.6);
+            }
+        }
+        BrandMark::Tidal => {
+            for (cx, cy) in [(8.4f32, 10.0f32), (12.0, 10.0), (15.6, 10.0), (12.0, 13.6)] {
+                p.fill_poly(&[(cx, cy - 1.8), (cx + 1.8, cy), (cx, cy + 1.8), (cx - 1.8, cy)], 0.2);
+            }
+        }
+        BrandMark::AmazonMusic => {
+            p.set_color(ColorRgba::from_hex("#FF25D1DA").unwrap_or(white));
+            p.fill_circle(10.0, 14.0, 2.1);
+            p.sw = 1.5 * p.k;
+            p.line(11.9, 14.0, 11.9, 6.8);
+            p.line(11.9, 6.8, 15.2, 8.2);
+            p.set_color(ColorRgba::from_hex("#FFFF9900").unwrap_or(white));
+            p.path(false, true, |b| {
+                b.m(6.6, 17.6, false);
+                b.q(12.0, 20.4, 17.4, 17.4);
+            });
+        }
+        BrandMark::Limusic => {
+            // Lime open ring with play arrows around a red note (the limusic logo).
+            let lime = ColorRgba::from_hex("#FF72E02A").unwrap_or(white);
+            let red = ColorRgba::from_hex("#FFF2234B").unwrap_or(white);
+            p.set_color(lime);
+            p.sw = 1.7 * p.k;
+            p.arc(12.0, 12.4, 7.6, 30.0, 255.0);
+            p.fill_poly(&[(6.9, 8.4), (10.6, 10.0), (7.4, 12.0)], 0.5);
+            p.fill_poly(&[(14.2, 15.4), (17.6, 13.2), (17.4, 16.9)], 0.5);
+            p.set_color(red);
+            p.fill_circle(11.4, 14.3, 2.7);
+            p.sw = 1.6 * p.k;
+            p.line(13.4, 14.0, 13.4, 6.4);
+            p.fill_poly(&[(13.0, 5.8), (17.2, 7.6), (17.2, 10.0), (13.0, 8.4)], 0.6);
+        }
+        BrandMark::Vlc => {
+            p.fill_poly(&[(12.0, 5.6), (16.4, 16.4), (7.6, 16.4)], 1.0);
+            p.fill_rrect(6.4, 16.0, 11.2, 2.4, 1.0);
+            p.set_color(mark.color());
+            p.sw = 1.3 * p.k;
+            p.line(10.0, 11.0, 14.0, 11.0);
+        }
+    }
+}

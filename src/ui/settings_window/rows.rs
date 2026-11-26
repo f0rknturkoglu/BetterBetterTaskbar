@@ -5,6 +5,14 @@ use crate::config::Localization;
 use crate::theme::ThemeManager;
 use crate::widgets::WIDGET_CATALOG;
 
+fn hot_corners_mode_label(m: crate::config::HotCornersMode) -> &'static str {
+    match m {
+        crate::config::HotCornersMode::Off => "Off",
+        crate::config::HotCornersMode::FullTaskbarOnly => "Full taskbar only",
+        crate::config::HotCornersMode::Always => "Always",
+    }
+}
+
 /// Card heading (and its order inside the page) for a row id. UI grouping only.
 pub(super) fn row_group(loc: &Localization, id: &str) -> (u8, String) {
     if id.starts_with("themepack:") {
@@ -55,6 +63,9 @@ pub(super) fn row_group(loc: &Localization, id: &str) -> (u8, String) {
         "autohide" | "all_monitors" | "cur_desktop" => {
             (2, loc.get_or("GroupVisibility", "Visibility").into())
         }
+        "hc_mode" | "hc_tl" | "hc_tr" | "hc_bl" | "hc_br" => {
+            (3, loc.get_or("GroupHotCorners", "Hot corners").into())
+        }
         "txt_weather_city" | "weather_unit" => (0, loc.get_or("WidgetWeather", "Weather").into()),
         "txt_world_clocks" | "txt_sun_coords" | "txt_crypto" | "txt_currency" | "txt_github"
         | "txt_ical" => (1, loc.get_or("GroupDataSources", "Data sources").into()),
@@ -74,7 +85,7 @@ pub(super) fn row_group(loc: &Localization, id: &str) -> (u8, String) {
             (1, loc.get_or("GroupIndicators", "Indicators").into())
         }
         "nu_enabled" | "nu_acrylic" => (0, loc.get_or("NavNextUp", "Up Next flyout").into()),
-        "tm_enabled" | "tm_ctrls" | "tm_fixed" => {
+        "tm_enabled" | "tm_ctrls" | "tm_fixed" | "tm_hide_idle" => {
             (0, loc.get_or("WidgetMedia", "Media widget").into())
         }
         "tv_enabled" | "tv_bars" | "tv_centered" => (
@@ -484,6 +495,39 @@ pub(super) fn build_rows_for_state(st: &SettingsState) -> Vec<SettingRow> {
                 s.current_desktop_only,
                 "cur_desktop",
             ),
+            SettingRow::cycle(
+                loc.get_or("SetTitle_hc_mode", "Hot Corners"),
+                loc.get_or(
+                    "SetSub_hc_mode",
+                    "Rest the pointer in a screen corner to run an action",
+                ),
+                hot_corners_mode_label(s.hot_corners_mode),
+                "hc_mode",
+            ),
+            SettingRow::cycle(
+                loc.get_or("SetTitle_hc_tl", "Top-left corner"),
+                "",
+                s.hot_corner_top_left.label(),
+                "hc_tl",
+            ),
+            SettingRow::cycle(
+                loc.get_or("SetTitle_hc_tr", "Top-right corner"),
+                "",
+                s.hot_corner_top_right.label(),
+                "hc_tr",
+            ),
+            SettingRow::cycle(
+                loc.get_or("SetTitle_hc_bl", "Bottom-left corner"),
+                "",
+                s.hot_corner_bottom_left.label(),
+                "hc_bl",
+            ),
+            SettingRow::cycle(
+                loc.get_or("SetTitle_hc_br", "Bottom-right corner"),
+                "",
+                s.hot_corner_bottom_right.label(),
+                "hc_br",
+            ),
         ],
     );
 
@@ -815,6 +859,15 @@ pub(super) fn build_rows_for_state(st: &SettingsState) -> Vec<SettingRow> {
                 ),
                 s.taskbar_widget_fixed_width,
                 "tm_fixed",
+            ),
+            SettingRow::toggle(
+                loc.get_or("SetTitle_tm_hide_idle", "Hide When Nothing Is Playing"),
+                loc.get_or(
+                    "SetSub_tm_hide_idle",
+                    "Slides away a few seconds after playback stops, back in when it starts",
+                ),
+                s.taskbar_widget_hide_when_paused,
+                "tm_hide_idle",
             ),
             SettingRow::toggle(
                 loc.get_or("SetTitle_tv_enabled", "Enable WASAPI Audio Visualizer"),
