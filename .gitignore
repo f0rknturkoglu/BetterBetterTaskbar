@@ -1,7 +1,7 @@
 /target/
 /target_staging/
+/dist/
 *.pdb
-dist/*.log
 .vscode/
 .DS_Store
 Thumbs.db
