@@ -340,6 +340,10 @@ pub(super) struct DockState {
     pub(super) leaving: Vec<LeavingSlot>,
     /// Last time media was playing (the media widget hides after a short grace).
     pub(super) media_last_playing: Option<Instant>,
+    /// Spectrum is producing data (bars are drawn only then; their space stays).
+    pub(super) viz_live: bool,
+    /// PowerToys.exe for the Hub widget's logo (looked up once).
+    pub(super) powertoys_exe: Option<Option<String>>,
 }
 
 /// A slot that left the dock and is still animating out.
@@ -501,6 +505,8 @@ impl DockWindow {
             appear: HashMap::new(),
             leaving: Vec::new(),
             media_last_playing: None,
+            viz_live: false,
+            powertoys_exe: None,
         });
         let ptr = (&mut *state as *mut DockState) as isize;
         let hwnd = create_popup_window(DOCK_CLASS, "BBTaskbar Dock", phys, true, true, ptr)?;
@@ -713,6 +719,11 @@ impl DockWindow {
 
     pub fn bar_screen_rect(&self) -> RectF {
         self.state.geometry.bar_rect.scaled(self.state.scale)
+    }
+
+    /// Bounds of the dock's monitor in physical screen pixels.
+    pub fn monitor_bounds(&self) -> RectF {
+        self.state.monitor.bounds
     }
 
     /// Screen rect of a slot (e.g. "widget:Media"), spanning the full bar thickness so
@@ -964,10 +975,13 @@ pub(super) fn rebuild_slots(
             let media_active = is_media && active.is_some();
             let media_playing =
                 active.is_some_and(|m| m.status == crate::media::MediaPlaybackState::Playing);
-            let viz_active = is_media
-                && media_active
-                && st.settings.taskbar_visualizer_enabled
-                && data.visualizer.has_content;
+            // The visualizer's space is reserved for as long as a media session exists:
+            // tying the tile width to live audio made the whole dock jump at every
+            // silence (pause, track gap). Only the bars themselves come and go.
+            let viz_active = is_media && media_active && st.settings.taskbar_visualizer_enabled;
+            if is_media {
+                st.viz_live = data.visualizer.has_content;
+            }
             let media_layout = is_media.then_some((
                 st.settings.taskbar_widget_controls_enabled && media_active,
                 viz_active,
@@ -2135,7 +2149,10 @@ fn begin_slot_transitions(st: &mut DockState, before: &[(DockSlot, f32)], was_ve
         return;
     }
     let same_set = before.len() == st.slots.len()
-        && before.iter().zip(&st.slots).all(|((a, _), b)| a.key == b.key);
+        && before
+            .iter()
+            .zip(&st.slots)
+            .all(|((a, _), b)| a.key == b.key);
     if same_set {
         return;
     }

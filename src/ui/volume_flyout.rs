@@ -220,6 +220,7 @@ impl VolumeFlyoutWindow {
             CornerKind::Round,
         );
         show_window_topmost(self.hwnd, rect, false);
+        crate::ui::window_base::light_dismiss_watch(self.hwnd, anchor);
         unsafe {
             let _ = InvalidateRect(self.hwnd, None, false);
             SetTimer(self.hwnd, TIMER_TICK, 50, None);
@@ -243,6 +244,7 @@ impl VolumeFlyoutWindow {
 
     pub fn hide(&mut self) {
         self.state.visible = false;
+        crate::ui::window_base::light_dismiss_unwatch(self.hwnd);
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_TICK);
         }
@@ -268,6 +270,14 @@ unsafe extern "system" fn wnd_proc(
     let st = &mut *ptr;
 
     match msg {
+        m if m == crate::ui::window_base::WM_APP_LIGHT_DISMISS => {
+            if st.visible {
+                st.visible = false;
+                let _ = KillTimer(hwnd, TIMER_TICK);
+                hide_window(hwnd);
+            }
+            LRESULT(0)
+        }
         WM_TIMER if wparam.0 == TIMER_TICK => {
             let now = Instant::now();
             let dt = (now - st.last_tick).as_secs_f32() * 1000.0;

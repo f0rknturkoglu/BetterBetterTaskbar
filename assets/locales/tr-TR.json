@@ -428,5 +428,19 @@
   "SetTitle_hc_bl": "Sol alt köşe",
   "SetTitle_hc_br": "Sağ alt köşe",
   "SetTitle_tm_hide_idle": "Bir Şey Çalmıyorken Gizle",
-  "SetSub_tm_hide_idle": "Çalma durunca birkaç saniye sonra kayarak gizlenir, başlayınca geri gelir"
+  "SetSub_tm_hide_idle": "Çalma durunca birkaç saniye sonra kayarak gizlenir, başlayınca geri gelir",
+  "QsDisconnecting": "Bağlantı kesiliyor…",
+  "QsConnectingTo": "Bağlanıyor:",
+  "QsSaved": "Kayıtlı",
+  "QsSecured": "Güvenli",
+  "QsOpenNetwork": "Açık",
+  "QsDisconnect": "Bağlantıyı kes",
+  "QsConnect": "Bağlan",
+  "QsPaired": "Eşleştirilmiş",
+  "QsNoWifi": "Wi-Fi ağı bulunamadı",
+  "QsNoBt": "Eşleştirilmiş Bluetooth cihazı yok",
+  "QsOtherNetworks": "Diğer ağlar…",
+  "QsWifiSettings": "Wi-Fi ayarları",
+  "QsAddDevice": "Cihaz ekle",
+  "QsNotConnected": "Bağlı değil"
 }

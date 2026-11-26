@@ -12,8 +12,8 @@ use crate::render::primitives::{
 };
 use crate::theme::{ColorRgba, ThemeTokens};
 use crate::ui::window_base::{
-    anchor_flyout_rect, compute_flyout_rect, create_popup_window, draw_text,
-    is_cursor_over_hwnd, register_class,
+    anchor_flyout_rect, compute_flyout_rect, create_popup_window, draw_text, is_cursor_over_hwnd,
+    register_class,
 };
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
@@ -204,7 +204,16 @@ impl MediaFlyoutWindow {
             let _ = InvalidateRect(self.hwnd, None, false);
         }
         // Quick fade + slide in (re-showing an open flyout just moves it).
-        crate::ui::window_base::show_window_animated_dir(self.hwnd, rect, false, self.state.slide, 150.0);
+        crate::ui::window_base::show_window_animated_dir(
+            self.hwnd,
+            rect,
+            false,
+            self.state.slide,
+            150.0,
+        );
+        if !self.state.settings.media_flyout_always_display {
+            crate::ui::window_base::light_dismiss_watch(self.hwnd, anchor);
+        }
         unsafe {
             SetTimer(self.hwnd, TIMER_HIDE, 150, None);
         }
@@ -221,6 +230,7 @@ impl MediaFlyoutWindow {
 
     pub fn hide(&mut self) {
         self.state.visible = false;
+        crate::ui::window_base::light_dismiss_unwatch(self.hwnd);
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_HIDE);
         }
@@ -246,6 +256,14 @@ unsafe extern "system" fn wnd_proc(
     let st = &mut *ptr;
 
     match msg {
+        m if m == crate::ui::window_base::WM_APP_LIGHT_DISMISS => {
+            if !st.settings.media_flyout_always_display && st.visible {
+                st.visible = false;
+                let _ = KillTimer(hwnd, TIMER_HIDE);
+                crate::ui::window_base::hide_window_animated_dir(hwnd, st.slide * 0.6);
+            }
+            LRESULT(0)
+        }
         WM_TIMER if wparam.0 == TIMER_HIDE => {
             if st.settings.media_flyout_always_display {
                 return LRESULT(0);
@@ -584,7 +602,9 @@ unsafe fn paint_media_flyout(st: &mut MediaFlyoutState) {
                 }
                 st.brand_cache.1
             });
-            let label = brand.map(|b| b.label().to_string()).unwrap_or(player.clone());
+            let label = brand
+                .map(|b| b.label().to_string())
+                .unwrap_or(player.clone());
             let badge = if brand.is_some() { 16.0 } else { 0.0 };
             let lead = if brand.is_some() { badge + 6.0 } else { 0.0 };
             let pw = st

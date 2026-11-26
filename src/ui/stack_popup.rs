@@ -218,6 +218,7 @@ impl StackPopup {
         }
         show_window_topmost(self.hwnd, rect, true);
         force_foreground(self.hwnd);
+        crate::ui::window_base::light_dismiss_watch(self.hwnd, None);
         unsafe {
             SetTimer(self.hwnd, TIMER_ANIM, 15, None);
             let _ = InvalidateRect(self.hwnd, None, false);
@@ -237,6 +238,7 @@ fn close(st: &mut StackState) {
         unsafe {
             let _ = KillTimer(st.hwnd, TIMER_ANIM);
         }
+        crate::ui::window_base::light_dismiss_unwatch(st.hwnd);
         hide_window(st.hwnd);
     }
 }
@@ -343,7 +345,9 @@ unsafe extern "system" fn wnd_proc(
             }
             LRESULT(0)
         }
-        WM_ACTIVATE if (wparam.0 & 0xFFFF) == 0 => {
+        m if (m == WM_ACTIVATE && (wparam.0 & 0xFFFF) == 0)
+            || m == crate::ui::window_base::WM_APP_LIGHT_DISMISS =>
+        {
             close(st);
             LRESULT(0)
         }

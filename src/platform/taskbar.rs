@@ -95,6 +95,8 @@ impl TaskbarReplacementSession {
 pub struct AppBarRegistration {
     hwnd: HWND,
     registered: bool,
+    /// Last reservation handed to the shell (edge, rect), so per-refresh calls are free.
+    last: std::cell::Cell<Option<(u32, [i32; 4])>>,
 }
 
 impl AppBarRegistration {
@@ -109,32 +111,69 @@ impl AppBarRegistration {
         Self {
             hwnd,
             registered: ok,
+            last: std::cell::Cell::new(None),
         }
     }
 
-    pub fn set_position(&self, edge: DockEdge, rect: RectF) {
+    /// Reserves screen space like the native taskbar: from the bar's inner edge to the
+    /// monitor edge (so maximized windows stop exactly at the bar, whatever gap it
+    /// floats at), or nothing at all when `reserve` is false (auto-hide).
+    /// `bar` and `monitor` are physical pixels. Unchanged calls are skipped.
+    pub fn update(&self, edge: DockEdge, bar: RectF, monitor: RectF, reserve: bool) {
         if !self.registered {
             return;
         }
-        let u_edge = match edge {
-            DockEdge::Bottom => ABE_BOTTOM,
-            DockEdge::Top => ABE_TOP,
-            DockEdge::Left => ABE_LEFT,
-            DockEdge::Right => ABE_RIGHT,
+        let (ml, mt) = (monitor.x.round() as i32, monitor.y.round() as i32);
+        let (mr, mb) = (
+            monitor.right().round() as i32,
+            monitor.bottom().round() as i32,
+        );
+        let (u_edge, rc) = match edge {
+            DockEdge::Bottom => {
+                let top = if reserve { bar.y.round() as i32 } else { mb };
+                (ABE_BOTTOM, [ml, top.clamp(mt, mb), mr, mb])
+            }
+            DockEdge::Top => {
+                let bottom = if reserve {
+                    bar.bottom().round() as i32
+                } else {
+                    mt
+                };
+                (ABE_TOP, [ml, mt, mr, bottom.clamp(mt, mb)])
+            }
+            DockEdge::Left => {
+                let right = if reserve {
+                    bar.right().round() as i32
+                } else {
+                    ml
+                };
+                (ABE_LEFT, [ml, mt, right.clamp(ml, mr), mb])
+            }
+            DockEdge::Right => {
+                let left = if reserve { bar.x.round() as i32 } else { mr };
+                (ABE_RIGHT, [left.clamp(ml, mr), mt, mr, mb])
+            }
         };
+        if self.last.get() == Some((u_edge, rc)) {
+            return;
+        }
+        self.last.set(Some((u_edge, rc)));
         let mut abd = APPBARDATA {
             cbSize: std::mem::size_of::<APPBARDATA>() as u32,
             hWnd: self.hwnd,
             uEdge: u_edge,
             rc: RECT {
-                left: rect.x.round() as i32,
-                top: rect.y.round() as i32,
-                right: rect.right().round() as i32,
-                bottom: rect.bottom().round() as i32,
+                left: rc[0],
+                top: rc[1],
+                right: rc[2],
+                bottom: rc[3],
             },
             ..Default::default()
         };
         unsafe {
+            // Pass the rect through: the shell snaps it to the screen edge. (Re-deriving
+            // the edge from ABM_QUERYPOS stacks us above the hidden native taskbar's
+            // reservation and wastes ~40px.)
             SHAppBarMessage(ABM_QUERYPOS, &mut abd);
             SHAppBarMessage(ABM_SETPOS, &mut abd);
         }

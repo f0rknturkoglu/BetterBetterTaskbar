@@ -254,7 +254,12 @@ pub fn run_interactive(open_settings_on_start: bool) {
                 {
                     if settings.replace_native_taskbar {
                         let ab = AppBarRegistration::new(d.hwnd);
-                        ab.set_position(settings.edge, d.bar_screen_rect());
+                        ab.update(
+                            settings.edge,
+                            d.bar_screen_rect(),
+                            mon.bounds,
+                            settings.auto_hide == crate::config::AutoHideMode::Disabled,
+                        );
                         appbars.push(ab);
                     }
                     docks.push(d);
@@ -1279,6 +1284,7 @@ impl AppController {
                     master_muted: audio.master_muted,
                     battery_pct: self.hw_snap.battery_percent,
                     battery_charging: self.hw_snap.battery_charging,
+                    wireless: self.wireless.clone(),
                 }
             }
             "Notes" => PopoverContent::Notes {
@@ -1715,12 +1721,8 @@ impl AppController {
             HotCornerAction::ShowDesktop => crate::platform::shell::toggle_show_desktop(),
             HotCornerAction::TaskView => crate::platform::shell::open_task_view(),
             HotCornerAction::StartMenu => crate::platform::shell::open_windows_start(),
-            HotCornerAction::Notifications => {
-                crate::platform::shell::open_notifications_center()
-            }
-            HotCornerAction::QuickSettings => {
-                crate::platform::shell::open_windows_quick_settings()
-            }
+            HotCornerAction::Notifications => crate::platform::shell::open_notifications_center(),
+            HotCornerAction::QuickSettings => crate::platform::shell::open_windows_quick_settings(),
             HotCornerAction::LockPc => crate::platform::shell::lock_workstation(),
             HotCornerAction::Launcher => {
                 let idx = monitor_with_cursor(&self.monitors);
@@ -1779,7 +1781,12 @@ impl AppController {
         if self.settings.replace_native_taskbar {
             for d in &self.docks {
                 let ab = AppBarRegistration::new(d.hwnd);
-                ab.set_position(self.settings.edge, d.bar_screen_rect());
+                ab.update(
+                    self.settings.edge,
+                    d.bar_screen_rect(),
+                    d.monitor_bounds(),
+                    self.settings.auto_hide == crate::config::AutoHideMode::Disabled,
+                );
                 self._appbars.push(ab);
             }
         }
@@ -2419,6 +2426,17 @@ impl AppController {
                 (t_ctx - t_pre).as_secs_f64() * 1000.0,
                 (t_start.elapsed() - t_ctx).as_secs_f64() * 1000.0,
             ));
+        }
+        // Keep the reserved work area in step with the bar (layout / height / edge
+        // changes from Settings), like the native taskbar.
+        let reserve = self.settings.auto_hide == crate::config::AutoHideMode::Disabled;
+        for (ab, d) in self._appbars.iter().zip(self.docks.iter()) {
+            ab.update(
+                self.settings.edge,
+                d.bar_screen_rect(),
+                d.monitor_bounds(),
+                reserve,
+            );
         }
         self.media_anchor = self
             .docks

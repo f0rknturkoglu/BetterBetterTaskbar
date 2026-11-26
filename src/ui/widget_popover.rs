@@ -13,7 +13,8 @@ use crate::platform::monitors::MonitorInfoData;
 use crate::productivity::{CalendarEvent, NoteItem};
 use crate::render::engine::{d2d_color, RenderContext, TextAlign, TextWeight, WindowTarget};
 use crate::render::primitives::{
-    draw_button_bg, draw_flyout_surface, draw_glyph, draw_slider, slider_thumb_color, GlyphKind,
+    draw_button_bg, draw_flyout_surface, draw_glyph, draw_ring_meter, draw_slider,
+    slider_thumb_color, GlyphKind,
 };
 use crate::theme::{ColorRgba, ThemeTokens};
 use crate::ui::dock_window::DockAction;
@@ -37,6 +38,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const POPOVER_CLASS: &str = "BBTaskbar_WidgetPopover";
 const PAD: f32 = 16.0;
+/// Wireless battery grid (macOS Batteries widget style).
+const BATTERY_COLS: usize = 4;
+const BATTERY_CELL_H: f32 = 104.0;
 
 #[derive(Clone)]
 pub enum PopoverContent {
@@ -67,6 +71,8 @@ pub enum PopoverContent {
         master_muted: bool,
         battery_pct: Option<u8>,
         battery_charging: bool,
+        /// Battery readings, shown next to paired Bluetooth devices.
+        wireless: Vec<crate::hardware::wireless_battery::WirelessDeviceBattery>,
     },
     Notes {
         items: Vec<NoteItem>,
@@ -128,8 +134,9 @@ impl PopoverContent {
                 (350.0, 86.0 + rows * 44.0 + 58.0)
             }
             PopoverContent::BluetoothBattery { devices } => {
-                let rows = devices.len().clamp(1, 6) as f32;
-                (340.0, 86.0 + rows * 44.0 + 58.0)
+                // Grid of battery rings, up to four per row (two rows max).
+                let rows = devices.len().clamp(1, 8).div_ceil(BATTERY_COLS) as f32;
+                (340.0, 52.0 + rows * BATTERY_CELL_H + 58.0)
             }
             PopoverContent::AiLimits { quotas } => {
                 let rows = quotas
@@ -171,6 +178,155 @@ struct PopoverState {
     qs_volume_rect: RectF,
     qs_mute_rect: RectF,
     qs_dragging: Option<u8>,
+    /// Quick Settings page: QS_MAIN tiles, QS_WIFI network list, QS_BT device list.
+    qs_page: u8,
+    qs_wifi: Vec<crate::hardware::wifi::WifiNetwork>,
+    qs_bt: Vec<crate::hardware::bluetooth_devices::BtDevice>,
+    /// List rows from the last paint (index = position in qs_wifi / qs_bt).
+    qs_rows: Vec<RectF>,
+    qs_back: RectF,
+    /// "Connecting to …" while a background connect / disconnect runs.
+    qs_status: Option<String>,
+}
+
+const QS_MAIN: u8 = 0;
+const QS_WIFI: u8 = 1;
+const QS_BT: u8 = 2;
+const QS_ROW_H: f32 = 46.0;
+const QS_MAX_ROWS: usize = 7;
+/// Posted by background Wi-Fi / Bluetooth work when the lists should be re-read.
+const WM_APP_QS_REFRESH: u32 = 0x8000 + 120;
+const TIMER_QS_RESCAN: usize = 0x51;
+
+/// Window size for the current content (Quick Settings subpages size to their list).
+fn popover_size(st: &PopoverState) -> (f32, f32) {
+    match (&st.content, st.qs_page) {
+        (Some(PopoverContent::QuickSettings { .. }), QS_WIFI) => {
+            let rows = st.qs_wifi.len().clamp(1, QS_MAX_ROWS) as f32;
+            (360.0, 50.0 + rows * QS_ROW_H + 64.0)
+        }
+        (Some(PopoverContent::QuickSettings { .. }), QS_BT) => {
+            let rows = st.qs_bt.len().clamp(1, QS_MAX_ROWS) as f32;
+            (360.0, 50.0 + rows * QS_ROW_H + 64.0)
+        }
+        (Some(c), _) => c.size(),
+        (None, _) => (320.0, 300.0),
+    }
+}
+
+/// Re-applies the window size / position after the content or page changed.
+fn relayout(st: &mut PopoverState) {
+    let (w, h) = popover_size(st);
+    let rect = anchor_flyout_rect(st.anchor, &st.monitors, st.settings.edge, w, h);
+    if let Some(ref mut t) = st.target {
+        t.resize(w as u32, h as u32);
+    }
+    show_window_topmost(st.hwnd, rect, false);
+    unsafe {
+        let _ = InvalidateRect(st.hwnd, None, false);
+    }
+}
+
+fn reload_qs_lists(st: &mut PopoverState) {
+    match st.qs_page {
+        QS_WIFI => st.qs_wifi = crate::hardware::wifi::list(),
+        QS_BT => st.qs_bt = crate::hardware::bluetooth_devices::list_paired(),
+        _ => {}
+    }
+}
+
+fn set_qs_page(st: &mut PopoverState, page: u8) {
+    st.qs_page = page;
+    st.qs_status = None;
+    st.hover = None;
+    reload_qs_lists(st);
+    if page == QS_WIFI {
+        // Show the cached list now; a fresh scan lands a couple of seconds later.
+        crate::hardware::wifi::scan();
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::SetTimer(st.hwnd, TIMER_QS_RESCAN, 2500, None);
+        }
+    }
+    relayout(st);
+}
+
+/// Runs `work` off the UI thread, then asks the popover to re-read its lists.
+fn qs_background(st: &PopoverState, work: impl FnOnce() + Send + 'static) {
+    let h = st.hwnd.0 as isize;
+    let _ = std::thread::Builder::new()
+        .name("bt-qs-connect".into())
+        .spawn(move || {
+            work();
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    HWND(h as *mut core::ffi::c_void),
+                    WM_APP_QS_REFRESH,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+}
+
+/// Click on a network / device row.
+fn qs_row_click(st: &mut PopoverState, idx: usize) {
+    let loc = st.loc.clone();
+    if st.qs_page == QS_WIFI {
+        let Some(net) = st.qs_wifi.get(idx).cloned() else {
+            return;
+        };
+        if net.connected {
+            st.qs_status = Some(loc.get_or("QsDisconnecting", "Disconnecting…").to_string());
+            qs_background(st, move || {
+                crate::hardware::wifi::disconnect(&net);
+                std::thread::sleep(std::time::Duration::from_millis(1200));
+            });
+        } else if net.has_profile() {
+            st.qs_status = Some(format!(
+                "{} {}…",
+                loc.get_or("QsConnectingTo", "Connecting to"),
+                net.ssid
+            ));
+            qs_background(st, move || {
+                crate::hardware::wifi::connect(&net);
+                // Association + DHCP finish asynchronously; re-read once it settled.
+                std::thread::sleep(std::time::Duration::from_millis(3500));
+            });
+        } else {
+            // New network: the Windows panel handles the password prompt.
+            crate::platform::shell::open_url("ms-availablenetworks:");
+            close(st);
+            return;
+        }
+    } else if st.qs_page == QS_BT {
+        let Some(dev) = st.qs_bt.get(idx).cloned() else {
+            return;
+        };
+        if dev.is_audio {
+            let word = if dev.connected {
+                loc.get_or("QsDisconnecting", "Disconnecting…").to_string()
+            } else {
+                format!(
+                    "{} {}…",
+                    loc.get_or("QsConnectingTo", "Connecting to"),
+                    dev.name
+                )
+            };
+            st.qs_status = Some(word);
+            let (addr, connect) = (dev.address, !dev.connected);
+            qs_background(st, move || {
+                crate::hardware::bluetooth_devices::set_audio_connected(addr, connect);
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+            });
+        } else {
+            crate::platform::shell::open_url("ms-settings:bluetooth");
+            close(st);
+            return;
+        }
+    }
+    unsafe {
+        let _ = InvalidateRect(st.hwnd, None, false);
+    }
 }
 
 pub struct WidgetPopover {
@@ -209,6 +365,12 @@ impl WidgetPopover {
             qs_volume_rect: RectF::default(),
             qs_mute_rect: RectF::default(),
             qs_dragging: None,
+            qs_page: QS_MAIN,
+            qs_wifi: Vec::new(),
+            qs_bt: Vec::new(),
+            qs_rows: Vec::new(),
+            qs_back: RectF::default(),
+            qs_status: None,
         });
         let ptr = (&mut *state as *mut PopoverState) as isize;
         let hwnd = create_popup_window(
@@ -252,8 +414,15 @@ impl WidgetPopover {
         st.anchor = anchor;
         st.monitors = monitors.to_vec();
         st.adding = None;
-        let (w, h) = content.size();
+        st.qs_page = QS_MAIN;
+        st.qs_status = None;
+        if matches!(content, PopoverContent::QuickSettings { .. }) {
+            // For the tile subtitles (current network, connected device).
+            st.qs_wifi = crate::hardware::wifi::list();
+            st.qs_bt = crate::hardware::bluetooth_devices::list_paired();
+        }
         st.content = Some(content);
+        let (w, h) = popover_size(st);
         let rect = anchor_flyout_rect(anchor, monitors, settings.edge, w, h);
         if let Some(ref mut t) = st.target {
             t.resize(w as u32, h as u32);
@@ -267,6 +436,7 @@ impl WidgetPopover {
         show_window_topmost(self.hwnd, rect, true);
         force_foreground(self.hwnd);
         st.visible = true;
+        crate::ui::window_base::light_dismiss_watch(self.hwnd, Some(anchor));
         unsafe {
             let _ = InvalidateRect(self.hwnd, None, false);
         }
@@ -280,9 +450,9 @@ impl WidgetPopover {
             {
                 return;
             }
-            let old = self.state.content.as_ref().map(|c| c.size());
-            let (w, h) = content.size();
+            let old = Some(popover_size(&self.state));
             self.state.content = Some(content);
+            let (w, h) = popover_size(&self.state);
             if old != Some((w, h)) {
                 let st = &mut *self.state;
                 let rect = anchor_flyout_rect(st.anchor, &st.monitors, st.settings.edge, w, h);
@@ -310,6 +480,7 @@ fn close(st: &mut PopoverState) {
     if st.visible {
         st.visible = false;
         st.closed_at = Some((Instant::now(), st.widget_id.clone()));
+        crate::ui::window_base::light_dismiss_unwatch(st.hwnd);
         hide_window(st.hwnd);
         if let Some(t) = st.target.as_mut() {
             t.release();
@@ -334,7 +505,9 @@ unsafe extern "system" fn wnd_proc(
     }
     let st = &mut *ptr;
     match msg {
-        WM_ACTIVATE if (wparam.0 & 0xFFFF) == 0 => {
+        m if (m == WM_ACTIVATE && (wparam.0 & 0xFFFF) == 0)
+            || m == crate::ui::window_base::WM_APP_LIGHT_DISMISS =>
+        {
             close(st);
             LRESULT(0)
         }
@@ -479,6 +652,18 @@ unsafe extern "system" fn wnd_proc(
             let sc = window_scale(hwnd);
             let px = (lparam.0 & 0xFFFF) as i16 as f32 / sc;
             let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / sc;
+            if matches!(st.content, Some(PopoverContent::QuickSettings { .. }))
+                && st.qs_page != QS_MAIN
+            {
+                if st.qs_back.contains(px, py) {
+                    set_qs_page(st, QS_MAIN);
+                    return LRESULT(0);
+                }
+                if let Some(i) = st.qs_rows.iter().position(|r| r.contains(px, py)) {
+                    qs_row_click(st, i);
+                    return LRESULT(0);
+                }
+            }
             let is_todos = matches!(st.content, Some(PopoverContent::Todos { .. }));
             let is_notes = matches!(st.content, Some(PopoverContent::Notes { .. }));
             if is_todos || is_notes {
@@ -524,6 +709,11 @@ unsafe extern "system" fn wnd_proc(
                 .find(|(_, _, r)| r.contains(px, py))
                 .cloned()
             {
+                // Wi-Fi / Bluetooth tiles open their list page (Windows 11 style).
+                if action == "qsa_wifi" || action == "qsa_bt" {
+                    set_qs_page(st, if action == "qsa_wifi" { QS_WIFI } else { QS_BT });
+                    return LRESULT(0);
+                }
                 if action.starts_with("todo_")
                     || action.starts_with("note_")
                     || action.starts_with("qs_")
@@ -532,6 +722,22 @@ unsafe extern "system" fn wnd_proc(
                     return LRESULT(0);
                 }
                 run_action(st, &action);
+            }
+            LRESULT(0)
+        }
+        WM_APP_QS_REFRESH => {
+            if st.visible {
+                st.qs_status = None;
+                reload_qs_lists(st);
+                relayout(st);
+            }
+            LRESULT(0)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_TIMER if wparam.0 == TIMER_QS_RESCAN => {
+            let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(hwnd, TIMER_QS_RESCAN);
+            if st.visible && st.qs_page == QS_WIFI {
+                reload_qs_lists(st);
+                relayout(st);
             }
             LRESULT(0)
         }
@@ -561,7 +767,10 @@ fn run_action(st: &mut PopoverState, action: &str) {
         "qsa_cast" => QuickSettingsService::trigger(QuickSettingsAction::Cast),
         "qsa_airplane" => QuickSettingsService::trigger(QuickSettingsAction::AirplaneMode),
         "qsa_display" => QuickSettingsService::trigger(QuickSettingsAction::DisplaySettings),
-        a if a.starts_with("ms-settings:") || a.starts_with("http") => {
+        a if a.starts_with("ms-settings:")
+            || a.starts_with("ms-availablenetworks:")
+            || a.starts_with("http") =>
+        {
             crate::platform::shell::open_url(a)
         }
         a if a.starts_with("settings:") || a.starts_with("pt:") => {
@@ -1387,221 +1596,450 @@ unsafe fn paint(st: &mut PopoverState) {
             master_muted,
             battery_pct,
             battery_charging,
+            wireless,
         }) => {
-            text!(
-                loc.get_or("QuickSettings", "Quick Settings"),
-                RectF::new(PAD, 12.0, w - 90.0, 24.0),
-                14.0,
-                TextWeight::SemiBold,
-                TextAlign::Leading,
-                fg
-            );
-            if let Some(bp) = battery_pct {
-                let bat_str = if battery_charging {
-                    format!("{bp}% ⚡")
-                } else {
-                    format!("{bp}%")
-                };
+            if st.qs_page != QS_MAIN {
+                let wifi_page = st.qs_page == QS_WIFI;
+                // Header: back + title, status on the right while connecting.
+                let back = RectF::new(PAD - 8.0, 8.0, 30.0, 30.0);
+                st.qs_back = back;
+                if st.hover.is_some_and(|(x, y)| back.contains(x, y)) {
+                    draw_button_bg(&rt, back, st.tokens.widget_card_hover, true);
+                }
+                draw_glyph(
+                    &st.ctx.d2d_factory,
+                    &rt,
+                    RectF::new(back.x + 8.0, back.y + 8.0, 14.0, 14.0),
+                    GlyphKind::ChevronLeft,
+                    fg,
+                );
                 text!(
-                    &bat_str,
-                    RectF::new(PAD, 14.0, w, 20.0),
-                    11.5,
+                    if wifi_page {
+                        loc.get_or("Wifi", "Wi-Fi")
+                    } else {
+                        loc.get_or("Bluetooth", "Bluetooth")
+                    },
+                    RectF::new(PAD + 28.0, 10.0, w - 28.0, 26.0),
+                    14.0,
+                    TextWeight::SemiBold,
+                    TextAlign::Leading,
+                    fg
+                );
+                if let Some(s) = st.qs_status.clone() {
+                    text!(
+                        &s,
+                        RectF::new(PAD + 110.0, 12.0, w - 110.0, 22.0),
+                        11.0,
+                        TextWeight::Normal,
+                        TextAlign::Trailing,
+                        accent
+                    );
+                }
+                st.qs_rows.clear();
+                let mut y = 48.0;
+                // (title, subtitle, glyph, glyph alpha, secured, connected, hover hint)
+                let rows: Vec<(String, String, GlyphKind, f32, bool, bool, &str)> = if wifi_page {
+                    st.qs_wifi
+                        .iter()
+                        .take(QS_MAX_ROWS)
+                        .map(|n| {
+                            let sub = if n.connected {
+                                loc.get_or("Connected", "Connected")
+                            } else if n.has_profile() {
+                                loc.get_or("QsSaved", "Saved")
+                            } else if n.secured {
+                                loc.get_or("QsSecured", "Secured")
+                            } else {
+                                loc.get_or("QsOpenNetwork", "Open")
+                            };
+                            let hint = if n.connected {
+                                loc.get_or("QsDisconnect", "Disconnect")
+                            } else {
+                                loc.get_or("QsConnect", "Connect")
+                            };
+                            (
+                                n.ssid.clone(),
+                                format!("{sub} · {}%", n.signal),
+                                GlyphKind::Wifi,
+                                0.35 + 0.65 * (n.signal as f32 / 100.0),
+                                n.secured,
+                                n.connected,
+                                hint,
+                            )
+                        })
+                        .collect()
+                } else {
+                    st.qs_bt
+                        .iter()
+                        .take(QS_MAX_ROWS)
+                        .map(|d| {
+                            let low = d.name.to_lowercase();
+                            let battery = wireless.iter().find(|b| {
+                                let bl = b.name.to_lowercase();
+                                !bl.is_empty() && (bl.contains(&low) || low.contains(&bl))
+                            });
+                            let mut sub = if d.connected {
+                                loc.get_or("Connected", "Connected").to_string()
+                            } else {
+                                loc.get_or("QsPaired", "Paired").to_string()
+                            };
+                            if let Some(b) = battery {
+                                sub = format!("{sub} · {}%", b.percent);
+                            }
+                            let hint = if !d.is_audio {
+                                loc.get_or("Settings", "Settings")
+                            } else if d.connected {
+                                loc.get_or("QsDisconnect", "Disconnect")
+                            } else {
+                                loc.get_or("QsConnect", "Connect")
+                            };
+                            (
+                                d.name.clone(),
+                                sub,
+                                crate::widgets::wireless_glyph(d.kind),
+                                1.0,
+                                false,
+                                d.connected,
+                                hint,
+                            )
+                        })
+                        .collect()
+                };
+                if rows.is_empty() {
+                    text!(
+                        if wifi_page {
+                            loc.get_or("QsNoWifi", "No Wi-Fi networks found")
+                        } else {
+                            loc.get_or("QsNoBt", "No paired Bluetooth devices")
+                        },
+                        RectF::new(PAD, y + 8.0, w, 24.0),
+                        12.0,
+                        TextWeight::Normal,
+                        TextAlign::Leading,
+                        fg2
+                    );
+                }
+                for (title, sub, gk, alpha, secured, connected, hint) in rows {
+                    let r = RectF::new(PAD - 6.0, y, w + 12.0, QS_ROW_H - 4.0);
+                    let hovered = st.hover.is_some_and(|(x, yy)| r.contains(x, yy));
+                    let bg = if connected {
+                        accent.with_alpha(if hovered { 0.22 } else { 0.14 })
+                    } else if hovered {
+                        st.tokens.widget_card_hover
+                    } else {
+                        ColorRgba::new(0.0, 0.0, 0.0, 0.0)
+                    };
+                    draw_button_bg(&rt, r, bg, false);
+                    let icol = if connected { accent } else { fg };
+                    draw_glyph(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(r.x + 10.0, r.y + 11.0, 20.0, 20.0),
+                        gk,
+                        icol.with_alpha(alpha),
+                    );
+                    if secured {
+                        draw_glyph(
+                            &st.ctx.d2d_factory,
+                            &rt,
+                            RectF::new(r.x + 23.0, r.y + 23.0, 11.0, 11.0),
+                            GlyphKind::LockClosed,
+                            fg2,
+                        );
+                    }
+                    let text_w = r.width - 48.0 - if hovered { 80.0 } else { 10.0 };
+                    text!(
+                        &title,
+                        RectF::new(r.x + 42.0, r.y + 4.0, text_w, 20.0),
+                        12.5,
+                        TextWeight::SemiBold,
+                        TextAlign::Leading,
+                        fg
+                    );
+                    text!(
+                        &sub,
+                        RectF::new(r.x + 42.0, r.y + 22.0, text_w, 16.0),
+                        10.5,
+                        TextWeight::Normal,
+                        TextAlign::Leading,
+                        if connected { accent } else { fg2 }
+                    );
+                    if hovered {
+                        text!(
+                            hint,
+                            RectF::new(r.right() - 92.0, r.y, 82.0, r.height),
+                            11.0,
+                            TextWeight::SemiBold,
+                            TextAlign::Trailing,
+                            accent
+                        );
+                    }
+                    st.qs_rows.push(r);
+                    y += QS_ROW_H;
+                }
+                if wifi_page {
+                    buttons.push((
+                        loc.get_or("QsOtherNetworks", "Other networks…").into(),
+                        "ms-availablenetworks:".into(),
+                    ));
+                    buttons.push((
+                        loc.get_or("QsWifiSettings", "Wi-Fi settings").into(),
+                        "ms-settings:network-wifi".into(),
+                    ));
+                } else {
+                    buttons.push((
+                        loc.get_or("QsAddDevice", "Add device").into(),
+                        "ms-settings:connecteddevices".into(),
+                    ));
+                    buttons.push((
+                        loc.get_or("BtSettings", "Bluetooth & devices").into(),
+                        "ms-settings:bluetooth".into(),
+                    ));
+                }
+            } else {
+                text!(
+                    loc.get_or("QuickSettings", "Quick Settings"),
+                    RectF::new(PAD, 12.0, w - 90.0, 24.0),
+                    14.0,
+                    TextWeight::SemiBold,
+                    TextAlign::Leading,
+                    fg
+                );
+                if let Some(bp) = battery_pct {
+                    let bat_str = if battery_charging {
+                        format!("{bp}% ⚡")
+                    } else {
+                        format!("{bp}%")
+                    };
+                    text!(
+                        &bat_str,
+                        RectF::new(PAD, 14.0, w, 20.0),
+                        11.5,
+                        TextWeight::SemiBold,
+                        TextAlign::Trailing,
+                        fg2
+                    );
+                }
+                let cols = 2;
+                let gap = 10.0;
+                let tw = (w - gap) / cols as f32;
+                let th = 52.0;
+                let wifi_sub: String = st
+                    .qs_wifi
+                    .iter()
+                    .find(|n| n.connected)
+                    .map(|n| n.ssid.clone())
+                    .unwrap_or_else(|| {
+                        if wifi_on {
+                            loc.get_or("Connected", "Connected").to_string()
+                        } else {
+                            loc.get_or("QsNotConnected", "Not connected").to_string()
+                        }
+                    });
+                let bt_sub: String = st
+                    .qs_bt
+                    .iter()
+                    .find(|d| d.connected)
+                    .map(|d| d.name.clone())
+                    .unwrap_or_else(|| {
+                        if bt_on {
+                            loc.get_or("Ready", "Ready").to_string()
+                        } else {
+                            loc.get_or("StateOffWord", "Off").to_string()
+                        }
+                    });
+                let tiles: [(&str, &str, bool, GlyphKind, &str); 6] = [
+                    (
+                        loc.get_or("Wifi", "Wi-Fi"),
+                        "qsa_wifi",
+                        wifi_on,
+                        GlyphKind::Wifi,
+                        &wifi_sub,
+                    ),
+                    (
+                        loc.get_or("Bluetooth", "Bluetooth"),
+                        "qsa_bt",
+                        bt_on,
+                        GlyphKind::Bluetooth,
+                        &bt_sub,
+                    ),
+                    (
+                        loc.get_or("NightLight", "Night Light"),
+                        "qs_nightlight",
+                        night_light_on,
+                        GlyphKind::NightLight,
+                        if night_light_on {
+                            loc.get_or("StateOnWord", "On")
+                        } else {
+                            loc.get_or("StateOffWord", "Off")
+                        },
+                    ),
+                    (
+                        loc.get_or("Cast", "Cast"),
+                        "qsa_cast",
+                        false,
+                        GlyphKind::Cast,
+                        loc.get_or("Display", "Display"),
+                    ),
+                    (
+                        loc.get_or("DoNotDisturb", "Do Not Disturb"),
+                        "qs_dnd",
+                        dnd_on,
+                        GlyphKind::Bell,
+                        if dnd_on {
+                            loc.get_or("StateOnWord", "On")
+                        } else {
+                            loc.get_or("StateOffWord", "Off")
+                        },
+                    ),
+                    (
+                        loc.get_or("AirplaneMode", "Airplane Mode"),
+                        "qsa_airplane",
+                        false,
+                        GlyphKind::Airplane,
+                        loc.get_or("Settings", "Settings"),
+                    ),
+                ];
+                for (idx, (label, act, active, gk, sub)) in tiles.iter().enumerate() {
+                    let col = (idx % cols) as f32;
+                    let row = (idx / cols) as f32;
+                    let r = RectF::new(PAD + col * (tw + gap), 42.0 + row * (th + 8.0), tw, th);
+                    let hovered = st.hover.is_some_and(|(hx, hy)| r.contains(hx, hy));
+                    let bg = if *active {
+                        if hovered {
+                            accent.with_alpha(0.92)
+                        } else {
+                            accent.with_alpha(0.82)
+                        }
+                    } else if hovered {
+                        st.tokens.widget_card_hover
+                    } else {
+                        st.tokens.widget_card
+                    };
+                    let tcol = if *active {
+                        ColorRgba::new(1.0, 1.0, 1.0, 1.0)
+                    } else {
+                        fg
+                    };
+                    let subcol = if *active {
+                        ColorRgba::new(1.0, 1.0, 1.0, 0.85)
+                    } else {
+                        fg2
+                    };
+                    draw_button_bg(&rt, r, bg, false);
+                    draw_glyph(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(r.x + 11.0, r.y + 17.0, 18.0, 18.0),
+                        *gk,
+                        tcol,
+                    );
+                    text!(
+                        label,
+                        RectF::new(r.x + 36.0, r.y + 7.0, r.width - 42.0, 20.0),
+                        12.0,
+                        TextWeight::SemiBold,
+                        TextAlign::Leading,
+                        tcol
+                    );
+                    let has_page = *act == "qsa_wifi" || *act == "qsa_bt";
+                    let text_right = if has_page { 58.0 } else { 42.0 };
+                    text!(
+                        sub,
+                        RectF::new(r.x + 36.0, r.y + 27.0, r.width - text_right, 16.0),
+                        10.5,
+                        TextWeight::Normal,
+                        TextAlign::Leading,
+                        subcol
+                    );
+                    if has_page {
+                        // Opens the network / device list.
+                        draw_glyph(
+                            &st.ctx.d2d_factory,
+                            &rt,
+                            RectF::new(r.right() - 22.0, r.y + 19.0, 14.0, 14.0),
+                            GlyphKind::ChevronRight,
+                            subcol,
+                        );
+                    }
+                    st.buttons.push((label.to_string(), act.to_string(), r));
+                }
+
+                // Brightness & Master Volume sliders
+                let thumb = slider_thumb_color(st.tokens.is_dark);
+                let track = fg2.with_alpha(0.24);
+                let sy0 = 228.0;
+                draw_glyph(
+                    &st.ctx.d2d_factory,
+                    &rt,
+                    RectF::new(PAD + 2.0, sy0 + 4.0, 18.0, 18.0),
+                    GlyphKind::Weather,
+                    fg,
+                );
+                let b_rect = RectF::new(PAD + 28.0, sy0 + 2.0, w - 72.0, 22.0);
+                st.qs_brightness_rect = b_rect;
+                draw_slider(
+                    &rt,
+                    b_rect,
+                    (brightness_pct as f32 / 100.0).clamp(0.0, 1.0),
+                    track,
+                    accent,
+                    thumb,
+                );
+                text!(
+                    &format!("{brightness_pct}%"),
+                    RectF::new(PAD + w - 40.0, sy0 + 3.0, 40.0, 20.0),
+                    11.0,
                     TextWeight::SemiBold,
                     TextAlign::Trailing,
                     fg2
                 );
-            }
-            let cols = 2;
-            let gap = 10.0;
-            let tw = (w - gap) / cols as f32;
-            let th = 52.0;
-            let tiles: [(&str, &str, bool, GlyphKind, &str); 6] = [
-                (
-                    loc.get_or("Wifi", "Wi-Fi"),
-                    "qsa_wifi",
-                    wifi_on,
-                    GlyphKind::Wifi,
-                    if wifi_on {
-                        loc.get_or("Connected", "Connected")
-                    } else {
-                        loc.get_or("Settings", "Settings")
-                    },
-                ),
-                (
-                    loc.get_or("Bluetooth", "Bluetooth"),
-                    "qsa_bt",
-                    bt_on,
-                    GlyphKind::Bluetooth,
-                    if bt_on {
-                        loc.get_or("Ready", "Ready")
-                    } else {
-                        loc.get_or("StateOffWord", "Off")
-                    },
-                ),
-                (
-                    loc.get_or("NightLight", "Night Light"),
-                    "qs_nightlight",
-                    night_light_on,
-                    GlyphKind::NightLight,
-                    if night_light_on {
-                        loc.get_or("StateOnWord", "On")
-                    } else {
-                        loc.get_or("StateOffWord", "Off")
-                    },
-                ),
-                (
-                    loc.get_or("Cast", "Cast"),
-                    "qsa_cast",
-                    false,
-                    GlyphKind::Cast,
-                    loc.get_or("Display", "Display"),
-                ),
-                (
-                    loc.get_or("DoNotDisturb", "Do Not Disturb"),
-                    "qs_dnd",
-                    dnd_on,
-                    GlyphKind::Bell,
-                    if dnd_on {
-                        loc.get_or("StateOnWord", "On")
-                    } else {
-                        loc.get_or("StateOffWord", "Off")
-                    },
-                ),
-                (
-                    loc.get_or("AirplaneMode", "Airplane Mode"),
-                    "qsa_airplane",
-                    false,
-                    GlyphKind::Airplane,
-                    loc.get_or("Settings", "Settings"),
-                ),
-            ];
-            for (idx, (label, act, active, gk, sub)) in tiles.iter().enumerate() {
-                let col = (idx % cols) as f32;
-                let row = (idx / cols) as f32;
-                let r = RectF::new(PAD + col * (tw + gap), 42.0 + row * (th + 8.0), tw, th);
-                let hovered = st.hover.is_some_and(|(hx, hy)| r.contains(hx, hy));
-                let bg = if *active {
-                    if hovered {
-                        accent.with_alpha(0.92)
-                    } else {
-                        accent.with_alpha(0.82)
-                    }
-                } else if hovered {
-                    st.tokens.widget_card_hover
+
+                let sy1 = 264.0;
+                let mute_rect = RectF::new(PAD - 2.0, sy1, 26.0, 26.0);
+                st.qs_mute_rect = mute_rect;
+                let vol_glyph = if master_muted || master_volume <= 0.01 {
+                    GlyphKind::Muted
+                } else if master_volume < 0.45 {
+                    GlyphKind::SpeakerLow
                 } else {
-                    st.tokens.widget_card
+                    GlyphKind::Speaker
                 };
-                let tcol = if *active {
-                    ColorRgba::new(1.0, 1.0, 1.0, 1.0)
-                } else {
-                    fg
-                };
-                let subcol = if *active {
-                    ColorRgba::new(1.0, 1.0, 1.0, 0.85)
-                } else {
-                    fg2
-                };
-                draw_button_bg(&rt, r, bg, false);
                 draw_glyph(
                     &st.ctx.d2d_factory,
                     &rt,
-                    RectF::new(r.x + 11.0, r.y + 17.0, 18.0, 18.0),
-                    *gk,
-                    tcol,
+                    RectF::new(PAD + 2.0, sy1 + 4.0, 18.0, 18.0),
+                    vol_glyph,
+                    if master_muted { st.tokens.warning } else { fg },
+                );
+                let v_rect = RectF::new(PAD + 28.0, sy1 + 2.0, w - 72.0, 22.0);
+                st.qs_volume_rect = v_rect;
+                draw_slider(
+                    &rt,
+                    v_rect,
+                    master_volume.clamp(0.0, 1.0),
+                    track,
+                    if master_muted { fg2 } else { accent },
+                    thumb,
                 );
                 text!(
-                    label,
-                    RectF::new(r.x + 36.0, r.y + 7.0, r.width - 42.0, 20.0),
-                    12.0,
+                    &format!("{:.0}%", (master_volume * 100.0).round()),
+                    RectF::new(PAD + w - 40.0, sy1 + 3.0, 40.0, 20.0),
+                    11.0,
                     TextWeight::SemiBold,
-                    TextAlign::Leading,
-                    tcol
+                    TextAlign::Trailing,
+                    fg2
                 );
-                text!(
-                    sub,
-                    RectF::new(r.x + 36.0, r.y + 27.0, r.width - 42.0, 16.0),
-                    10.5,
-                    TextWeight::Normal,
-                    TextAlign::Leading,
-                    subcol
-                );
-                st.buttons.push((label.to_string(), act.to_string(), r));
+
+                buttons.push((
+                    loc.get_or("Display", "Display").into(),
+                    "qsa_display".into(),
+                ));
+                buttons.push((
+                    loc.get_or("AllSettingsBtn", "All Settings").into(),
+                    "ms-settings:".into(),
+                ));
             }
-
-            // Brightness & Master Volume sliders
-            let thumb = slider_thumb_color(st.tokens.is_dark);
-            let track = fg2.with_alpha(0.24);
-            let sy0 = 228.0;
-            draw_glyph(
-                &st.ctx.d2d_factory,
-                &rt,
-                RectF::new(PAD + 2.0, sy0 + 4.0, 18.0, 18.0),
-                GlyphKind::Weather,
-                fg,
-            );
-            let b_rect = RectF::new(PAD + 28.0, sy0 + 2.0, w - 72.0, 22.0);
-            st.qs_brightness_rect = b_rect;
-            draw_slider(
-                &rt,
-                b_rect,
-                (brightness_pct as f32 / 100.0).clamp(0.0, 1.0),
-                track,
-                accent,
-                thumb,
-            );
-            text!(
-                &format!("{brightness_pct}%"),
-                RectF::new(PAD + w - 40.0, sy0 + 3.0, 40.0, 20.0),
-                11.0,
-                TextWeight::SemiBold,
-                TextAlign::Trailing,
-                fg2
-            );
-
-            let sy1 = 264.0;
-            let mute_rect = RectF::new(PAD - 2.0, sy1, 26.0, 26.0);
-            st.qs_mute_rect = mute_rect;
-            let vol_glyph = if master_muted || master_volume <= 0.01 {
-                GlyphKind::Muted
-            } else if master_volume < 0.45 {
-                GlyphKind::SpeakerLow
-            } else {
-                GlyphKind::Speaker
-            };
-            draw_glyph(
-                &st.ctx.d2d_factory,
-                &rt,
-                RectF::new(PAD + 2.0, sy1 + 4.0, 18.0, 18.0),
-                vol_glyph,
-                if master_muted { st.tokens.warning } else { fg },
-            );
-            let v_rect = RectF::new(PAD + 28.0, sy1 + 2.0, w - 72.0, 22.0);
-            st.qs_volume_rect = v_rect;
-            draw_slider(
-                &rt,
-                v_rect,
-                master_volume.clamp(0.0, 1.0),
-                track,
-                if master_muted { fg2 } else { accent },
-                thumb,
-            );
-            text!(
-                &format!("{:.0}%", (master_volume * 100.0).round()),
-                RectF::new(PAD + w - 40.0, sy1 + 3.0, 40.0, 20.0),
-                11.0,
-                TextWeight::SemiBold,
-                TextAlign::Trailing,
-                fg2
-            );
-
-            buttons.push((
-                loc.get_or("Display", "Display").into(),
-                "qsa_display".into(),
-            ));
-            buttons.push((
-                loc.get_or("AllSettingsBtn", "All Settings").into(),
-                "ms-settings:".into(),
-            ));
         }
         Some(PopoverContent::Notes { items }) => {
             text!(
@@ -1868,7 +2306,7 @@ unsafe fn paint(st: &mut PopoverState) {
                 TextAlign::Leading,
                 fg2
             );
-            let mut y = 44.0;
+            let y = 44.0;
             if devices.is_empty() {
                 text!(
                     loc.get_or("NoWireless", "No wireless battery readings reported."),
@@ -1879,38 +2317,53 @@ unsafe fn paint(st: &mut PopoverState) {
                     fg2
                 );
             }
-            for dev in devices.iter().take(6) {
-                text!(
-                    &dev.name,
-                    RectF::new(PAD, y, w - 70.0, 20.0),
-                    12.0,
-                    TextWeight::SemiBold,
-                    TextAlign::Leading,
-                    fg
-                );
-                text!(
-                    &format!("{}%", dev.percent),
-                    RectF::new(PAD, y, w, 20.0),
-                    12.0,
-                    TextWeight::SemiBold,
-                    TextAlign::Trailing,
-                    if dev.is_low { st.tokens.danger } else { accent }
-                );
-                let f = (dev.percent as f32 / 100.0).clamp(0.0, 1.0);
-                let col = if dev.is_low { st.tokens.danger } else { accent };
-                draw_button_bg(
-                    &rt,
-                    RectF::new(PAD, y + 23.0, w, 5.0),
-                    fg2.with_alpha(0.18),
-                    true,
-                );
-                draw_button_bg(
-                    &rt,
-                    RectF::new(PAD, y + 23.0, (w * f).max(6.0), 5.0),
-                    col,
-                    true,
-                );
-                y += 44.0;
+            // One ring per device with its kind (headphones, mouse, ...) in the middle,
+            // the charge under it and the name below. A row's devices share its full
+            // width, so one or two devices get room for their whole name.
+            let shown: Vec<_> = devices.iter().take(BATTERY_COLS * 2).collect();
+            for (row_i, row) in shown.chunks(BATTERY_COLS).enumerate() {
+                let row_y = y + row_i as f32 * BATTERY_CELL_H;
+                let cell_w = w / row.len().max(1) as f32;
+                for (i, dev) in row.iter().enumerate() {
+                    let cx = PAD + cell_w * (i as f32 + 0.5);
+                    let cy = row_y + 28.0;
+                    let frac = (dev.percent as f32 / 100.0).clamp(0.0, 1.0);
+                    draw_ring_meter(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        cx,
+                        cy,
+                        25.0,
+                        4.5,
+                        frac,
+                        fg2.with_alpha(0.2),
+                        crate::widgets::wireless_ring_color(&st.tokens, dev.percent, dev.is_low),
+                    );
+                    let gs = 24.0;
+                    draw_glyph(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(cx - gs * 0.5, cy - gs * 0.5, gs, gs),
+                        crate::widgets::wireless_glyph(dev.kind),
+                        fg,
+                    );
+                    text!(
+                        &format!("{}%", dev.percent),
+                        RectF::new(cx - cell_w * 0.5, row_y + 58.0, cell_w, 18.0),
+                        12.5,
+                        TextWeight::SemiBold,
+                        TextAlign::Center,
+                        if dev.is_low { st.tokens.danger } else { fg }
+                    );
+                    text!(
+                        &dev.name,
+                        RectF::new(cx - cell_w * 0.5 + 3.0, row_y + 76.0, cell_w - 6.0, 16.0),
+                        10.5,
+                        TextWeight::Normal,
+                        TextAlign::Center,
+                        fg2
+                    );
+                }
             }
             buttons.push((
                 loc.get_or("BtSettings", "Bluetooth & devices").into(),

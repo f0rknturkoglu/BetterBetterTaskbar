@@ -90,6 +90,7 @@ impl TrayPopupWindow {
     pub fn toggle(&mut self, anchor: RectF, settings: &AppSettings, tokens: &ThemeTokens) {
         if self.state.visible {
             self.state.visible = false;
+            crate::ui::window_base::light_dismiss_unwatch(self.hwnd);
             hide_window(self.hwnd);
             return;
         }
@@ -121,6 +122,7 @@ impl TrayPopupWindow {
             CornerKind::Round,
         );
         show_window_topmost(self.hwnd, rect, true);
+        crate::ui::window_base::light_dismiss_watch(self.hwnd, Some(anchor));
         unsafe {
             let _ = InvalidateRect(self.hwnd, None, false);
         }
@@ -165,8 +167,11 @@ unsafe extern "system" fn wnd_proc(
     let width = st.width;
 
     match msg {
-        WM_ACTIVATE if (wparam.0 & 0xFFFF) == 0 => {
+        m if (m == WM_ACTIVATE && (wparam.0 & 0xFFFF) == 0)
+            || m == crate::ui::window_base::WM_APP_LIGHT_DISMISS =>
+        {
             st.visible = false;
+            crate::ui::window_base::light_dismiss_unwatch(hwnd);
             hide_window(hwnd);
             LRESULT(0)
         }

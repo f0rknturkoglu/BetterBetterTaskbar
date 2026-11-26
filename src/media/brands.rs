@@ -29,8 +29,17 @@ fn from_app_id(aumid: &str) -> Option<BrandMark> {
 fn is_browser(aumid: &str) -> bool {
     let a = aumid.to_ascii_lowercase();
     [
-        "chrome", "msedge", "edge", "firefox", "brave", "opera", "vivaldi", "arc", "ardia",
-        "zen", "browser",
+        "chrome",
+        "msedge",
+        "edge",
+        "firefox",
+        "brave",
+        "opera",
+        "vivaldi",
+        "arc",
+        "ardia",
+        "zen",
+        "browser",
         // Firefox registers SMTC under a hashed AUMID.
         "308046b0af4a39cb",
     ]
@@ -128,8 +137,14 @@ mod tests {
             from_app_id("AppleInc.AppleMusicWin_nzyj5cx40ttqa!App"),
             Some(BrandMark::AppleMusic)
         );
-        assert_eq!(from_title("Lo-fi beats - YouTube - Google Chrome"), Some(BrandMark::YouTube));
-        assert_eq!(from_title("Song - YouTube Music"), Some(BrandMark::YouTubeMusic));
+        assert_eq!(
+            from_title("Lo-fi beats - YouTube - Google Chrome"),
+            Some(BrandMark::YouTube)
+        );
+        assert_eq!(
+            from_title("Song - YouTube Music"),
+            Some(BrandMark::YouTubeMusic)
+        );
         assert_eq!(from_title("Someone on X: \"hi\" / X"), Some(BrandMark::X));
         assert_eq!(from_title("Untitled - Notepad"), None);
         assert_eq!(from_app_id("limusic-app.exe"), Some(BrandMark::Limusic));

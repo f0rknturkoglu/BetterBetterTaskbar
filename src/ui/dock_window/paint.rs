@@ -272,7 +272,7 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                     &rt,
                     st,
                     slot.rect,
-                    icon_sz * 0.80,
+                    icon_sz * 0.92,
                     total_lift,
                     GlyphKind::Start,
                     st.tokens.accent,
@@ -1087,10 +1087,18 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                                 2.6,
                                 *frac,
                                 st.tokens.text_secondary.with_alpha(0.22),
-                                load_color(&st.tokens, *frac, id),
+                                if id == "BluetoothBattery" {
+                                    crate::widgets::wireless_ring_color(
+                                        &st.tokens,
+                                        (*frac * 100.0).round() as u8,
+                                        false,
+                                    )
+                                } else {
+                                    load_color(&st.tokens, *frac, id)
+                                },
                             );
                             if let Some(gk) = g {
-                                let gs = 12.0;
+                                let gs = if id == "BluetoothBattery" { 13.0 } else { 12.0 };
                                 draw_glyph(
                                     &st.ctx.d2d_factory,
                                     &rt,
@@ -1103,13 +1111,39 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                         }
                         (None, Some(gk)) => {
                             let gs = 18.0;
-                            draw_glyph(
-                                &st.ctx.d2d_factory,
-                                &rt,
-                                RectF::new(left + (LEAD_SIZE - gs) * 0.5, cy - gs * 0.5, gs, gs),
-                                *gk,
-                                fg,
-                            );
+                            // The PowerToys Hub shows the real PowerToys logo.
+                            let logo = if id == "PowerToys" {
+                                let exe = st
+                                    .powertoys_exe
+                                    .get_or_insert_with(|| {
+                                        crate::platform::powertoys::detect_powertoys_exe()
+                                            .map(|p| p.to_string_lossy().into_owned())
+                                    })
+                                    .clone();
+                                let r = RectF::new(
+                                    left + (LEAD_SIZE - 20.0) * 0.5,
+                                    cy - 10.0,
+                                    20.0,
+                                    20.0,
+                                );
+                                exe.is_some_and(|e| draw_exe_icon(st, &rt, dc.as_ref(), &e, r))
+                            } else {
+                                false
+                            };
+                            if !logo {
+                                draw_glyph(
+                                    &st.ctx.d2d_factory,
+                                    &rt,
+                                    RectF::new(
+                                        left + (LEAD_SIZE - gs) * 0.5,
+                                        cy - gs * 0.5,
+                                        gs,
+                                        gs,
+                                    ),
+                                    *gk,
+                                    fg,
+                                );
+                            }
                             left += LEAD_SIZE + LEAD_GAP;
                         }
                         (None, None) => {}
@@ -1416,7 +1450,11 @@ pub(super) fn widget_glyph(id: &str, data: &WidgetDataContext<'_>) -> Option<Gly
         "TopRam" => GlyphKind::Memory,
         "NetSpeed" => GlyphKind::Network,
         "Battery" => GlyphKind::Battery,
-        "BluetoothBattery" => GlyphKind::Bluetooth,
+        "BluetoothBattery" => data
+            .wireless
+            .first()
+            .map(|d| crate::widgets::wireless_glyph(d.kind))
+            .unwrap_or(GlyphKind::Bluetooth),
         "Storage" => GlyphKind::Disk,
         "UsbEject" => GlyphKind::Usb,
         "OnScreenKeyboard" | "KeyboardLayout" => GlyphKind::Keyboard,
@@ -1631,6 +1669,29 @@ unsafe fn fill_capsule(
 }
 
 /// Draws a bitmap with high-quality cubic downsampling when the target supports it.
+/// Draws an executable's icon (shared icon cache + GPU bitmap cache). False if the icon
+/// could not be loaded.
+unsafe fn draw_exe_icon(
+    st: &mut DockState,
+    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    dc: Option<&ID2D1DeviceContext>,
+    exe: &str,
+    r: RectF,
+) -> bool {
+    let Some(px) = st.icon_cache.get_or_load_exe_icon(exe, None).cloned() else {
+        return false;
+    };
+    let Some(t) = st.target.as_mut() else {
+        return false;
+    };
+    let key = format!("exeicon:{}", exe.to_ascii_lowercase());
+    let Some(bmp) = t.upload_bgra_bitmap(&key, px.width, px.height, &px.bgra_premul) else {
+        return false;
+    };
+    draw_bitmap_hq(rt, dc, &bmp, r);
+    true
+}
+
 unsafe fn draw_bitmap_hq(
     rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
     dc: Option<&ID2D1DeviceContext>,
@@ -1990,21 +2051,25 @@ unsafe fn paint_media_tile(
         }
         text_right = btns[0].x - 6.0;
     }
-    if viz_active && !st.visualizer_bars.is_empty() {
-        let viz_w = visualizer_width(st.visualizer_bars.len());
-        let viz_rect = RectF::new(
-            text_right - viz_w,
-            card.y + card.height * 0.28,
-            viz_w,
-            card.height * 0.44,
-        );
-        draw_visualizer_bars(
-            rt,
-            viz_rect,
-            &st.visualizer_bars,
-            st.tokens.accent.with_alpha(0.9),
-            false,
-        );
+    if viz_active {
+        // Same width the layout reserved (bar-count setting), so the text never
+        // reflows when the spectrum goes quiet.
+        let viz_w = visualizer_width(st.settings.taskbar_visualizer_bar_count);
+        if st.viz_live && !st.visualizer_bars.is_empty() {
+            let viz_rect = RectF::new(
+                text_right - viz_w,
+                card.y + card.height * 0.28,
+                viz_w,
+                card.height * 0.44,
+            );
+            draw_visualizer_bars(
+                rt,
+                viz_rect,
+                &st.visualizer_bars,
+                st.tokens.accent.with_alpha(0.9),
+                false,
+            );
+        }
         text_right -= viz_w + 10.0;
     }
     let tw = (text_right - text_left).max(24.0);
@@ -2091,11 +2156,11 @@ fn mat_mul(a: &Matrix3x2, b: &Matrix3x2) -> Matrix3x2 {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 /// One size for the small monochrome system glyphs on the right of the dock
 /// (Quick Settings cluster, tray chevron, recycle bin, Show desktop).
 const SYS_GLYPH: f32 = 16.0;
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn draw_icon_slot(
     rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
     st: &DockState,

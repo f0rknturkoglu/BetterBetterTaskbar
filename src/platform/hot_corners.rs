@@ -10,11 +10,13 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Mutex;
 use windows::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetCursorPos, GetMessageW, KillTimer, PeekMessageW,
-    PostThreadMessageW, SetTimer, PM_NOREMOVE, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK, MSG,
-    MSLLHOOKSTRUCT, WH_MOUSE_LL, WM_APP, WM_MOUSEMOVE, WM_QUIT, WM_TIMER,
+    PostThreadMessageW, SetTimer, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK,
+    MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, WH_MOUSE_LL, WM_APP, WM_MOUSEMOVE, WM_QUIT, WM_TIMER,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,7 +65,10 @@ struct Tracking {
 static ARMED: AtomicBool = AtomicBool::new(false);
 static THREAD_ID: AtomicU32 = AtomicU32::new(0);
 static CORNERS: Mutex<Vec<HardCorner>> = Mutex::new(Vec::new());
-static TRACK: Mutex<Tracking> = Mutex::new(Tracking { current: None, timer: 0 });
+static TRACK: Mutex<Tracking> = Mutex::new(Tracking {
+    current: None,
+    timer: 0,
+});
 static SENDER: Mutex<Option<Sender<Corner>>> = Mutex::new(None);
 
 pub struct HotCornerWorker {
@@ -147,7 +152,13 @@ impl HotCornerWorker {
                     (Corner::BottomRight, r, b, 1, 1),
                 ] {
                     if mask & corner.bit() != 0 && !inside(x + dx, y) && !inside(x, y + dy) {
-                        list.push(HardCorner { corner, x, y, dx, dy });
+                        list.push(HardCorner {
+                            corner,
+                            x,
+                            y,
+                            dx,
+                            dy,
+                        });
                     }
                 }
             }
@@ -253,7 +264,9 @@ fn on_dwell_elapsed() {
             }
             t.timer = 0;
         }
-        let Some((idx, fired)) = t.current else { return };
+        let Some((idx, fired)) = t.current else {
+            return;
+        };
         if fired {
             return;
         }
@@ -270,7 +283,10 @@ fn on_dwell_elapsed() {
             return;
         }
         t.current = Some((idx, true));
-        CORNERS.lock().ok().and_then(|c| c.get(idx).map(|hc| hc.corner))
+        CORNERS
+            .lock()
+            .ok()
+            .and_then(|c| c.get(idx).map(|hc| hc.corner))
     };
     if let Some(corner) = fire {
         if let Ok(s) = SENDER.lock() {

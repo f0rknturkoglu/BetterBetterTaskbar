@@ -78,6 +78,13 @@ pub enum GlyphKind {
     Spark,
     Pin,
     PinFilled,
+    Headphones,
+    Earbuds,
+    Mouse,
+    Gamepad,
+    Watch,
+    Phone,
+    SpeakerDevice,
     Drop,
     Camera,
     Eyedropper,
@@ -1125,6 +1132,65 @@ pub unsafe fn draw_glyph(
             pen.arc(12.0, 19.0, 13.5, -132.0, -48.0);
             pen.fill_circle(12.0, 19.0, 1.4);
         }
+        GlyphKind::Headphones => {
+            // Over-ear headphones: headband arc and two cushions.
+            pen.path(false, true, |b| {
+                b.m(4.5, 15.0, false);
+                b.l(4.5, 12.0);
+                b.a(19.5, 12.0, 7.5, true, false);
+                b.l(19.5, 15.0);
+            });
+            pen.fill_rrect(3.2, 13.0, 4.6, 7.4, 2.0);
+            pen.fill_rrect(16.2, 13.0, 4.6, 7.4, 2.0);
+        }
+        GlyphKind::Earbuds => {
+            // Two earbuds with stems (AirPods-like silhouette).
+            for (cx, dir) in [(8.3f32, -1.0f32), (15.7, 1.0)] {
+                pen.fill_circle(cx, 8.6, 3.2);
+                pen.fill_rrect(cx - 1.2 + dir * 0.9, 8.6, 2.4, 11.4, 1.2);
+            }
+        }
+        GlyphKind::Mouse => {
+            pen.rrect(7.0, 3.0, 10.0, 18.0, 5.0);
+            pen.line(12.0, 4.0, 12.0, 9.0);
+        }
+        GlyphKind::Gamepad => {
+            pen.path(false, true, |b| {
+                b.m(7.5, 7.5, false);
+                b.l(16.5, 7.5);
+                b.q(20.8, 7.5, 21.3, 12.5);
+                b.q(22.0, 18.2, 18.9, 18.4);
+                b.q(17.0, 18.5, 15.6, 15.5);
+                b.l(8.4, 15.5);
+                b.q(7.0, 18.5, 5.1, 18.4);
+                b.q(2.0, 18.2, 2.7, 12.5);
+                b.q(3.2, 7.5, 7.5, 7.5);
+                b.close();
+            });
+            pen.line(6.0, 11.5, 9.5, 11.5);
+            pen.line(7.75, 9.75, 7.75, 13.25);
+            pen.fill_circle(15.6, 10.6, 0.95);
+            pen.fill_circle(17.6, 12.6, 0.95);
+        }
+        GlyphKind::Watch => {
+            pen.rrect(7.0, 6.5, 10.0, 11.0, 2.6);
+            pen.line(9.0, 6.5, 9.6, 3.0);
+            pen.line(15.0, 6.5, 14.4, 3.0);
+            pen.line(9.0, 17.5, 9.6, 21.0);
+            pen.line(15.0, 17.5, 14.4, 21.0);
+            pen.line(9.6, 3.0, 14.4, 3.0);
+            pen.line(9.6, 21.0, 14.4, 21.0);
+        }
+        GlyphKind::Phone => {
+            pen.rrect(7.0, 2.5, 10.0, 19.0, 2.6);
+            pen.line(10.5, 18.5, 13.5, 18.5);
+        }
+        GlyphKind::SpeakerDevice => {
+            // Portable speaker: rounded body with a large driver.
+            pen.rrect(6.0, 2.5, 12.0, 19.0, 3.4);
+            pen.circle(12.0, 14.0, 3.6);
+            pen.fill_circle(12.0, 7.0, 1.2);
+        }
         GlyphKind::Bluetooth => {
             pen.poly(
                 &[
@@ -1761,7 +1827,16 @@ pub unsafe fn draw_brand_badge(
         BrandMark::Twitch => {
             p.sw = 1.5 * p.k;
             p.poly(
-                &[(7.2, 6.2), (17.6, 6.2), (17.6, 13.2), (14.6, 16.2), (11.8, 16.2), (9.8, 18.2), (9.8, 16.2), (7.2, 16.2)],
+                &[
+                    (7.2, 6.2),
+                    (17.6, 6.2),
+                    (17.6, 13.2),
+                    (14.6, 16.2),
+                    (11.8, 16.2),
+                    (9.8, 18.2),
+                    (9.8, 16.2),
+                    (7.2, 16.2),
+                ],
                 0.6,
                 true,
             );
@@ -1782,7 +1857,15 @@ pub unsafe fn draw_brand_badge(
         }
         BrandMark::Tidal => {
             for (cx, cy) in [(8.4f32, 10.0f32), (12.0, 10.0), (15.6, 10.0), (12.0, 13.6)] {
-                p.fill_poly(&[(cx, cy - 1.8), (cx + 1.8, cy), (cx, cy + 1.8), (cx - 1.8, cy)], 0.2);
+                p.fill_poly(
+                    &[
+                        (cx, cy - 1.8),
+                        (cx + 1.8, cy),
+                        (cx, cy + 1.8),
+                        (cx - 1.8, cy),
+                    ],
+                    0.2,
+                );
             }
         }
         BrandMark::AmazonMusic => {

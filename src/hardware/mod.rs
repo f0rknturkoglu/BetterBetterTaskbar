@@ -1,4 +1,5 @@
 pub mod ai_usage;
+pub mod bluetooth_devices;
 pub mod brightness;
 pub mod market;
 pub mod processes;
@@ -6,6 +7,7 @@ pub mod quick_settings;
 pub mod stats;
 pub mod usb;
 pub mod weather;
+pub mod wifi;
 pub mod wireless_battery;
 
 pub use ai_usage::{AiProviderId, AiQuotaInfo, AiUsageService};

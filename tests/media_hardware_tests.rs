@@ -4,7 +4,9 @@ use bettertaskbar::config::{
 use bettertaskbar::hardware::ai_usage::{AiProviderId, AiUsageService};
 use bettertaskbar::hardware::stats::{format_net_speed, sample_keyboard_layout};
 use bettertaskbar::hardware::weather::{wmo_label, WeatherService};
-use bettertaskbar::hardware::wireless_battery::{infer_device_kind, WirelessDeviceKind};
+use bettertaskbar::hardware::wireless_battery::{
+    clean_device_name, infer_device_kind, WirelessDeviceKind,
+};
 use bettertaskbar::media::smtc::{filter_session_id, friendly_player_name};
 use bettertaskbar::media::visualizer::compute_fft_bars;
 use rustfft::FftPlanner;
@@ -77,6 +79,25 @@ fn wireless_kind_net_speed_and_ai_usage() {
         infer_device_kind("Sony WH-1000XM5 Headphones"),
         WirelessDeviceKind::Headset
     );
+    assert_eq!(
+        infer_device_kind("Xbox Wireless Controller"),
+        WirelessDeviceKind::Controller
+    );
+    assert_eq!(
+        infer_device_kind("soundcore Q30 Hands-Free AG"),
+        WirelessDeviceKind::Headset
+    );
+    assert_eq!(
+        clean_device_name("soundcore Q30 Hands-Free AG"),
+        "soundcore Q30"
+    );
+    assert_eq!(clean_device_name("WH-1000XM5 Stereo"), "WH-1000XM5");
+    assert_eq!(clean_device_name("Hands-Free AG"), "Hands-Free AG");
+    assert_eq!(
+        infer_device_kind("Galaxy Buds2 Pro"),
+        WirelessDeviceKind::Earbuds
+    );
+    assert_eq!(infer_device_kind("JBL Flip 6"), WirelessDeviceKind::Speaker);
     assert_eq!(
         infer_device_kind("Xbox Wireless Controller"),
         WirelessDeviceKind::Controller

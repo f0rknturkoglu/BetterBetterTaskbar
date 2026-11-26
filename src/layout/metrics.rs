@@ -77,13 +77,12 @@ impl DockMetrics {
     }
 
     pub fn corner_radius_for(settings: &AppSettings, bar_thickness: f32) -> f32 {
-        if settings.layout == DockLayout::FullWidth
-            && settings.dock_height_mode == DockHeightMode::Fill
-        {
-            return 0.0;
-        }
         if let Some(custom) = settings.dock_corner_radius {
             return (custom as f32).clamp(0.0, bar_thickness * 0.5);
+        }
+        // A full-width bar is a taskbar: square, edge to edge (custom radius still wins).
+        if settings.layout == DockLayout::FullWidth {
+            return 0.0;
         }
         match settings.size {
             DockSize::Compact => 16.0,
@@ -122,7 +121,10 @@ impl DockMetrics {
         let bar_thickness = Self::compute_bar_thickness(settings, monitor_rect.height);
         let corner_radius = Self::corner_radius_for(settings, bar_thickness);
 
-        let top_gap = if settings.dock_height_mode == DockHeightMode::Fill {
+        // A full-width taskbar sits flush on the screen edge, like the native one.
+        let flush = settings.dock_height_mode == DockHeightMode::Fill
+            || settings.layout == DockLayout::FullWidth;
+        let top_gap = if flush {
             0.0
         } else {
             Self::resolve_gap(
@@ -136,7 +138,7 @@ impl DockMetrics {
                 },
             )
         };
-        let bottom_gap = if settings.dock_height_mode == DockHeightMode::Fill {
+        let bottom_gap = if flush {
             0.0
         } else {
             Self::resolve_gap(

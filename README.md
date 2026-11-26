@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/bbtaskbar.png" alt="BetterBetterTaskBar (BBTaskbar) Icon" width="128" height="128" />
+  <img src="assets/brand/bbtaskbar.svg" alt="BetterBetterTaskBar (BBTaskbar) Icon" width="128" height="128" />
 </p>
 
 # BetterBetterTaskBar (BBTaskbar)
@@ -16,7 +16,7 @@ Zero .NET · Zero Electron · Hardware-accelerated Direct2D + DirectWrite + DWM 
 Measured with `cargo build --release` (`BetterBetterTaskBar (BBTaskbar) v0.1.0`):
 - **Working Set RAM:** `28.68 MB` (`--perf-bench`)
 - **Direct2D Avg Frame Time:** `542.9 µs` across 200 frames (`--perf-bench`)
-- **Unit & Integration Tests:** 38 / 38 passing (`cargo test`), 0 Clippy warnings (`cargo clippy --all-targets -- -D warnings`)
+- **Unit & Integration Tests:** 39 / 39 passing (`cargo test`), 0 Clippy warnings (`cargo clippy --all-targets -- -D warnings`)
 
 ---
 

@@ -16,7 +16,11 @@ use windows::Win32::UI::Input::XboxController::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WirelessDeviceKind {
+    /// Over-ear / on-ear headphones and headsets.
     Headset,
+    /// In-ear true-wireless buds.
+    Earbuds,
+    Speaker,
     Mouse,
     Keyboard,
     Controller,
@@ -60,20 +64,102 @@ impl WirelessBatteryAggregator {
                 && dev.percent <= settings.wireless_battery_low_threshold as u8;
             dedup.entry(dev.id.clone()).or_insert(dev);
         }
-        dedup.into_values().collect()
+        // One headset often reports through two profile nodes (Hands-Free + Stereo):
+        // after name cleaning they look identical, so keep one per device name.
+        let mut seen = std::collections::HashSet::new();
+        dedup
+            .into_values()
+            .filter(|d| seen.insert(d.name.to_lowercase()))
+            .collect()
+    }
+}
+
+/// Windows names Bluetooth battery nodes after the *profile* ("soundcore Q30
+/// Hands-Free AG"); show the device name ("soundcore Q30").
+pub fn clean_device_name(name: &str) -> String {
+    const SUFFIXES: [&str; 6] = [
+        " hands-free ag",
+        " hands-free",
+        " handsfree",
+        " avrcp transport",
+        " a2dp",
+        " stereo",
+    ];
+    let mut out = name.trim().to_string();
+    loop {
+        let lower = out.to_lowercase();
+        match SUFFIXES.iter().find(|s| lower.ends_with(*s)) {
+            Some(s) => {
+                let keep = out.len() - s.len();
+                out.truncate(keep);
+                out = out.trim_end().to_string();
+            }
+            None => break,
+        }
+    }
+    if out.is_empty() {
+        name.trim().to_string()
+    } else {
+        out
     }
 }
 
 pub fn infer_device_kind(name: &str) -> WirelessDeviceKind {
     let lower = name.to_ascii_lowercase();
-    if lower.contains("headset")
-        || lower.contains("headphone")
-        || lower.contains("airpods")
-        || lower.contains("earbud")
-        || lower.contains("buds")
-        || lower.contains("wh-")
-    {
+    let any = |keys: &[&str]| keys.iter().any(|k| lower.contains(k));
+    // Earbuds first: "Galaxy Buds" must not fall through to the phone rule below.
+    if lower.contains("airpods max") {
         WirelessDeviceKind::Headset
+    } else if any(&[
+        "airpods",
+        "earbud",
+        "buds",
+        "wf-",
+        "liberty",
+        "freebuds",
+        "pixel buds",
+        "beats fit",
+        "powerbeats",
+        "jabra elite",
+        "tws",
+    ]) {
+        WirelessDeviceKind::Earbuds
+    } else if any(&[
+        "headset",
+        "headphone",
+        "wh-",
+        "airpods max",
+        "soundcore q",
+        "soundcore life q",
+        "soundcore space",
+        "quietcomfort",
+        "qc35",
+        "qc45",
+        "momentum",
+        "studio",
+        "solo",
+        "hands-free",
+        "handsfree",
+        "arctis",
+        "hyperx cloud",
+        "blackshark",
+        "kraken",
+    ]) {
+        WirelessDeviceKind::Headset
+    } else if any(&[
+        "speaker",
+        "soundlink",
+        "flip",
+        "charge",
+        "boombox",
+        "boom",
+        "megaboom",
+        "go 3",
+        "soundcore motion",
+        "soundcore boom",
+        "srs-",
+    ]) {
+        WirelessDeviceKind::Speaker
     } else if lower.contains("mouse") || lower.contains("viper") || lower.contains("superlight") {
         WirelessDeviceKind::Mouse
     } else if lower.contains("keyboard") || lower.contains("keychron") {
@@ -154,8 +240,9 @@ fn poll_pnp_bluetooth_batteries() -> Vec<WirelessDeviceBattery> {
 
                 let kind = infer_device_kind(&name);
                 out.push(WirelessDeviceBattery {
+                    // The id keeps the raw node name (aliases / ignore lists use it).
                     id: format!("bt:{}", name.to_ascii_lowercase()),
-                    name,
+                    name: clean_device_name(&name),
                     percent: bat_val.min(100),
                     kind,
                     is_low: false,

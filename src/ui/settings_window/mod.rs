@@ -893,9 +893,7 @@ fn apply_row_click(st: &mut SettingsState, id: &str, click_frac: Option<f32>) {
         "tm_enabled" => s.taskbar_widget_enabled = !s.taskbar_widget_enabled,
         "tm_ctrls" => s.taskbar_widget_controls_enabled = !s.taskbar_widget_controls_enabled,
         "tm_fixed" => s.taskbar_widget_fixed_width = !s.taskbar_widget_fixed_width,
-        "tm_hide_idle" => {
-            s.taskbar_widget_hide_when_paused = !s.taskbar_widget_hide_when_paused
-        }
+        "tm_hide_idle" => s.taskbar_widget_hide_when_paused = !s.taskbar_widget_hide_when_paused,
         "tv_enabled" => s.taskbar_visualizer_enabled = !s.taskbar_visualizer_enabled,
         "tv_bars" => {
             if let Some(f) = click_frac {

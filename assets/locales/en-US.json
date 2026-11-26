@@ -428,5 +428,19 @@
   "SetTitle_hc_bl": "Bottom-left corner",
   "SetTitle_hc_br": "Bottom-right corner",
   "SetTitle_tm_hide_idle": "Hide When Nothing Is Playing",
-  "SetSub_tm_hide_idle": "Slides away a few seconds after playback stops, back in when it starts"
+  "SetSub_tm_hide_idle": "Slides away a few seconds after playback stops, back in when it starts",
+  "QsDisconnecting": "Disconnecting…",
+  "QsConnectingTo": "Connecting to",
+  "QsSaved": "Saved",
+  "QsSecured": "Secured",
+  "QsOpenNetwork": "Open",
+  "QsDisconnect": "Disconnect",
+  "QsConnect": "Connect",
+  "QsPaired": "Paired",
+  "QsNoWifi": "No Wi-Fi networks found",
+  "QsNoBt": "No paired Bluetooth devices",
+  "QsOtherNetworks": "Other networks…",
+  "QsWifiSettings": "Wi-Fi settings",
+  "QsAddDevice": "Add device",
+  "QsNotConnected": "Not connected"
 }

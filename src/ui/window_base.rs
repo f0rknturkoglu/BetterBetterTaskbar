@@ -510,3 +510,157 @@ pub fn default_proc(
 ) -> windows::Win32::Foundation::LRESULT {
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
+
+// ------------------------------------------------------------------- light dismiss --
+//
+// Popups (widget popovers, tray, stacks, media / volume flyouts) close when the user
+// clicks anywhere outside them, like Windows flyouts. Focus loss alone is not enough:
+// our dock never takes focus, and a popup that failed to grab focus never loses it.
+// A low-level mouse hook on its own thread is installed only while a popup is open;
+// on a button press outside every registered popup (and outside the popup's own
+// anchor, whose click the dock already treats as a toggle) it posts
+// `WM_APP_LIGHT_DISMISS` to the popup.
+
+/// Posted to a popup that should close because the user clicked elsewhere.
+pub const WM_APP_LIGHT_DISMISS: u32 = 0x8000 + 93;
+const WM_APP_LD_RECONFIG: u32 = 0x8000 + 94;
+
+struct DismissEntry {
+    hwnd: isize,
+    /// Physical-pixel rect whose clicks do not dismiss (the opening dock slot).
+    exclude: Option<RectF>,
+}
+
+static LD_ENTRIES: std::sync::Mutex<Vec<DismissEntry>> = std::sync::Mutex::new(Vec::new());
+static LD_THREAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static LD_ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn ld_thread() -> u32 {
+    use std::sync::atomic::Ordering;
+    let tid = LD_THREAD.load(Ordering::SeqCst);
+    if tid != 0 {
+        return tid;
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<u32>();
+    let _ = std::thread::Builder::new()
+        .name("bt-lightdismiss".into())
+        .spawn(move || unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                DispatchMessageW, GetMessageW, PeekMessageW, SetWindowsHookExW,
+                UnhookWindowsHookEx, HHOOK, MSG, PM_NOREMOVE, WH_MOUSE_LL,
+            };
+            let mut msg = MSG::default();
+            let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE); // create the queue
+            let _ = tx.send(windows::Win32::System::Threading::GetCurrentThreadId());
+            let mut hook = HHOOK::default();
+            loop {
+                let want = LD_ARMED.load(Ordering::SeqCst);
+                if want && hook.0.is_null() {
+                    hook = SetWindowsHookExW(WH_MOUSE_LL, Some(ld_mouse_proc), None, 0)
+                        .unwrap_or_default();
+                } else if !want && !hook.0.is_null() {
+                    let _ = UnhookWindowsHookEx(hook);
+                    hook = HHOOK::default();
+                }
+                if !GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    break;
+                }
+                if msg.message != WM_APP_LD_RECONFIG {
+                    DispatchMessageW(&msg);
+                }
+            }
+            if !hook.0.is_null() {
+                let _ = UnhookWindowsHookEx(hook);
+            }
+        });
+    let tid = rx.recv().unwrap_or(0);
+    LD_THREAD.store(tid, Ordering::SeqCst);
+    tid
+}
+
+fn ld_rearm() {
+    use std::sync::atomic::Ordering;
+    let want = LD_ENTRIES.lock().map(|v| !v.is_empty()).unwrap_or(false);
+    if LD_ARMED.swap(want, Ordering::SeqCst) != want {
+        let tid = ld_thread();
+        if tid != 0 {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
+                    tid,
+                    WM_APP_LD_RECONFIG,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
+    }
+}
+
+/// Close `hwnd` (via `WM_APP_LIGHT_DISMISS`) on the next click outside it. `exclude`
+/// is a physical-pixel rect (usually the dock slot that opened it) that does not count.
+pub fn light_dismiss_watch(hwnd: HWND, exclude: Option<RectF>) {
+    if let Ok(mut v) = LD_ENTRIES.lock() {
+        v.retain(|e| e.hwnd != hwnd.0 as isize);
+        v.push(DismissEntry {
+            hwnd: hwnd.0 as isize,
+            exclude,
+        });
+    }
+    ld_rearm();
+}
+
+/// Stop watching `hwnd` (it was closed some other way).
+pub fn light_dismiss_unwatch(hwnd: HWND) {
+    if let Ok(mut v) = LD_ENTRIES.lock() {
+        v.retain(|e| e.hwnd != hwnd.0 as isize);
+    }
+    ld_rearm();
+}
+
+unsafe extern "system" fn ld_mouse_proc(
+    code: i32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, IsWindowVisible, PostMessageW, MSLLHOOKSTRUCT, WM_LBUTTONDOWN,
+        WM_MBUTTONDOWN, WM_RBUTTONDOWN,
+    };
+    let m = wparam.0 as u32;
+    if code >= 0 && (m == WM_LBUTTONDOWN || m == WM_RBUTTONDOWN || m == WM_MBUTTONDOWN) {
+        let pt = (*(lparam.0 as *const MSLLHOOKSTRUCT)).pt;
+        let (x, y) = (pt.x as f32, pt.y as f32);
+        let mut changed = false;
+        if let Ok(mut v) = LD_ENTRIES.lock() {
+            // A click inside any open popup (e.g. a popover over a flyout) keeps all.
+            let inside_any = v.iter().any(|e| {
+                let h = HWND(e.hwnd as *mut core::ffi::c_void);
+                let mut rc = RECT::default();
+                IsWindowVisible(h).as_bool()
+                    && GetWindowRect(h, &mut rc).is_ok()
+                    && pt.x >= rc.left
+                    && pt.x < rc.right
+                    && pt.y >= rc.top
+                    && pt.y < rc.bottom
+            });
+            v.retain(|e| {
+                let h = HWND(e.hwnd as *mut core::ffi::c_void);
+                if !IsWindowVisible(h).as_bool() {
+                    changed = true;
+                    return false; // closed some other way: forget it
+                }
+                if inside_any || e.exclude.is_some_and(|r| r.contains(x, y)) {
+                    return true;
+                }
+                let _ = PostMessageW(h, WM_APP_LIGHT_DISMISS, WPARAM(0), LPARAM(0));
+                changed = true;
+                false
+            });
+        }
+        if changed {
+            // Re-arming from inside the hook is fine: it only posts a message.
+            ld_rearm();
+        }
+    }
+    CallNextHookEx(None, code, wparam, lparam)
+}

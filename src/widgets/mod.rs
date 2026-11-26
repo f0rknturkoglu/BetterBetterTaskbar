@@ -3,6 +3,40 @@ pub mod focus;
 pub mod stacks;
 
 use crate::config::{AppSettings, WidgetDensityMode};
+/// Glyph shown inside a wireless device's battery ring (macOS Batteries style).
+pub fn wireless_glyph(
+    kind: crate::hardware::wireless_battery::WirelessDeviceKind,
+) -> crate::render::primitives::GlyphKind {
+    use crate::hardware::wireless_battery::WirelessDeviceKind as K;
+    use crate::render::primitives::GlyphKind as G;
+    match kind {
+        K::Headset => G::Headphones,
+        K::Earbuds => G::Earbuds,
+        K::Speaker => G::SpeakerDevice,
+        K::Mouse => G::Mouse,
+        K::Keyboard => G::Keyboard,
+        K::Controller => G::Gamepad,
+        K::Watch => G::Watch,
+        K::Phone => G::Phone,
+        K::Other => G::Bluetooth,
+    }
+}
+
+/// Battery ring colour: green like macOS, amber when getting low, red when low.
+pub fn wireless_ring_color(
+    tokens: &crate::theme::ThemeTokens,
+    percent: u8,
+    is_low: bool,
+) -> crate::theme::ColorRgba {
+    if is_low || percent <= 10 {
+        tokens.danger
+    } else if percent <= 20 {
+        tokens.warning
+    } else {
+        tokens.success
+    }
+}
+
 use crate::hardware::{
     AiProviderId, AiQuotaInfo, HardwareSnapshot, MarketSnapshot, RemovableDrive, TopProcessStats,
     WeatherService, WeatherSnapshot, WirelessDeviceBattery,
