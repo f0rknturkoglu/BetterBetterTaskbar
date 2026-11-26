@@ -1,0 +1,12 @@
+{
+  "tokens": {
+    "WidgetAccent": "#FF60A5FA",
+    "WidgetRadius": 10
+  },
+  "dark": {
+    "DockMaterial": { "stops": ["#E6161922", "#EB0B0D14"], "direction": "vertical" }
+  },
+  "light": {
+    "DockMaterial": { "stops": ["#DCF4F7FC", "#E4E4ECF7"], "direction": "vertical" }
+  }
+}

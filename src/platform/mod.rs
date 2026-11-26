@@ -1,0 +1,14 @@
+pub mod app_icon;
+pub mod backdrop;
+pub mod hotkeys;
+pub mod http;
+pub mod jumplist;
+pub mod monitors;
+pub mod osd_suppress;
+pub mod powertoys;
+pub mod recovery;
+pub mod shell;
+pub mod taskbar;
+pub mod thumbnails;
+pub mod tray;
+pub mod windows;

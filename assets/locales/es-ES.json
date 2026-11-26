@@ -1,0 +1,16 @@
+{
+  "AppTitle": "BetterBetterTaskBar",
+  "SettingsTitle": "Configuración de BetterBetterTaskBar",
+  "NavGeneral": "General",
+  "NavAppearance": "Apariencia y superficies",
+  "NavThemes": "Temas y paquetes",
+  "NavLayout": "Diseño y monitores",
+  "NavWidgets": "Catálogo de widgets",
+  "UpNext": "A CONTINUACIÓN",
+  "StateOn": "ACTIVO",
+  "StateOff": "INACTIVO",
+  "Charging": "Cargando",
+  "OpenSettings": "Configuración",
+  "ExitApp": "Salir de BetterBetterTaskBar",
+  "NoMediaPlaying": "Nada reproduciéndose"
+}

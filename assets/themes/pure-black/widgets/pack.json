@@ -1,0 +1,13 @@
+{
+  "tokens": {
+    "WidgetAccent": "#FFF4F4F5",
+    "WidgetAccentSecondary": "#FFA1A1AA",
+    "WidgetRadius": 10,
+    "DockRadius": 16,
+    "DockMaterial": { "stops": ["#FA000000", "#FF050505"], "direction": "vertical" },
+    "MenuMaterial": { "stops": ["#FA09090B", "#FF000000"], "direction": "vertical" },
+    "BorderRim": "#28FFFFFF",
+    "TextPrimary": "#FFFAFAFA",
+    "TextSecondary": "#FFA1A1AA"
+  }
+}

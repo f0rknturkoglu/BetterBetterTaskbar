@@ -1,0 +1,2315 @@
+use crate::config::{
+    AppSettings, DockEdge, DockLayout, DynamicSurfaceState, ScrollVolumeMode, StartButtonAction,
+    StartButtonPlacement,
+};
+use crate::layout::{DockGeometry, DockMetrics, FisheyeLayout, RectF};
+use crate::media::MediaCommand;
+use crate::platform::backdrop::{apply_window_backdrop, strip_dwm_frame, BackdropKind, CornerKind};
+use crate::platform::jumplist::resolve_shortcut;
+use crate::platform::monitors::MonitorInfoData;
+use crate::platform::shell::{
+    copy_file_to_desktop, launch_app_with_arg, open_folder, open_recycle_bin, open_task_view,
+    open_windows_search, open_windows_start, query_recycle_bin_items, send_file_to_recycle_bin,
+    toggle_show_desktop,
+};
+use crate::platform::windows::{
+    activate_or_toggle_window, cycle_app_window, launch_app, RunningAppGroup,
+};
+use crate::render::animation::SpringScalar;
+use crate::render::engine::{IconCache, RenderContext, WindowTarget};
+use crate::render::primitives::GlyphKind;
+use crate::theme::{IconMatcher, ThemeTokens};
+use crate::ui::window_base::{
+    create_popup_window, hide_window, register_class, show_window_topmost,
+};
+use crate::widgets::{format_widget_tile, widget_columns, WidgetColumn, WidgetDataContext};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::mpsc::Sender;
+use std::time::Instant;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, EndPaint, InvalidateRect, ValidateRect, PAINTSTRUCT,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    VK_CONTROL, VK_MENU, VK_SHIFT,
+};
+use windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowLongPtrW, LoadCursorW, PostMessageW,
+    SetCursor, SetWindowDisplayAffinity, SetWindowLongPtrW, CREATESTRUCTW, GWLP_USERDATA,
+    IDC_SIZENS, IDC_SIZEWE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_DROPFILES, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCCREATE, WM_PAINT, WM_RBUTTONUP,
+};
+
+const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
+const WM_CAPTURECHANGED_MSG: u32 = 0x0215;
+const WM_SETCURSOR_MSG: u32 = 0x0020;
+const WM_DPICHANGED_MSG: u32 = 0x02E0;
+
+const DOCK_CLASS: &str = "BBTaskbar_Dock";
+
+mod menu;
+mod paint;
+use menu::{handle_right_click, show_power_popup_menu};
+use paint::{
+    measure_widget_width, media_control_rects, paint_dock, sticky_width, vertical_widget_len,
+    widget_card_rect, widget_glyph,
+};
+/// Posted by the vsync pump once per DWM composition while an animation runs.
+const WM_APP_VSYNC: u32 = 0x8000 + 40;
+
+/// Drives dock animations at exactly one step per display refresh.
+///
+/// A helper thread blocks in `DwmFlush` (returns once per DWM composition) and posts
+/// `WM_APP_VSYNC` to the dock. Compared with a `SetTimer` loop this gives frames that
+/// are aligned to the compositor instead of beating against it, and the UI thread is
+/// never blocked waiting for vblank inside `EndDraw`. Idle cost is zero: the thread
+/// parks on a channel while nothing animates.
+pub(super) struct VsyncPump {
+    running: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    wake: std::sync::mpsc::Sender<()>,
+}
+
+impl VsyncPump {
+    fn spawn(hwnd: HWND) -> Self {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let running = Arc::new(AtomicBool::new(false));
+        let pending = Arc::new(AtomicBool::new(false));
+        let (wake, rx) = std::sync::mpsc::channel::<()>();
+        let (run_c, pend_c) = (Arc::clone(&running), Arc::clone(&pending));
+        let hwnd_raw = hwnd.0 as isize;
+        let _ = std::thread::Builder::new()
+            .name("bt-dock-vsync".into())
+            .spawn(move || {
+                while rx.recv().is_ok() {
+                    while run_c.load(Ordering::Acquire) {
+                        if unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }.is_err() {
+                            std::thread::sleep(std::time::Duration::from_millis(16));
+                        }
+                        // Coalesce: never queue a second tick while one is unhandled.
+                        if !pend_c.swap(true, Ordering::AcqRel) {
+                            let h = HWND(hwnd_raw as *mut core::ffi::c_void);
+                            if unsafe { PostMessageW(h, WM_APP_VSYNC, WPARAM(0), LPARAM(0)) }
+                                .is_err()
+                            {
+                                return; // window destroyed
+                            }
+                        }
+                    }
+                }
+            });
+        Self {
+            running,
+            pending,
+            wake,
+        }
+    }
+
+    fn start(&self) {
+        use std::sync::atomic::Ordering;
+        if !self.running.swap(true, Ordering::AcqRel) {
+            let _ = self.wake.send(());
+        }
+    }
+
+    fn stop(&self) {
+        self.running
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+
+    fn ack(&self) {
+        self.pending
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum DockAction {
+    OpenSettings,
+    ToggleLauncher,
+    ToggleTrayPopup(RectF),
+    OpenMediaFlyout,
+    OpenVolumeFlyout,
+    Media(MediaCommand),
+    AdjustMasterVolume(f32),
+    AdjustBrightness(i32),
+    ToggleWidgetInteraction(String),
+    PinApp(String),
+    UnpinApp(String),
+    AddStackFolder(String),
+    RemoveStackFolder(String),
+    ImportWindowsPins,
+    SetDockWidthPixels(i32),
+    HoverApp {
+        windows: Vec<crate::platform::windows::TrackedWindow>,
+        anchor_rect: RectF,
+        monitor_index: usize,
+        icon_size: f32,
+    },
+    ClearHoverApp,
+    /// Hide the window preview right away (e.g. a drag started).
+    DismissPreview,
+    /// A settings change chosen from the dock's context menu (e.g. "edge:Top").
+    SettingCommand(String),
+    /// Bring the window of the app that is playing media to the front.
+    ActivateMediaApp,
+    /// Toggle the detail card of a widget (anchor in physical screen pixels).
+    OpenWidgetPopover {
+        id: String,
+        anchor: RectF,
+    },
+    EmptySpaceDoubleClick,
+    /// New order of the pinned apps (exe paths), from a drag & drop in the dock.
+    SetPinOrder(Vec<String>),
+    /// New order of every app in the dock, pinned or just running (exe paths).
+    SetAppOrder(Vec<String>),
+    /// New order of the widgets shown on this dock (widget ids).
+    SetWidgetOrder(Vec<String>),
+    /// Dock size from dragging the app/widget divider; `commit` on mouse release.
+    SetDockScale {
+        scale: f64,
+        commit: bool,
+    },
+    ReorderPinnedApp {
+        from_exe: String,
+        to_exe: String,
+    },
+    CycleVirtualDesktop(bool),
+    ToggleTrayPin(String),
+    ToggleWindowTopmost(usize),
+    SnapWindowHalf {
+        hwnd_raw: usize,
+        left: bool,
+    },
+    MoveWindowNextMonitor(usize),
+    AdjustAppVolume {
+        pid: u32,
+        delta: f32,
+    },
+    ToggleAppMute(u32),
+    RestoreAndQuit,
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum SlotKind {
+    Start,
+    Search,
+    TaskView,
+    Tray,
+    QuickSettingsCluster {
+        wifi_on: bool,
+        master_volume: f32,
+        master_muted: bool,
+        battery_pct: Option<u8>,
+        night_light_on: bool,
+    },
+    TrayPin {
+        item: crate::platform::tray::TrayAppItem,
+    },
+    ShowDesktop,
+    RecycleBin {
+        count: u64,
+    },
+    App {
+        exe_path: String,
+        aumid: Option<String>,
+        title: String,
+        running: Option<RunningAppGroup>,
+        is_pinned: bool,
+        audio_pid: Option<u32>,
+        audio_playing: bool,
+        audio_muted: bool,
+    },
+    Stack {
+        folder: String,
+        label: String,
+    },
+    Widget {
+        id: String,
+        primary: String,
+        secondary: String,
+        progress: Option<f32>,
+        glyph: Option<GlyphKind>,
+        columns: Vec<WidgetColumn>,
+        media_active: bool,
+        media_playing: bool,
+        viz_active: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct DockSlot {
+    pub(super) key: String,
+    pub(super) kind: SlotKind,
+    pub(super) base_len: f32,
+    pub(super) rect: RectF,
+    pub(super) scale: f64,
+}
+
+pub(super) struct DockState {
+    pub(super) hwnd: HWND,
+    pub(super) monitor_index: usize,
+    pub(super) monitor: MonitorInfoData,
+    pub(super) is_primary: bool,
+    pub(super) settings: AppSettings,
+    pub(super) tokens: ThemeTokens,
+    pub(super) loc: crate::config::Localization,
+    pub(super) matcher: IconMatcher,
+    pub(super) icon_cache: IconCache,
+    pub(super) target: Option<WindowTarget>,
+    pub(super) ctx: RenderContext,
+    pub(super) action_tx: Sender<DockAction>,
+
+    pub(super) slots: Vec<DockSlot>,
+    pub(super) springs: HashMap<String, SpringScalar>,
+    pub(super) bounce_y: HashMap<String, f32>,
+    pub(super) geometry: DockGeometry,
+    pub(super) scroll_offset: f32,
+    pub(super) content_length: f32,
+    pub(super) pointer_pos: Option<(f32, f32)>,
+    pub(super) last_anim_tick: Instant,
+    pub(super) animating: bool,
+    pub(super) hidden_by_autohide: bool,
+
+    // Border resize & middle-pan drag state
+    pub(super) resizing_edge: Option<(bool, f32, f32)>, // (is_left_edge, start_screen_x, start_width)
+    pub(super) panning_start: Option<(f32, f32)>,       // (start_x, start_scroll)
+    pub(super) hovered_slot_key: Option<String>,
+    pub(super) last_hover_preview_key: Option<String>,
+    pub(super) recycle_count: u64,
+    pub(super) media_thumb_rgba: Option<(u32, u32, Vec<u8>)>,
+    pub(super) visualizer_bars: Vec<f32>,
+    pub(super) marquee_offset: f32,
+    pub(super) marquee_last_title: String,
+    pub(super) last_keep_in_recordings: bool,
+    pub(super) dynamic_state: DynamicSurfaceState,
+    /// Left press on a draggable item that has not moved far enough to become a drag.
+    pub(super) press: Option<PressState>,
+    /// Live drag & drop of a pinned app or widget.
+    pub(super) drag: Option<DragState>,
+    /// In-progress (or just committed, not yet persisted) order of the dragged group.
+    pub(super) drag_order: Option<(DragGroup, Vec<String>, Instant)>,
+    /// FLIP offsets: slots that just moved keep their old visual position and glide.
+    pub(super) reorder_offsets: HashMap<String, f32>,
+    /// Slot under the cursor at left-button-down: a click only counts when it is released
+    /// on the same slot without real movement.
+    pub(super) click_origin: Option<(String, f32, f32)>,
+    /// Width being dragged from the dock edge (applied locally, saved on release).
+    pub(super) live_width: Option<i32>,
+    /// Divider drag resizing the dock: (start cursor screen pos, start dock_scale).
+    pub(super) divider_drag: Option<(f32, f64)>,
+    /// Start of the little "gulp" animation after something is dropped on the bin.
+    pub(super) bin_anim: Option<Instant>,
+    /// Fan popup for folder stacks (created on first use).
+    pub(super) stack_popup: Option<crate::ui::stack_popup::StackPopup>,
+    /// Set while we release mouse capture ourselves, so the resulting
+    /// WM_CAPTURECHANGED is not mistaken for an aborted drag.
+    pub(super) releasing_capture: bool,
+    /// Edge press that becomes a width resize only after real movement.
+    pub(super) resize_pending: Option<(bool, f32, f32)>,
+    pub(super) middle_press_slot: Option<(String, f32)>,
+    /// Throttle for the (slow) SHQueryRecycleBin call.
+    pub(super) last_recycle_query: Option<Instant>,
+    /// Last rect handed to SetWindowPos, so unchanged updates skip the call.
+    pub(super) last_shown_rect: Option<RectF>,
+    pub(super) last_topmost_enforce: Instant,
+    /// Memoised theme-pack icon overrides (the lookup stats files on disk).
+    pub(super) icon_override_cache: HashMap<String, Option<std::path::PathBuf>>,
+    /// Identity of the current album art so the RGBA buffer is only copied on change.
+    pub(super) media_art_key: String,
+    pub(super) vsync: Option<VsyncPump>,
+    /// Animation frame telemetry (only collected when BETTERTASKBAR_FRAME_STATS is set).
+    pub(super) frame_stats: FrameStats,
+    /// Per-widget width floor: widgets may grow instantly but only shrink after they
+    /// have needed less space for a while, so live values (net speed, CPU %, ...) never
+    /// make the whole dock twitch from one second to the next.
+    pub(super) width_floor: HashMap<String, (f32, Instant)>,
+    /// Monitor DPI scale. Geometry and slots live in DIPs; only window placement,
+    /// cursor positions and rects handed to other windows are physical pixels.
+    pub(super) scale: f32,
+    pub(super) pinned_tray_items: Vec<crate::platform::tray::TrayAppItem>,
+}
+
+/// Per-animation frame pacing statistics, logged when an animation settles.
+/// Enabled with the `BETTERTASKBAR_FRAME_STATS=1` environment variable.
+#[derive(Default)]
+pub(super) struct FrameStats {
+    pub(super) intervals_ms: Vec<f32>,
+    pub(super) paint_ms: Vec<f32>,
+}
+
+pub(super) fn frame_stats_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BETTERTASKBAR_FRAME_STATS").is_some())
+}
+
+impl FrameStats {
+    fn flush(&mut self) {
+        if self.intervals_ms.len() < 5 {
+            self.intervals_ms.clear();
+            self.paint_ms.clear();
+            return;
+        }
+        let mut iv = self.intervals_ms.clone();
+        iv.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let pct = |v: &[f32], p: f32| v[((v.len() - 1) as f32 * p).round() as usize];
+        let avg = iv.iter().sum::<f32>() / iv.len() as f32;
+        let over_25 = iv.iter().filter(|&&x| x > 25.0).count();
+        let mut pm = self.paint_ms.clone();
+        pm.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let (pavg, p95, pmax) = if pm.is_empty() {
+            (0.0, 0.0, 0.0)
+        } else {
+            (
+                pm.iter().sum::<f32>() / pm.len() as f32,
+                pct(&pm, 0.95),
+                *pm.last().unwrap_or(&0.0),
+            )
+        };
+        crate::log::info(format!(
+            "FRAME_STATS frames={} interval_avg={:.1}ms p50={:.1} p95={:.1} max={:.1} hitches(>25ms)={} | paint_avg={:.2}ms p95={:.2} max={:.2}",
+            iv.len(),
+            avg,
+            pct(&iv, 0.5),
+            pct(&iv, 0.95),
+            iv.last().copied().unwrap_or(0.0),
+            over_25,
+            pavg,
+            p95,
+            pmax
+        ));
+        self.intervals_ms.clear();
+        self.paint_ms.clear();
+    }
+}
+
+pub struct DockWindow {
+    pub hwnd: HWND,
+    state: Box<DockState>,
+}
+
+impl DockWindow {
+    pub fn new(
+        monitor: MonitorInfoData,
+        is_primary: bool,
+        settings: &AppSettings,
+        tokens: &ThemeTokens,
+        action_tx: Sender<DockAction>,
+    ) -> Option<Self> {
+        register_class(DOCK_CLASS, Some(wnd_proc));
+        let ctx = RenderContext::new().ok()?;
+        let geom = DockMetrics::compute_geometry(settings, monitor.dip_bounds(), 500.0);
+        let phys = geom.window_rect.scaled(monitor.scale_factor());
+        let matcher = IconMatcher::load(
+            settings.theme_pack.as_deref(),
+            settings.theme_application_icons,
+        );
+
+        let mut state = Box::new(DockState {
+            hwnd: HWND::default(),
+            monitor_index: monitor.index,
+            monitor: monitor.clone(),
+            is_primary,
+            settings: settings.clone(),
+            tokens: tokens.clone(),
+            loc: crate::config::Localization::new(&settings.language),
+            matcher,
+            icon_cache: IconCache::new(160),
+            target: None,
+            ctx,
+            action_tx,
+            slots: Vec::new(),
+            springs: HashMap::new(),
+            bounce_y: HashMap::new(),
+            geometry: geom.clone(),
+            scroll_offset: 0.0,
+            content_length: 500.0,
+            pointer_pos: None,
+            last_anim_tick: Instant::now(),
+            animating: false,
+            hidden_by_autohide: false,
+            resizing_edge: None,
+            panning_start: None,
+            hovered_slot_key: None,
+            last_hover_preview_key: None,
+            recycle_count: 0,
+            media_thumb_rgba: None,
+            visualizer_bars: Vec::new(),
+            marquee_offset: 0.0,
+            marquee_last_title: String::new(),
+            last_keep_in_recordings: settings.keep_in_recordings,
+            dynamic_state: DynamicSurfaceState::NormalWindow,
+            press: None,
+            drag: None,
+            drag_order: None,
+            reorder_offsets: HashMap::new(),
+            divider_drag: None,
+            click_origin: None,
+            live_width: None,
+            resize_pending: None,
+            releasing_capture: false,
+            stack_popup: None,
+            bin_anim: None,
+            middle_press_slot: None,
+            last_recycle_query: None,
+            last_shown_rect: None,
+            last_topmost_enforce: Instant::now(),
+            icon_override_cache: HashMap::new(),
+            media_art_key: String::new(),
+            vsync: None,
+            frame_stats: FrameStats::default(),
+            width_floor: HashMap::new(),
+            scale: monitor.scale_factor(),
+            pinned_tray_items: Vec::new(),
+        });
+        let ptr = (&mut *state as *mut DockState) as isize;
+        let hwnd = create_popup_window(DOCK_CLASS, "BBTaskbar Dock", phys, true, true, ptr)?;
+        state.hwnd = hwnd;
+        state.vsync = Some(VsyncPump::spawn(hwnd));
+        state.target = state.ctx.create_hwnd_target(
+            hwnd,
+            geom.window_rect.width as u32,
+            geom.window_rect.height as u32,
+        );
+        unsafe {
+            let aff = if settings.keep_in_recordings {
+                WDA_NONE
+            } else {
+                WDA_EXCLUDEFROMCAPTURE
+            };
+            let _ = SetWindowDisplayAffinity(hwnd, aff);
+        }
+        apply_window_backdrop(hwnd, BackdropKind::None, tokens.is_dark, CornerKind::Square);
+        strip_dwm_frame(hwnd);
+        show_window_topmost(hwnd, phys, false);
+        Some(Self { hwnd, state })
+    }
+
+    pub fn set_pinned_tray_items(&mut self, items: Vec<crate::platform::tray::TrayAppItem>) {
+        self.state.pinned_tray_items = items;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_state(
+        &mut self,
+        monitor: MonitorInfoData,
+        settings: &AppSettings,
+        tokens: &ThemeTokens,
+        running_apps: &[RunningAppGroup],
+        data: &WidgetDataContext<'_>,
+        autohide_hidden: bool,
+        dynamic_state: DynamicSurfaceState,
+    ) {
+        self.state.dynamic_state = dynamic_state;
+        if self.state.last_keep_in_recordings != settings.keep_in_recordings {
+            self.state.last_keep_in_recordings = settings.keep_in_recordings;
+            unsafe {
+                let aff = if settings.keep_in_recordings {
+                    WDA_NONE
+                } else {
+                    WDA_EXCLUDEFROMCAPTURE
+                };
+                let _ = SetWindowDisplayAffinity(self.hwnd, aff);
+            }
+        }
+        let pack_changed = self.state.settings.theme_pack != settings.theme_pack
+            || self.state.settings.theme_application_icons != settings.theme_application_icons;
+        if pack_changed {
+            self.state.matcher = IconMatcher::load(
+                settings.theme_pack.as_deref(),
+                settings.theme_application_icons,
+            );
+            self.state.icon_cache = IconCache::new(160);
+            self.state.icon_override_cache.clear();
+        }
+
+        self.state.monitor = monitor;
+        if self.state.settings.language != settings.language {
+            self.state.loc.set_language(&settings.language);
+        }
+        self.state.settings = settings.clone();
+        if let Some(w) = self.state.live_width {
+            self.state.settings.dock_width_mode = crate::config::DockWidthMode::Pixels;
+            self.state.settings.dock_width_pixels = w;
+        }
+        self.state.tokens = tokens.clone();
+        self.state.hidden_by_autohide = autohide_hidden;
+        self.state.visualizer_bars.clone_from(&data.visualizer.bars);
+
+        // This runs up to ~30x/s while music plays (visualizer wake-ups), so keep it
+        // cheap: copy the cover art only when the track/art actually changes.
+        let art_key = data
+            .media
+            .active()
+            .map(|a| {
+                let (w, h) = a
+                    .thumbnail_rgba
+                    .as_ref()
+                    .map(|t| (t.0, t.1))
+                    .unwrap_or((0, 0));
+                format!("{}|{}|{}|{w}x{h}", a.id, a.title, a.artist)
+            })
+            .unwrap_or_default();
+        if art_key != self.state.media_art_key {
+            self.state.media_art_key = art_key;
+            self.state.media_thumb_rgba =
+                data.media.active().and_then(|a| a.thumbnail_rgba.clone());
+            self.state.marquee_last_title = data
+                .media
+                .active()
+                .map(|a| a.title.clone())
+                .unwrap_or_default();
+            self.state.marquee_offset = 0.0;
+            if let Some(ref mut t) = self.state.target {
+                t.invalidate_bitmap("dock_media_art");
+            }
+        }
+
+        if settings.show_recycle_bin
+            && self
+                .state
+                .last_recycle_query
+                .is_none_or(|t| t.elapsed().as_millis() >= 2000)
+        {
+            let (cnt, _) = query_recycle_bin_items();
+            self.state.recycle_count = cnt;
+            self.state.last_recycle_query = Some(Instant::now());
+        }
+
+        rebuild_slots(&mut self.state, running_apps, data);
+
+        if autohide_hidden {
+            hide_window(self.hwnd);
+            self.state.last_shown_rect = None;
+            return;
+        }
+
+        let old_w = self.state.geometry.window_rect.width;
+        let old_h = self.state.geometry.window_rect.height;
+        self.state.scale = self.state.monitor.scale_factor();
+        self.state.geometry = DockMetrics::compute_geometry(
+            settings,
+            self.state.monitor.dip_bounds(),
+            self.state.content_length,
+        );
+        layout_slots(&mut self.state);
+
+        let wr = self.state.geometry.window_rect;
+        if (wr.width - old_w).abs() > 0.5 || (wr.height - old_h).abs() > 0.5 {
+            if let Some(ref mut t) = self.state.target {
+                t.resize(wr.width.max(1.0) as u32, wr.height.max(1.0) as u32);
+            }
+        }
+        // SetWindowPos (with a z-order change) is comparatively expensive for DWM; only
+        // issue it when the rect moved, the window was hidden, or once a second to keep
+        // the dock above other topmost windows.
+        let moved = self.state.last_shown_rect != Some(wr);
+        if moved || self.state.last_topmost_enforce.elapsed().as_millis() >= 1000 {
+            show_window_topmost(self.hwnd, wr.scaled(self.state.scale), false);
+            self.state.last_shown_rect = Some(wr);
+            self.state.last_topmost_enforce = Instant::now();
+        }
+        unsafe {
+            let _ = InvalidateRect(self.hwnd, None, false);
+        }
+    }
+
+    /// Bar rect in physical screen pixels.
+    /// Fast path for spectrum frames (~30/s while music plays): swap the bars and
+    /// repaint, without rebuilding slots or re-measuring anything.
+    pub fn set_visualizer_bars(&mut self, bars: &[f32]) {
+        if self.state.hidden_by_autohide {
+            return;
+        }
+        self.state.visualizer_bars.clear();
+        self.state.visualizer_bars.extend_from_slice(bars);
+        // Only the media card changes: invalidate just that region (physical pixels).
+        let card = self
+            .state
+            .slots
+            .iter()
+            .find(|sl| sl.key == "widget:Media")
+            .map(|sl| widget_card_rect(sl.rect).scaled(self.state.scale));
+        unsafe {
+            match card {
+                Some(c) => {
+                    let r = windows::Win32::Foundation::RECT {
+                        left: c.x.floor() as i32 - 1,
+                        top: c.y.floor() as i32 - 1,
+                        right: c.right().ceil() as i32 + 1,
+                        bottom: c.bottom().ceil() as i32 + 1,
+                    };
+                    let _ = InvalidateRect(self.hwnd, Some(&r), false);
+                }
+                None => {
+                    let _ = InvalidateRect(self.hwnd, None, false);
+                }
+            }
+        }
+    }
+
+    pub fn bar_screen_rect(&self) -> RectF {
+        self.state.geometry.bar_rect.scaled(self.state.scale)
+    }
+
+    /// Screen rect of a slot (e.g. "widget:Media"), spanning the full bar thickness so
+    /// anchored flyouts clear the dock surface rather than just the slot.
+    /// Apps in the order the dock shows them (for Win+1..0).
+    pub fn app_exe_order(&self) -> Vec<String> {
+        self.state
+            .slots
+            .iter()
+            .filter_map(|s| match &s.kind {
+                SlotKind::App { exe_path, .. } => Some(exe_path.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn slot_anchor(&self, key: &str) -> Option<RectF> {
+        if self.state.hidden_by_autohide {
+            return None;
+        }
+        let g = &self.state.geometry;
+        let slot = self.state.slots.iter().find(|s| s.key == key)?;
+        let x = g.window_rect.x + slot.rect.x;
+        let y = g.window_rect.y + slot.rect.y;
+        let r = if g.is_vertical {
+            RectF::new(g.bar_rect.x, y, g.bar_rect.width, slot.rect.height)
+        } else {
+            RectF::new(x, g.bar_rect.y, slot.rect.width, g.bar_rect.height)
+        };
+        Some(r.scaled(self.state.scale))
+    }
+
+    pub fn hide(&mut self) {
+        hide_window(self.hwnd);
+        self.state.last_shown_rect = None;
+    }
+}
+
+impl Drop for DockWindow {
+    fn drop(&mut self) {
+        if let Some(ref p) = self.state.vsync {
+            p.stop();
+        }
+        if !self.hwnd.0.is_null() {
+            unsafe {
+                SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+                let _ = DestroyWindow(self.hwnd);
+            }
+        }
+    }
+}
+
+pub(super) fn rebuild_slots(
+    st: &mut DockState,
+    running_apps: &[RunningAppGroup],
+    data: &WidgetDataContext<'_>,
+) {
+    let mut slots = Vec::new();
+    let icon_slot =
+        DockMetrics::icon_size_for(&st.settings) + 12.0 + st.settings.dock_icon_padding as f32;
+
+    if st.settings.start_placement == StartButtonPlacement::Start {
+        slots.push(DockSlot {
+            key: "start".into(),
+            kind: SlotKind::Start,
+            base_len: icon_slot,
+            rect: RectF::default(),
+            scale: 1.0,
+        });
+    }
+    if st.settings.show_search_button {
+        slots.push(DockSlot {
+            key: "search".into(),
+            kind: SlotKind::Search,
+            base_len: icon_slot,
+            rect: RectF::default(),
+            scale: 1.0,
+        });
+    }
+    if st.settings.show_task_view_button {
+        slots.push(DockSlot {
+            key: "taskview".into(),
+            kind: SlotKind::TaskView,
+            base_len: icon_slot,
+            rect: RectF::default(),
+            scale: 1.0,
+        });
+    }
+
+    // Pinned + Running apps (grouped or ungrouped by window)
+    let match_audio = |grp: Option<&RunningAppGroup>, exe: &str| -> (Option<u32>, bool, bool) {
+        for s in data.audio_sessions {
+            let pid_hit = grp.is_some_and(|g| g.windows.iter().any(|w| w.pid == s.pid));
+            let exe_hit = !s.exe_path.is_empty() && s.exe_path.eq_ignore_ascii_case(exe);
+            if pid_hit || exe_hit {
+                return (Some(s.pid), s.peak > 0.01 && !s.muted, s.muted);
+            }
+        }
+        (None, false, false)
+    };
+    let mut seen_keys = std::collections::HashSet::new();
+    for pin in &st.settings.pin_order {
+        let low = pin.to_ascii_lowercase();
+        let running = running_apps
+            .iter()
+            .find(|r| r.exe_path.eq_ignore_ascii_case(pin) && !seen_keys.contains(&r.key))
+            .cloned();
+        if let Some(ref grp) = running {
+            seen_keys.insert(grp.key.clone());
+        }
+        let title = Path::new(pin)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("App")
+            .to_string();
+        let (audio_pid, audio_playing, audio_muted) = match_audio(running.as_ref(), pin);
+        slots.push(DockSlot {
+            key: format!("app:{low}"),
+            kind: SlotKind::App {
+                exe_path: pin.clone(),
+                aumid: running.as_ref().and_then(|r| r.aumid.clone()),
+                title,
+                running,
+                is_pinned: true,
+                audio_pid,
+                audio_playing,
+                audio_muted,
+            },
+            base_len: icon_slot,
+            rect: RectF::default(),
+            scale: 1.0,
+        });
+    }
+    for r in running_apps {
+        if seen_keys.contains(&r.key) {
+            continue;
+        }
+        seen_keys.insert(r.key.clone());
+        let (audio_pid, audio_playing, audio_muted) = match_audio(Some(r), &r.exe_path);
+        slots.push(DockSlot {
+            key: format!("app:{}", r.key),
+            kind: SlotKind::App {
+                exe_path: r.exe_path.clone(),
+                aumid: r.aumid.clone(),
+                title: r.display_name.clone(),
+                running: Some(r.clone()),
+                is_pinned: false,
+                audio_pid,
+                audio_playing,
+                audio_muted,
+            },
+            base_len: icon_slot,
+            rect: RectF::default(),
+            scale: 1.0,
+        });
+    }
+
+    // Pinned and running apps share one user-defined order (drag & drop). Apps not in
+    // the saved order keep their natural place after the known ones.
+    if let Some(ref order) = st.settings.dock_item_order {
+        let app_idx: Vec<usize> = (0..slots.len())
+            .filter(|&i| matches!(slots[i].kind, SlotKind::App { .. }))
+            .collect();
+        if app_idx.len() > 1 {
+            let rank = |sl: &DockSlot| -> usize {
+                if let SlotKind::App { exe_path, .. } = &sl.kind {
+                    order
+                        .iter()
+                        .position(|o| o.eq_ignore_ascii_case(exe_path))
+                        .unwrap_or(usize::MAX)
+                } else {
+                    usize::MAX
+                }
+            };
+            let mut apps: Vec<DockSlot> = app_idx.iter().map(|&i| slots[i].clone()).collect();
+            apps.sort_by_key(|a| rank(a)); // stable: unknown apps keep their order
+            for (i, a) in app_idx.into_iter().zip(apps) {
+                slots[i] = a;
+            }
+        }
+    }
+
+    // Folder Stacks
+    let stacks = st
+        .settings
+        .stack_folders
+        .clone()
+        .unwrap_or_else(crate::widgets::stacks::default_stack_folders);
+    for folder in stacks {
+        let label = Path::new(&folder)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Stack")
+            .to_string();
+        slots.push(DockSlot {
+            key: format!("stack:{}", folder.to_ascii_lowercase()),
+            kind: SlotKind::Stack { folder, label },
+            base_len: icon_slot,
+            rect: RectF::default(),
+            scale: 1.0,
+        });
+    }
+
+    // Active Widgets (exclude any assigned to Dynamic Island on this monitor when Island is enabled)
+    let show_widgets = st.is_primary || st.settings.secondary_widgets;
+    // Card height = slot height (bar - 8) minus the card's vertical inset (6).
+    let card_h =
+        DockMetrics::compute_bar_thickness(&st.settings, st.monitor.dip_bounds().height) - 14.0;
+    if show_widgets {
+        for wid in &st.settings.widgets.clone() {
+            if st.settings.dynamic_island_enabled {
+                if let Some(target_disp) = st.settings.dynamic_island_placements.get(wid) {
+                    if target_disp == AppSettings::DYNAMIC_ISLAND_ALL_DISPLAYS
+                        || target_disp == &st.monitor.device_name
+                    {
+                        continue;
+                    }
+                }
+            }
+            if wid == "Media" && !st.settings.taskbar_widget_enabled {
+                continue;
+            }
+            if wid == "Media"
+                && st.settings.taskbar_widget_hide_completely
+                && data.media.active().is_none()
+            {
+                continue;
+            }
+            let w_render = format_widget_tile(wid, data);
+            let glyph = widget_glyph(&w_render.id, data);
+            let columns = widget_columns(&w_render.id, data).unwrap_or_default();
+            let is_media = w_render.id == "Media";
+            let active = data.media.active();
+            let media_active = is_media && active.is_some();
+            let media_playing =
+                active.is_some_and(|m| m.status == crate::media::MediaPlaybackState::Playing);
+            let viz_active = is_media
+                && media_active
+                && st.settings.taskbar_visualizer_enabled
+                && data.visualizer.has_content;
+            let media_layout = is_media.then_some((
+                st.settings.taskbar_widget_controls_enabled && media_active,
+                viz_active,
+            ));
+            let vertical = matches!(st.settings.edge, DockEdge::Left | DockEdge::Right);
+            let measured = if vertical {
+                let card_w = DockMetrics::compute_bar_thickness(
+                    &st.settings,
+                    st.monitor.dip_bounds().height,
+                ) - 12.0
+                    - 4.0;
+                vertical_widget_len(&w_render, glyph, &columns, card_w)
+            } else if is_media && st.settings.taskbar_widget_fixed_width {
+                w_render.desired_width
+            } else {
+                let w = measure_widget_width(st, &w_render, glyph, &columns, media_layout, card_h);
+                if is_media {
+                    w
+                } else {
+                    sticky_width(&mut st.width_floor, wid, w)
+                }
+            };
+            let small = !vertical
+                && st
+                    .settings
+                    .widget_sizes
+                    .get(wid.as_str())
+                    .is_some_and(|v| v == "small");
+            let measured = if small { card_h + 8.0 } else { measured };
+            slots.push(DockSlot {
+                key: format!("widget:{wid}"),
+                kind: SlotKind::Widget {
+                    id: w_render.id,
+                    primary: w_render.primary,
+                    secondary: w_render.secondary,
+                    progress: w_render.progress_frac,
+                    glyph,
+                    columns,
+                    media_active,
+                    media_playing,
+                    viz_active,
+                },
+                base_len: measured,
+                rect: RectF::default(),
+                scale: 1.0,
+            });
+        }
+    }
+
+    if st.settings.start_placement == StartButtonPlacement::End {
+        slots.push(DockSlot {
+            key: "start".into(),
+            kind: SlotKind::Start,
+            base_len: icon_slot,
+            rect: RectF::default(),
+            scale: 1.0,
+        });
+    }
+
+    if st.settings.show_quick_settings_button {
+        slots.push(DockSlot {
+            key: "quicksettings".into(),
+            kind: SlotKind::QuickSettingsCluster {
+                wifi_on: crate::hardware::quick_settings::is_wifi_connected(),
+                master_volume: data.master_volume,
+                master_muted: data.master_muted,
+                battery_pct: data.hw.battery_percent,
+                night_light_on: data.night_light_on,
+            },
+            base_len: if matches!(st.settings.edge, DockEdge::Left | DockEdge::Right) {
+                icon_slot
+            } else {
+                74.0
+            },
+            rect: RectF::default(),
+            scale: 1.0,
+        });
+    }
+
+    if st.settings.show_tray_button {
+        slots.push(DockSlot {
+            key: "tray".into(),
+            kind: SlotKind::Tray,
+            base_len: 30.0,
+            rect: RectF::default(),
+            scale: 1.0,
+        });
+    }
+
+    for item in &st.pinned_tray_items {
+        slots.push(DockSlot {
+            key: format!("traypin:{}", item.id),
+            kind: SlotKind::TrayPin { item: item.clone() },
+            base_len: (icon_slot * 0.80).max(28.0),
+            rect: RectF::default(),
+            scale: 1.0,
+        });
+    }
+
+    if st.settings.show_recycle_bin {
+        slots.push(DockSlot {
+            key: "bin".into(),
+            kind: SlotKind::RecycleBin {
+                count: st.state_recycle_count_safe(),
+            },
+            base_len: icon_slot,
+            rect: RectF::default(),
+            scale: 1.0,
+        });
+    }
+
+    if st.settings.show_desktop_button {
+        slots.push(DockSlot {
+            key: "peek".into(),
+            kind: SlotKind::ShowDesktop,
+            base_len: 30.0,
+            rect: RectF::default(),
+            scale: 1.0,
+        });
+    }
+
+    let has_left = slots.iter().any(|s| !is_right_pill(&s.kind));
+    let has_right = slots.iter().any(|s| is_right_pill(&s.kind));
+    let split_gap = section_gap(&st.settings, st.geometry.is_vertical, has_left && has_right);
+    st.content_length =
+        (slots.iter().map(|s| s.base_len + 4.0).sum::<f32>() + split_gap).max(120.0);
+    st.slots = slots;
+    if let Some((group, ref order, since)) = st.drag_order {
+        let settled = st.drag.is_none()
+            && (group_keys(&st.slots, group) == *order || since.elapsed().as_secs() >= 3);
+        if settled {
+            st.drag_order = None;
+        } else {
+            let order = order.clone();
+            apply_group_order(&mut st.slots, group, &order);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DragGroup {
+    Pinned,
+    Widget,
+}
+
+pub(super) struct PressState {
+    pub(super) key: String,
+    pub(super) x: f32,
+    pub(super) y: f32,
+}
+
+pub(super) struct DragState {
+    pub(super) key: String,
+    pub(super) group: DragGroup,
+    /// Cursor offset inside the grabbed slot along the dock axis.
+    pub(super) grab: f32,
+    /// Cursor position along the dock axis.
+    pub(super) pos: f32,
+    /// True when a pinned app has been pulled away from the bar far enough to unpin on release.
+    pub(super) unpin_armed: bool,
+}
+
+thread_local! {
+    /// (frames, background s, slots s, EndDraw s) — diagnostics only.
+    static PAINT_PROFILE: std::cell::RefCell<(u32, f64, f64, f64)> =
+        const { std::cell::RefCell::new((0, 0.0, 0.0, 0.0)) };
+}
+
+/// Duration of the recycle-bin "gulp" after a drop.
+const BIN_ANIM_MS: u128 = 950;
+
+/// Distance (DIP) the cursor must travel before a press turns into a drag.
+const DRAG_THRESHOLD: f32 = 6.0;
+
+pub(super) fn drag_group(kind: &SlotKind) -> Option<DragGroup> {
+    match kind {
+        SlotKind::App { .. } => Some(DragGroup::Pinned),
+        SlotKind::Widget { .. } => Some(DragGroup::Widget),
+        _ => None,
+    }
+}
+
+fn axis_of(st: &DockState, x: f32, y: f32) -> f32 {
+    if st.geometry.is_vertical {
+        y
+    } else {
+        x
+    }
+}
+
+fn slot_axis(st: &DockState, r: RectF) -> (f32, f32) {
+    if st.geometry.is_vertical {
+        (r.y, r.height)
+    } else {
+        (r.x, r.width)
+    }
+}
+
+/// Reorders the slots of `group` in place to follow `order` (keys), leaving every
+/// other slot where it is.
+fn apply_group_order(slots: &mut [DockSlot], group: DragGroup, order: &[String]) {
+    let idx: Vec<usize> = (0..slots.len())
+        .filter(|&i| drag_group(&slots[i].kind) == Some(group))
+        .collect();
+    if idx.len() < 2 {
+        return;
+    }
+    let mut members: Vec<DockSlot> = idx.iter().map(|&i| slots[i].clone()).collect();
+    members.sort_by_key(|m| order.iter().position(|k| k == &m.key).unwrap_or(usize::MAX));
+    for (slot_i, m) in idx.into_iter().zip(members) {
+        slots[slot_i] = m;
+    }
+}
+
+fn group_keys(slots: &[DockSlot], group: DragGroup) -> Vec<String> {
+    slots
+        .iter()
+        .filter(|s| drag_group(&s.kind) == Some(group))
+        .map(|s| s.key.clone())
+        .collect()
+}
+
+/// Divider between the app strip and the widget strip (single-pill horizontal docks).
+pub(super) fn divider_pos(st: &DockState) -> Option<f32> {
+    if st.geometry.is_vertical || st.settings.layout == DockLayout::Split {
+        return None;
+    }
+    let i = st.slots.iter().position(|s| is_right_pill(&s.kind))?;
+    if i == 0 {
+        return None;
+    }
+    Some((st.slots[i - 1].rect.right() + st.slots[i].rect.x) * 0.5)
+}
+
+pub(super) fn over_divider(st: &DockState, px: f32, py: f32) -> bool {
+    let Some(dx) = divider_pos(st) else {
+        return false;
+    };
+    let bar_ly = st.geometry.bar_rect.y - st.geometry.window_rect.y;
+    (px - dx).abs() <= 5.0 && py >= bar_ly && py <= bar_ly + st.geometry.bar_rect.height
+}
+
+pub(super) fn over_resize_edge(st: &DockState, px: f32, py: f32) -> Option<bool> {
+    if st.geometry.is_vertical || st.settings.layout == DockLayout::FullWidth {
+        return None;
+    }
+    let g = &st.geometry;
+    let bar_lx = g.bar_rect.x - g.window_rect.x;
+    let bar_rx = bar_lx + g.bar_rect.width;
+    let bar_ly = g.bar_rect.y - g.window_rect.y;
+    if py < bar_ly || py > bar_ly + g.bar_rect.height {
+        return None;
+    }
+    if (px - bar_lx).abs() <= 5.0 {
+        Some(true)
+    } else if (px - bar_rx).abs() <= 5.0 {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Moves the dragged item to the position under the cursor, animating the others.
+fn update_drag(st: &mut DockState) {
+    let Some(ref d) = st.drag else {
+        return;
+    };
+    let (key, group, grab, pos) = (d.key.clone(), d.group, d.grab, d.pos);
+    let Some(dragged) = st.slots.iter().find(|s| s.key == key).cloned() else {
+        return;
+    };
+    let (_, len) = slot_axis(st, dragged.rect);
+    let center = pos - grab + len * 0.5;
+    let current = group_keys(&st.slots, group);
+    let others: Vec<&DockSlot> = st
+        .slots
+        .iter()
+        .filter(|s| drag_group(&s.kind) == Some(group) && s.key != key)
+        .collect();
+    let insert_at = others
+        .iter()
+        .filter(|s| {
+            let (a, l) = slot_axis(st, s.rect);
+            a + l * 0.5 < center
+        })
+        .count();
+    let mut order: Vec<String> = others.iter().map(|s| s.key.clone()).collect();
+    order.insert(insert_at.min(order.len()), key.clone());
+    if order == current {
+        return;
+    }
+    // FLIP: remember where everything was, reorder, then offset by the difference.
+    let before: HashMap<String, f32> = st
+        .slots
+        .iter()
+        .map(|s| (s.key.clone(), slot_axis(st, s.rect).0))
+        .collect();
+    apply_group_order(&mut st.slots, group, &order);
+    st.drag_order = Some((group, order, Instant::now()));
+    layout_slots(st);
+    let after: Vec<(String, f32)> = st
+        .slots
+        .iter()
+        .map(|s| (s.key.clone(), slot_axis(st, s.rect).0))
+        .collect();
+    for (k, new_a) in after {
+        if k == key {
+            continue;
+        }
+        if let Some(old_a) = before.get(&k) {
+            let delta = old_a - new_a;
+            if delta.abs() > 0.5 {
+                *st.reorder_offsets.entry(k).or_insert(0.0) += delta;
+            }
+        }
+    }
+}
+
+/// Applies the width being dragged right away: geometry, window and repaint happen
+/// locally on every mouse move; the setting is saved once on release.
+fn apply_live_width(st: &mut DockState) {
+    let Some(w) = st.live_width else {
+        return;
+    };
+    st.settings.dock_width_mode = crate::config::DockWidthMode::Pixels;
+    st.settings.dock_width_pixels = w;
+    let old = st.geometry.window_rect;
+    st.geometry =
+        DockMetrics::compute_geometry(&st.settings, st.monitor.dip_bounds(), st.content_length);
+    layout_slots(st);
+    let wr = st.geometry.window_rect;
+    if (wr.width - old.width).abs() > 0.5 || (wr.height - old.height).abs() > 0.5 {
+        if let Some(ref mut t) = st.target {
+            t.resize(wr.width.max(1.0) as u32, wr.height.max(1.0) as u32);
+        }
+    }
+    show_window_topmost(st.hwnd, wr.scaled(st.scale), false);
+    st.last_shown_rect = Some(wr);
+    unsafe {
+        let _ = InvalidateRect(st.hwnd, None, false);
+        let _ = windows::Win32::Graphics::Gdi::UpdateWindow(st.hwnd);
+    }
+}
+
+/// Persists the order produced by a finished drag.
+fn commit_drag(st: &mut DockState) {
+    let Some(d) = st.drag.take() else {
+        return;
+    };
+    if d.unpin_armed {
+        if let Some(exe) = st.slots.iter().find_map(|s| {
+            if s.key == d.key {
+                if let SlotKind::App {
+                    exe_path,
+                    is_pinned: true,
+                    ..
+                } = &s.kind
+                {
+                    return Some(exe_path.clone());
+                }
+            }
+            None
+        }) {
+            st.drag_order = None;
+            let _ = st.action_tx.send(DockAction::UnpinApp(exe));
+            return;
+        }
+    }
+    match d.group {
+        DragGroup::Pinned => {
+            let order: Vec<String> = st
+                .slots
+                .iter()
+                .filter_map(|s| match &s.kind {
+                    SlotKind::App { exe_path, .. } => Some(exe_path.clone()),
+                    _ => None,
+                })
+                .collect();
+            let _ = st.action_tx.send(DockAction::SetAppOrder(order));
+        }
+        DragGroup::Widget => {
+            let order: Vec<String> = st
+                .slots
+                .iter()
+                .filter_map(|s| s.key.strip_prefix("widget:").map(|w| w.to_string()))
+                .collect();
+            let _ = st.action_tx.send(DockAction::SetWidgetOrder(order));
+        }
+    }
+    // Keep showing the new order until the saved settings come back around.
+    if let Some((_, _, ref mut t)) = st.drag_order {
+        *t = Instant::now();
+    }
+}
+
+/// Extra space between the app strip and the widget strip: a pill gap in Split layout,
+/// room for a hairline divider otherwise.
+pub(super) fn section_gap(settings: &AppSettings, is_vertical: bool, has_both: bool) -> f32 {
+    if is_vertical || !has_both {
+        0.0
+    } else if settings.layout == DockLayout::Split {
+        16.0
+    } else {
+        8.0
+    }
+}
+
+pub(super) fn is_right_pill(k: &SlotKind) -> bool {
+    matches!(
+        k,
+        SlotKind::Widget { .. }
+            | SlotKind::QuickSettingsCluster { .. }
+            | SlotKind::Tray
+            | SlotKind::TrayPin { .. }
+            | SlotKind::RecycleBin { .. }
+            | SlotKind::ShowDesktop
+    )
+}
+
+impl DockState {
+    fn state_recycle_count_safe(&self) -> u64 {
+        self.recycle_count
+    }
+}
+
+pub(super) fn layout_slots(st: &mut DockState) {
+    let g = &st.geometry;
+    let bar_local_x = g.bar_rect.x - g.window_rect.x;
+    let bar_local_y = g.bar_rect.y - g.window_rect.y;
+    let is_vert = g.is_vertical;
+    let overflow_h = !is_vert && st.content_length > (g.bar_rect.width - 20.0);
+    let pad = if overflow_h { 24.0f32 } else { 10.0f32 };
+    let gap = 4.0f32;
+
+    let count = st.slots.len();
+    let mut scales = vec![1.0f64; count];
+    let mut bases = vec![0.0f64; count];
+    let mut extras = vec![0.0f64; count];
+
+    let pointer_axis = st.pointer_pos.map(|(px, py)| if is_vert { py } else { px });
+
+    let max_scale = if st.settings.magnification_enabled && !is_vert {
+        1.38
+    } else {
+        1.0
+    };
+
+    // First pass nominal centers to compute target fisheye scales
+    let container_len = if is_vert {
+        g.bar_rect.height
+    } else {
+        g.bar_rect.width
+    } - pad * 2.0;
+    let align_off = DockMetrics::align_offset(
+        st.settings.content_alignment,
+        container_len,
+        st.content_length,
+    );
+    st.scroll_offset =
+        DockMetrics::clamp_scroll(st.scroll_offset, st.content_length, container_len);
+
+    let mut cursor =
+        if is_vert { bar_local_y } else { bar_local_x } + pad + align_off - st.scroll_offset;
+    for (i, slot) in st.slots.iter().enumerate() {
+        bases[i] = slot.base_len as f64;
+        let center = cursor + slot.base_len * 0.5;
+        let target_scale = match (&slot.kind, pointer_axis) {
+            (SlotKind::Widget { .. }, _) | (SlotKind::ShowDesktop, _) | (SlotKind::Tray, _) => 1.0,
+            (_, Some(pa)) => FisheyeLayout::compute_target_scale(
+                (pa - center) as f64,
+                (g.icon_size * 2.6) as f64,
+                max_scale,
+            ),
+            (_, None) => 1.0,
+        };
+        let spring = st
+            .springs
+            .entry(slot.key.clone())
+            .or_insert_with(|| SpringScalar::new(1.0, max_scale));
+        spring.max_val = max_scale;
+        spring.set_target(target_scale);
+        scales[i] = spring.value;
+        cursor += slot.base_len + gap;
+    }
+
+    let available_expansion = (container_len - st.content_length).max(0.0) as f64;
+    let total_extra =
+        FisheyeLayout::compute_slot_extras(&scales, &bases, available_expansion, &mut extras)
+            as f32;
+
+    let adj_align = DockMetrics::align_offset(
+        st.settings.content_alignment,
+        container_len,
+        st.content_length + total_extra,
+    );
+    let mut pos =
+        if is_vert { bar_local_y } else { bar_local_x } + pad + adj_align - st.scroll_offset;
+
+    let mut split_inserted = false;
+    let has_left = st.slots.iter().any(|s| !is_right_pill(&s.kind));
+    let gap_len = section_gap(&st.settings, is_vert, has_left);
+    for (i, slot) in st.slots.iter_mut().enumerate() {
+        if gap_len > 0.0 && !split_inserted && i > 0 && is_right_pill(&slot.kind) {
+            pos += gap_len;
+            split_inserted = true;
+        }
+        slot.scale = scales[i];
+        let w = slot.base_len + extras[i] as f32;
+        if is_vert {
+            slot.rect = RectF::new(bar_local_x + 6.0, pos, g.bar_rect.width - 12.0, w);
+        } else {
+            slot.rect = RectF::new(pos, bar_local_y + 4.0, w, g.bar_rect.height - 8.0);
+        }
+        pos += w + gap;
+    }
+}
+
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_NCCREATE {
+        let cs = &*(lparam.0 as *const CREATESTRUCTW);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut DockState;
+    if ptr.is_null() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let st = &mut *ptr;
+
+    match msg {
+        WM_APP_VSYNC => {
+            if let Some(ref p) = st.vsync {
+                p.ack();
+            }
+            if !st.animating {
+                return LRESULT(0);
+            }
+            let now = Instant::now();
+            let raw_dt = (now - st.last_anim_tick).as_secs_f64();
+            let dt = raw_dt.clamp(0.004, 0.05);
+            st.last_anim_tick = now;
+            if frame_stats_enabled() {
+                st.frame_stats.intervals_ms.push((raw_dt * 1000.0) as f32);
+            }
+
+            let mut any_active = false;
+            let mag_speed = st.settings.magnification_speed;
+            for sp in st.springs.values_mut() {
+                if sp.step_with_speed(dt, mag_speed) {
+                    any_active = true;
+                }
+            }
+            // Frame-rate independent decay (0.84 per 60Hz frame).
+            let decay = 0.84f64.powf(dt * 60.0) as f32;
+            for b in st.bounce_y.values_mut() {
+                if *b > 0.2 {
+                    *b *= decay;
+                    any_active = true;
+                } else {
+                    *b = 0.0;
+                }
+            }
+            // Glide reordered slots into their new places.
+            let k = (-(dt * 16.0)).exp() as f32;
+            st.reorder_offsets.retain(|_, o| {
+                *o *= k;
+                o.abs() > 0.3
+            });
+            if !st.reorder_offsets.is_empty() || st.drag.is_some() {
+                any_active = true;
+            }
+            if let Some(t) = st.bin_anim {
+                if t.elapsed().as_millis() < BIN_ANIM_MS {
+                    any_active = true;
+                } else {
+                    st.bin_anim = None;
+                }
+            }
+            layout_slots(st);
+            let _ = InvalidateRect(hwnd, None, false);
+
+            if !any_active {
+                st.animating = false;
+                if let Some(ref p) = st.vsync {
+                    p.stop();
+                }
+                if frame_stats_enabled() {
+                    st.frame_stats.flush();
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let px = (lparam.0 & 0xFFFF) as i16 as f32 / st.scale;
+            let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / st.scale;
+
+            // A pending edge press becomes a resize only after real horizontal movement.
+            if let Some((is_left, start_sx, start_w)) = st.resize_pending {
+                let mut cur = POINT::default();
+                let _ = GetCursorPos(&mut cur);
+                if (cur.x as f32 - start_sx).abs() >= 4.0 * st.scale {
+                    st.resize_pending = None;
+                    st.resizing_edge = Some((is_left, start_sx, start_w));
+                }
+            }
+
+            if let Some((start_y, start_scale)) = st.divider_drag {
+                let mut cur = POINT::default();
+                let _ = GetCursorPos(&mut cur);
+                let dy = (cur.y as f32 - start_y) / st.scale;
+                let toward_center = if st.settings.edge == DockEdge::Top {
+                    dy
+                } else {
+                    -dy
+                };
+                let new_scale =
+                    (start_scale * (1.0 + toward_center as f64 / 110.0)).clamp(0.75, 1.5);
+                if (new_scale - st.settings.dock_scale).abs() > 0.004 {
+                    let _ = st.action_tx.send(DockAction::SetDockScale {
+                        scale: new_scale,
+                        commit: false,
+                    });
+                }
+                return LRESULT(0);
+            }
+
+            if let Some(ref pr) = st.press {
+                let moved = ((px - pr.x).powi(2) + (py - pr.y).powi(2)).sqrt();
+                if moved >= DRAG_THRESHOLD && st.drag.is_none() {
+                    let key = pr.key.clone();
+                    if let Some(slot) = st.slots.iter().find(|s| s.key == key).cloned() {
+                        if let Some(group) = drag_group(&slot.kind) {
+                            let (a, _) = slot_axis(st, slot.rect);
+                            let start_axis = axis_of(st, pr.x, pr.y);
+                            st.drag = Some(DragState {
+                                key: key.clone(),
+                                group,
+                                grab: start_axis - a,
+                                pos: axis_of(st, px, py),
+                                unpin_armed: false,
+                            });
+                            st.drag_order =
+                                Some((group, group_keys(&st.slots, group), Instant::now()));
+                            st.hovered_slot_key = Some(key);
+                            st.last_hover_preview_key = None;
+                            let _ = st.action_tx.send(DockAction::DismissPreview);
+                        }
+                    }
+                }
+            }
+            if st.drag.is_some() {
+                let a = axis_of(st, px, py);
+                let mut armed = false;
+                if let Some(d_key) = st.drag.as_ref().map(|d| d.key.as_str()) {
+                    if let Some(slot) = st.slots.iter().find(|s| s.key == d_key) {
+                        if matches!(
+                            slot.kind,
+                            SlotKind::App {
+                                is_pinned: true,
+                                ..
+                            }
+                        ) {
+                            let g = &st.geometry;
+                            let perp = if g.is_vertical {
+                                let bar_lx = g.bar_rect.x - g.window_rect.x;
+                                let bar_rx = bar_lx + g.bar_rect.width;
+                                if px < bar_lx {
+                                    bar_lx - px
+                                } else if px > bar_rx {
+                                    px - bar_rx
+                                } else {
+                                    0.0
+                                }
+                            } else {
+                                let bar_ly = g.bar_rect.y - g.window_rect.y;
+                                let bar_by = bar_ly + g.bar_rect.height;
+                                if py < bar_ly {
+                                    bar_ly - py
+                                } else if py > bar_by {
+                                    py - bar_by
+                                } else {
+                                    0.0
+                                }
+                            };
+                            armed = perp > 68.0;
+                        }
+                    }
+                }
+                if let Some(ref mut d) = st.drag {
+                    d.pos = a;
+                    d.unpin_armed = armed;
+                }
+                st.pointer_pos = Some((px, py));
+                update_drag(st);
+                start_anim_timer(hwnd, st);
+                let _ = InvalidateRect(hwnd, None, false);
+                return LRESULT(0);
+            }
+
+            if let Some((is_left, start_sx, start_w)) = st.resizing_edge {
+                let mut cur = POINT::default();
+                let _ = GetCursorPos(&mut cur);
+                let delta = (cur.x as f32 - start_sx) / st.scale;
+                let new_w = DockMetrics::compute_resized_width(
+                    start_w,
+                    delta,
+                    is_left,
+                    240.0,
+                    st.geometry.max_bar_length,
+                );
+                if st.live_width != Some(new_w) {
+                    st.live_width = Some(new_w);
+                    apply_live_width(st);
+                }
+                return LRESULT(0);
+            }
+
+            if let Some((start_x, start_scroll)) = st.panning_start {
+                st.scroll_offset = start_scroll - (px - start_x);
+                layout_slots(st);
+                let _ = InvalidateRect(hwnd, None, false);
+                return LRESULT(0);
+            }
+
+            if st.pointer_pos.is_none() {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut tme);
+            }
+
+            st.pointer_pos = Some((px, py));
+            layout_slots(st);
+            start_anim_timer(hwnd, st);
+
+            // Track hover for live DWM preview
+            let hovered = st.slots.iter().find(|s| s.rect.contains(px, py)).cloned();
+            let hkey = hovered.as_ref().map(|s| s.key.clone());
+            if hkey != st.last_hover_preview_key {
+                st.last_hover_preview_key = hkey.clone();
+                st.hovered_slot_key = hkey;
+                if let Some(slot) = hovered {
+                    if let SlotKind::App {
+                        running: Some(ref grp),
+                        ..
+                    } = slot.kind
+                    {
+                        if !grp.windows.is_empty() {
+                            let anchor = RectF::new(
+                                st.geometry.window_rect.x + slot.rect.x,
+                                st.geometry.window_rect.y + slot.rect.y,
+                                slot.rect.width,
+                                slot.rect.height,
+                            )
+                            .scaled(st.scale);
+                            let _ = st.action_tx.send(DockAction::HoverApp {
+                                windows: grp.windows.clone(),
+                                anchor_rect: anchor,
+                                monitor_index: st.monitor_index,
+                                icon_size: st.geometry.icon_size,
+                            });
+                        } else {
+                            let _ = st.action_tx.send(DockAction::ClearHoverApp);
+                        }
+                    } else {
+                        let _ = st.action_tx.send(DockAction::ClearHoverApp);
+                    }
+                } else {
+                    let _ = st.action_tx.send(DockAction::ClearHoverApp);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE_MSG => {
+            st.pointer_pos = None;
+            st.hovered_slot_key = None;
+            st.last_hover_preview_key = None;
+            layout_slots(st);
+            start_anim_timer(hwnd, st);
+            let _ = st.action_tx.send(DockAction::ClearHoverApp);
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let px = (lparam.0 & 0xFFFF) as i16 as f32 / st.scale;
+            let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / st.scale;
+            let bar_lx = st.geometry.bar_rect.x - st.geometry.window_rect.x;
+            let bar_rx = bar_lx + st.geometry.bar_rect.width;
+            let _ = (bar_lx, bar_rx);
+            if let Some(is_left) = over_resize_edge(st, px, py) {
+                let mut cur = POINT::default();
+                let _ = GetCursorPos(&mut cur);
+                st.resize_pending = Some((is_left, cur.x as f32, st.geometry.bar_rect.width));
+                SetCapture(hwnd);
+                return LRESULT(0);
+            }
+            if over_divider(st, px, py) {
+                let mut cur = POINT::default();
+                let _ = GetCursorPos(&mut cur);
+                st.divider_drag = Some((cur.y as f32, st.settings.dock_scale));
+                SetCapture(hwnd);
+                return LRESULT(0);
+            }
+            st.click_origin = st
+                .slots
+                .iter()
+                .find(|s| s.rect.contains(px, py))
+                .map(|s| (s.key.clone(), px, py));
+            if let Some(slot) = st.slots.iter().find(|s| s.rect.contains(px, py)) {
+                if drag_group(&slot.kind).is_some() {
+                    st.press = Some(PressState {
+                        key: slot.key.clone(),
+                        x: px,
+                        y: py,
+                    });
+                    SetCapture(hwnd);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDBLCLK => {
+            let px = (lparam.0 & 0xFFFF) as i16 as f32 / st.scale;
+            let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / st.scale;
+            let local_bar = RectF::new(
+                st.geometry.bar_rect.x - st.geometry.window_rect.x,
+                st.geometry.bar_rect.y - st.geometry.window_rect.y,
+                st.geometry.bar_rect.width,
+                st.geometry.bar_rect.height,
+            );
+            if local_bar.contains(px, py) && !st.slots.iter().any(|s| s.rect.contains(px, py)) {
+                let _ = st.action_tx.send(DockAction::EmptySpaceDoubleClick);
+            }
+            LRESULT(0)
+        }
+        WM_MBUTTONDOWN => {
+            let px = (lparam.0 & 0xFFFF) as i16 as f32 / st.scale;
+            let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / st.scale;
+            st.middle_press_slot =
+                st.slots
+                    .iter()
+                    .find(|s| s.rect.contains(px, py))
+                    .and_then(|s| {
+                        if let SlotKind::App { exe_path, .. } = &s.kind {
+                            Some((exe_path.clone(), px))
+                        } else {
+                            None
+                        }
+                    });
+            st.panning_start = Some((px, st.scroll_offset));
+            SetCapture(hwnd);
+            LRESULT(0)
+        }
+        WM_MBUTTONUP => {
+            let px = (lparam.0 & 0xFFFF) as i16 as f32 / st.scale;
+            let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / st.scale;
+            if st.panning_start.take().is_some() {
+                let _ = ReleaseCapture();
+            }
+            if let Some((exe_path, start_x)) = st.middle_press_slot.take() {
+                if (px - start_x).abs() <= 4.0 && st.settings.middle_click_new_instance {
+                    launch_app(&exe_path);
+                    return LRESULT(0);
+                }
+            }
+            if let Some(slot) = st.slots.iter().find(|s| s.rect.contains(px, py)) {
+                if let SlotKind::App { exe_path, .. } = &slot.kind {
+                    if st.settings.middle_click_new_instance {
+                        launch_app(exe_path);
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            // ReleaseCapture synchronously sends WM_CAPTURECHANGED; without this flag
+            // that handler wiped the drag/divider/resize state first, so every drop
+            // fell through as a click and launched the dragged app.
+            st.releasing_capture = true;
+            let _ = ReleaseCapture();
+            st.releasing_capture = false;
+            st.press = None;
+            let origin = st.click_origin.take();
+            if st.resizing_edge.take().is_some() {
+                if let Some(w) = st.live_width.take() {
+                    let _ = st.action_tx.send(DockAction::SetDockWidthPixels(w));
+                }
+                return LRESULT(0);
+            }
+            st.resize_pending = None;
+            if st.divider_drag.take().is_some() {
+                let _ = st.action_tx.send(DockAction::SetDockScale {
+                    scale: st.settings.dock_scale,
+                    commit: true,
+                });
+                return LRESULT(0);
+            }
+            if st.drag.is_some() {
+                commit_drag(st);
+                start_anim_timer(hwnd, st);
+                let _ = InvalidateRect(hwnd, None, false);
+                return LRESULT(0);
+            }
+            let px = (lparam.0 & 0xFFFF) as i16 as f32 / st.scale;
+            let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / st.scale;
+
+            // Overflow edge chevron click handling
+            let bar_lx = st.geometry.bar_rect.x - st.geometry.window_rect.x;
+            let bar_rx = bar_lx + st.geometry.bar_rect.width;
+            let overflow_h =
+                !st.geometry.is_vertical && st.content_length > st.geometry.bar_rect.width - 20.0;
+            let container_len = (if st.geometry.is_vertical {
+                st.geometry.bar_rect.height
+            } else {
+                st.geometry.bar_rect.width
+            }) - if overflow_h { 48.0 } else { 20.0 };
+            if overflow_h && st.content_length > container_len {
+                if px >= bar_lx && px <= bar_lx + 24.0 && st.scroll_offset > 0.5 {
+                    st.scroll_offset = (st.scroll_offset - 84.0).max(0.0);
+                    layout_slots(st);
+                    let _ = InvalidateRect(hwnd, None, false);
+                    return LRESULT(0);
+                }
+                if px <= bar_rx
+                    && px >= bar_rx - 24.0
+                    && st.scroll_offset < st.content_length - container_len - 0.5
+                {
+                    st.scroll_offset = DockMetrics::clamp_scroll(
+                        st.scroll_offset + 84.0,
+                        st.content_length,
+                        container_len,
+                    );
+                    layout_slots(st);
+                    let _ = InvalidateRect(hwnd, None, false);
+                    return LRESULT(0);
+                }
+            }
+
+            // Only a press and release on the same item, without moving away, is a click.
+            // (A quick flick from one icon onto another used to launch the second app.)
+            let target = st
+                .slots
+                .iter()
+                .find(|s| s.rect.contains(px, py))
+                .map(|s| s.key.clone());
+            let is_click = match (&origin, &target) {
+                (Some((ok, ox, oy)), Some(tk)) => {
+                    ok == tk && ((px - ox).powi(2) + (py - oy).powi(2)).sqrt() < DRAG_THRESHOLD
+                }
+                _ => false,
+            };
+            if is_click {
+                handle_left_click(st, px, py);
+            }
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            let px = (lparam.0 & 0xFFFF) as i16 as f32 / st.scale;
+            let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / st.scale;
+            handle_right_click(hwnd, st, px, py);
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) as i16) as f32 / 120.0;
+            let shift = (GetKeyState(VK_SHIFT.0 as i32) & -0x8000) != 0;
+            let ctrl = (GetKeyState(VK_CONTROL.0 as i32) & -0x8000) != 0;
+            let alt = (GetKeyState(VK_MENU.0 as i32) & -0x8000) != 0;
+            let px = st.pointer_pos.map(|p| p.0).unwrap_or(0.0);
+            let py = st.pointer_pos.map(|p| p.1).unwrap_or(0.0);
+            let hovered_app_audio = if alt {
+                st.slots.iter().find_map(|s| {
+                    if s.rect.contains(px, py) {
+                        if let SlotKind::App {
+                            audio_pid: Some(pid),
+                            ..
+                        } = &s.kind
+                        {
+                            return Some(*pid);
+                        }
+                    }
+                    None
+                })
+            } else {
+                None
+            };
+            let over_media = st
+                .slots
+                .iter()
+                .any(|s| s.key == "widget:Media" && s.rect.contains(px, py));
+            let over_audio = st
+                .slots
+                .iter()
+                .any(|s| s.key == "widget:Audio" && s.rect.contains(px, py));
+            let over_brightness = st
+                .slots
+                .iter()
+                .any(|s| s.key == "widget:Brightness" && s.rect.contains(px, py));
+            let over_desktops = st
+                .slots
+                .iter()
+                .any(|s| s.key == "widget:VirtualDesktops" && s.rect.contains(px, py));
+            let hovered_multi_windows = st.slots.iter().find_map(|s| {
+                if s.rect.contains(px, py) {
+                    if let SlotKind::App {
+                        running: Some(grp), ..
+                    } = &s.kind
+                    {
+                        if grp.windows.len() > 1 {
+                            return Some(grp.windows.clone());
+                        }
+                    }
+                }
+                None
+            });
+
+            if let Some(pid) = hovered_app_audio {
+                let _ = st
+                    .action_tx
+                    .send(DockAction::AdjustAppVolume { pid, delta });
+            } else if over_audio {
+                let _ = st.action_tx.send(DockAction::AdjustMasterVolume(delta));
+            } else if over_brightness {
+                let step = if delta > 0.0 { 5 } else { -5 };
+                let _ = st.action_tx.send(DockAction::AdjustBrightness(step));
+            } else if over_desktops {
+                let _ = st
+                    .action_tx
+                    .send(DockAction::CycleVirtualDesktop(delta < 0.0));
+            } else if let Some(wins) =
+                hovered_multi_windows.filter(|_| st.settings.wheel_switch_app_windows)
+            {
+                cycle_app_window(&wins, delta < 0.0);
+            } else if over_media
+                && st.settings.taskbar_widget_scroll_volume_mode != ScrollVolumeMode::Off
+            {
+                let _ = st.action_tx.send(DockAction::AdjustMasterVolume(delta));
+            } else if shift || ctrl || st.content_length > st.geometry.bar_rect.width - 20.0 {
+                let step = if ctrl { 16.0 } else { 42.0 };
+                st.scroll_offset -= delta * step;
+                layout_slots(st);
+                let _ = InvalidateRect(hwnd, None, false);
+            } else if st.settings.wheel_volume_enabled {
+                let _ = st.action_tx.send(DockAction::AdjustMasterVolume(delta));
+            }
+            LRESULT(0)
+        }
+        WM_DROPFILES => {
+            let hdrop = HDROP(wparam.0 as *mut core::ffi::c_void);
+            handle_drop_files(st, hdrop);
+            DragFinish(hdrop);
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED_MSG => {
+            if st.releasing_capture {
+                return LRESULT(0);
+            }
+            if st.drag.take().is_some() {
+                // Aborted (e.g. Alt+Tab): fall back to the saved order.
+                st.drag_order = None;
+                st.reorder_offsets.clear();
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+            st.press = None;
+            st.divider_drag = None;
+            st.resize_pending = None;
+            st.resizing_edge = None;
+            LRESULT(0)
+        }
+        WM_SETCURSOR_MSG => {
+            if let Some((px, py)) = st.pointer_pos {
+                let shape = if st.divider_drag.is_some() || over_divider(st, px, py) {
+                    Some(IDC_SIZENS)
+                } else if st.resizing_edge.is_some() || over_resize_edge(st, px, py).is_some() {
+                    Some(IDC_SIZEWE)
+                } else {
+                    None
+                };
+                if let Some(id) = shape {
+                    if let Ok(c) = LoadCursorW(None, id) {
+                        SetCursor(c);
+                        return LRESULT(1);
+                    }
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let _ = BeginPaint(hwnd, &mut ps);
+            let t0 = Instant::now();
+            // Partial update when Windows asks for less than the whole window.
+            let full = st.geometry.window_rect.scaled(st.scale);
+            let rc = ps.rcPaint;
+            let dirty_w = (rc.right - rc.left) as f32;
+            let dirty_h = (rc.bottom - rc.top) as f32;
+            let clip =
+                if dirty_w > 0.0 && (dirty_w < full.width - 1.0 || dirty_h < full.height - 1.0) {
+                    Some(RectF::new(
+                        rc.left as f32 / st.scale,
+                        rc.top as f32 / st.scale,
+                        dirty_w / st.scale,
+                        dirty_h / st.scale,
+                    ))
+                } else {
+                    None
+                };
+            paint_dock(st, clip);
+            if frame_stats_enabled() && st.animating {
+                st.frame_stats
+                    .paint_ms
+                    .push(t0.elapsed().as_secs_f32() * 1000.0);
+            }
+            let _ = EndPaint(hwnd, &ps);
+            let _ = ValidateRect(hwnd, None);
+            LRESULT(0)
+        }
+        WM_DPICHANGED_MSG => {
+            let new_dpi = ((wparam.0 >> 16) & 0xFFFF) as u16;
+            if new_dpi >= 96 {
+                st.scale = (new_dpi as f32 / 96.0).max(1.0);
+                st.monitor.dpi = new_dpi as u32;
+                st.geometry = DockMetrics::compute_geometry(
+                    &st.settings,
+                    st.monitor.dip_bounds(),
+                    st.content_length,
+                );
+                let wr = st.geometry.window_rect;
+                let phys = wr.scaled(st.scale);
+                show_window_topmost(hwnd, phys, false);
+                if let Some(ref mut t) = st.target {
+                    t.resize(wr.width.round() as u32, wr.height.round() as u32);
+                }
+                layout_slots(st);
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+pub(super) fn start_anim_timer(_hwnd: HWND, st: &mut DockState) {
+    if !st.animating && st.settings.effective_animations_enabled() {
+        st.animating = true;
+        st.last_anim_tick = Instant::now();
+        if let Some(ref p) = st.vsync {
+            p.start();
+        }
+    }
+}
+
+fn handle_left_click(st: &mut DockState, px: f32, py: f32) {
+    let Some(slot) = st.slots.iter().find(|s| s.rect.contains(px, py)).cloned() else {
+        return;
+    };
+    match slot.kind {
+        SlotKind::Start => {
+            if st.settings.start_action == StartButtonAction::Launcher {
+                let _ = st.action_tx.send(DockAction::ToggleLauncher);
+            } else {
+                open_windows_start();
+            }
+        }
+        SlotKind::Search => open_windows_search(),
+        SlotKind::TaskView => open_task_view(),
+        SlotKind::Tray => {
+            let anchor = RectF::new(
+                st.geometry.window_rect.x + slot.rect.x + slot.rect.width * 0.5,
+                st.geometry.window_rect.y + slot.rect.y,
+                slot.rect.width,
+                slot.rect.height,
+            )
+            .scaled(st.scale);
+            let _ = st.action_tx.send(DockAction::ToggleTrayPopup(anchor));
+        }
+        SlotKind::QuickSettingsCluster { .. } => {
+            let g = &st.geometry;
+            let anchor = if g.is_vertical {
+                RectF::new(
+                    g.bar_rect.x,
+                    g.window_rect.y + slot.rect.y,
+                    g.bar_rect.width,
+                    slot.rect.height,
+                )
+            } else {
+                RectF::new(
+                    g.window_rect.x + slot.rect.x,
+                    g.bar_rect.y,
+                    slot.rect.width,
+                    g.bar_rect.height,
+                )
+            }
+            .scaled(st.scale);
+            let _ = st.action_tx.send(DockAction::OpenWidgetPopover {
+                id: "QuickSettings".into(),
+                anchor,
+            });
+        }
+        SlotKind::TrayPin { item } => {
+            crate::platform::tray::activate_tray_app(item.pid, &item.exe_path);
+        }
+        SlotKind::ShowDesktop => toggle_show_desktop(),
+        SlotKind::RecycleBin { .. } => {
+            // Same fan as folder stacks, listing the most recently deleted items.
+            if st.stack_popup.is_none() {
+                st.stack_popup = crate::ui::stack_popup::StackPopup::new(&st.tokens);
+            }
+            let g = &st.geometry;
+            let anchor = RectF::new(
+                g.window_rect.x + slot.rect.x,
+                g.bar_rect.y,
+                slot.rect.width,
+                g.bar_rect.height,
+            )
+            .scaled(st.scale);
+            let edge = st.settings.edge;
+            let tokens = st.tokens.clone();
+            let key = crate::ui::stack_popup::RECYCLE_KEY;
+            match st.stack_popup {
+                Some(ref mut p) if p.is_open_for(key) || p.just_closed_for(key) => p.hide(),
+                Some(ref mut p) => p.open(key, anchor, edge, &tokens),
+                None => open_recycle_bin(),
+            }
+        }
+        SlotKind::Stack { folder, .. } => {
+            // macOS-style fan of the folder's newest items (right-click still offers
+            // "Open folder").
+            if st.stack_popup.is_none() {
+                st.stack_popup = crate::ui::stack_popup::StackPopup::new(&st.tokens);
+            }
+            let g = &st.geometry;
+            let anchor = RectF::new(
+                g.window_rect.x + slot.rect.x,
+                g.bar_rect.y,
+                slot.rect.width,
+                g.bar_rect.height,
+            )
+            .scaled(st.scale);
+            let edge = st.settings.edge;
+            let tokens = st.tokens.clone();
+            match st.stack_popup {
+                // The fan closes itself as soon as the dock is clicked (focus loss), so
+                // "open" here also covers "closed by this very click".
+                Some(ref mut p) if p.is_open_for(&folder) || p.just_closed_for(&folder) => p.hide(),
+                Some(ref mut p) => p.open(&folder, anchor, edge, &tokens),
+                None => open_folder(&folder),
+            }
+        }
+        SlotKind::App {
+            exe_path, running, ..
+        } => {
+            st.bounce_y.insert(slot.key.clone(), 8.0);
+            start_anim_timer(st.hwnd, st);
+            let shift_held = unsafe { (GetKeyState(VK_SHIFT.0 as i32) & -0x8000) != 0 };
+            if shift_held {
+                launch_app(&exe_path);
+                return;
+            }
+            if let Some(grp) = running {
+                if let Some(first) = grp.windows.first() {
+                    activate_or_toggle_window(first.hwnd_raw, true);
+                    return;
+                }
+            }
+            launch_app(&exe_path);
+        }
+        SlotKind::Widget {
+            id, media_active, ..
+        } => {
+            if id == "Media" {
+                // Inline prev / play / next hit zones (same geometry as the painter).
+                if st.settings.taskbar_widget_controls_enabled
+                    && media_active
+                    && !st.geometry.is_vertical
+                {
+                    let btns = media_control_rects(widget_card_rect(slot.rect));
+                    let cmds = [
+                        MediaCommand::Previous,
+                        MediaCommand::PlayPause,
+                        MediaCommand::Next,
+                    ];
+                    let hit_y = slot.rect.contains(px, py);
+                    for (b, cmd) in btns.iter().zip(cmds) {
+                        if hit_y && px >= b.x - 1.0 && px <= b.right() + 1.0 {
+                            let _ = st.action_tx.send(DockAction::Media(cmd));
+                            return;
+                        }
+                    }
+                }
+                // The tile opens the media controls; clicking the controls card then
+                // jumps to the player app.
+                let _ = st
+                    .action_tx
+                    .send(DockAction::SettingCommand("media:flyout".into()));
+            } else if id == "Audio" {
+                let _ = st.action_tx.send(DockAction::OpenVolumeFlyout);
+            } else if id == "PowerMenu" {
+                unsafe {
+                    show_power_popup_menu(st.hwnd);
+                }
+            } else if matches!(
+                id.as_str(),
+                "Weather"
+                    | "SystemStats"
+                    | "Clock"
+                    | "Storage"
+                    | "Todos"
+                    | "QuickSettings"
+                    | "Notes"
+                    | "ScreenTime"
+                    | "Calendar"
+                    | "BluetoothBattery"
+                    | "AiLimits"
+                    | "PowerToys"
+            ) || id.starts_with("AiUsage")
+            {
+                let g = &st.geometry;
+                let anchor = if g.is_vertical {
+                    RectF::new(
+                        g.bar_rect.x,
+                        g.window_rect.y + slot.rect.y,
+                        g.bar_rect.width,
+                        slot.rect.height,
+                    )
+                } else {
+                    RectF::new(
+                        g.window_rect.x + slot.rect.x,
+                        g.bar_rect.y,
+                        slot.rect.width,
+                        g.bar_rect.height,
+                    )
+                }
+                .scaled(st.scale);
+                let _ = st
+                    .action_tx
+                    .send(DockAction::OpenWidgetPopover { id, anchor });
+            } else {
+                let _ = st.action_tx.send(DockAction::ToggleWidgetInteraction(id));
+            }
+        }
+    }
+}
+
+unsafe fn handle_drop_files(st: &mut DockState, hdrop: HDROP) {
+    let count = DragQueryFileW(hdrop, 0xFFFF_FFFF, None);
+    let mut drop_pt = POINT::default();
+    let _ = windows::Win32::UI::Shell::DragQueryPoint(hdrop, &mut drop_pt);
+    let hit = st
+        .slots
+        .iter()
+        .find(|s| {
+            s.rect
+                .contains(drop_pt.x as f32 / st.scale, drop_pt.y as f32 / st.scale)
+        })
+        .cloned();
+
+    for i in 0..count {
+        let len = DragQueryFileW(hdrop, i, None);
+        if len == 0 {
+            continue;
+        }
+        let mut buf = vec![0u16; len as usize + 1];
+        DragQueryFileW(hdrop, i, Some(&mut buf));
+        let path_str = String::from_utf16_lossy(&buf[..len as usize]);
+        let path = Path::new(&path_str);
+
+        if let Some(ref slot) = hit {
+            match &slot.kind {
+                SlotKind::RecycleBin { .. } => {
+                    if send_file_to_recycle_bin(path) {
+                        // Bin "gulps": a hop plus a squash-and-stretch pulse.
+                        // The squash happens when the paper lands (see the paint code).
+                        st.bin_anim = Some(Instant::now());
+                        st.last_recycle_query = None;
+                        let (cnt, _) = query_recycle_bin_items();
+                        st.recycle_count = cnt;
+                        let hwnd = st.hwnd;
+                        start_anim_timer(hwnd, st);
+                    }
+                    continue;
+                }
+                SlotKind::ShowDesktop => {
+                    let _ = copy_file_to_desktop(path);
+                    continue;
+                }
+                SlotKind::App { exe_path, .. } => {
+                    launch_app_with_arg(exe_path, &path_str);
+                    continue;
+                }
+                _ => {}
+            }
+        }
+
+        if path.is_dir() {
+            let _ = st.action_tx.send(DockAction::AddStackFolder(path_str));
+        } else if path
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+        {
+            if let Some((target, _)) = resolve_shortcut(path) {
+                let _ = st.action_tx.send(DockAction::PinApp(target));
+            }
+        } else if path
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+        {
+            let _ = st.action_tx.send(DockAction::PinApp(path_str));
+        }
+    }
+}

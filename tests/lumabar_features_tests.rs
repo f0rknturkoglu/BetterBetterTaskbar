@@ -1,0 +1,531 @@
+use bettertaskbar::automations::{AutomationEngine, AutomationTrigger};
+use bettertaskbar::config::{
+    AppSettings, AppTheme, AutomationSettings, DockEdge, DockLayout, DynamicSurfaceState,
+    MagnificationSpeed,
+};
+use bettertaskbar::hardware::{
+    AiProviderId, AiUsageService, HardwareSnapshot, MarketSnapshot, TopProcessStats,
+};
+use bettertaskbar::layout::{DockMetrics, FisheyeLayout, RectF};
+use bettertaskbar::media::{MediaSnapshot, VisualizerSnapshot};
+use bettertaskbar::platform::windows::{
+    evaluate_dynamic_surface_state, extract_unread_badge, TrackedWindow,
+};
+use bettertaskbar::productivity::calendar::{parse_ics_events, CalendarEvent};
+use bettertaskbar::productivity::sunrise::compute_sunrise_sunset;
+use bettertaskbar::productivity::{
+    parse_smart_command, NotesStore, ScreenTimeTracker, SmartCommand, TodoStore,
+};
+use bettertaskbar::theme::ThemeManager;
+use bettertaskbar::widgets::focus::{CountdownState, FocusPhase, FocusTimerState, StopwatchState};
+use bettertaskbar::widgets::{format_widget_tile, WidgetDataContext, WIDGET_CATALOG};
+
+#[test]
+fn top_edge_split_layout_and_magnification_speeds() {
+    let s = AppSettings {
+        edge: DockEdge::Top,
+        layout: DockLayout::Split,
+        ..Default::default()
+    };
+    let mon = RectF::new(0.0, 0.0, 1920.0, 1080.0);
+    let geom = DockMetrics::compute_geometry(&s, mon, 600.0);
+    assert!(geom.bar_rect.y < 60.0);
+    assert!(!geom.is_vertical);
+
+    let (slow_v, _, _) = FisheyeLayout::step_spring_with_speed(
+        1.0,
+        1.38,
+        0.0,
+        0.016,
+        1.38,
+        MagnificationSpeed::Slow,
+    );
+    let (fast_v, _, _) = FisheyeLayout::step_spring_with_speed(
+        1.0,
+        1.38,
+        0.0,
+        0.016,
+        1.38,
+        MagnificationSpeed::Fast,
+    );
+    assert!(fast_v > slow_v);
+}
+
+#[test]
+fn smart_command_parses_english_turkish_math_web_and_run() {
+    assert_eq!(
+        parse_smart_command("volume 65"),
+        Some(SmartCommand::SetVolume(0.65))
+    );
+    assert_eq!(
+        parse_smart_command("ses 40%"),
+        Some(SmartCommand::SetVolume(0.40))
+    );
+    assert_eq!(
+        parse_smart_command("dock top"),
+        Some(SmartCommand::SetDockEdge(DockEdge::Top))
+    );
+    assert_eq!(
+        parse_smart_command("theme dark"),
+        Some(SmartCommand::SetTheme(AppTheme::Dark))
+    );
+    assert_eq!(
+        parse_smart_command("timer 10m"),
+        Some(SmartCommand::StartCountdownMinutes(10))
+    );
+    assert_eq!(
+        parse_smart_command("todo Buy milk"),
+        Some(SmartCommand::AddTodo("Buy milk".into()))
+    );
+    assert_eq!(
+        parse_smart_command("not Deploy v2"),
+        Some(SmartCommand::AddNote("Deploy v2".into()))
+    );
+    assert_eq!(
+        parse_smart_command("web: rust direct2d"),
+        Some(SmartCommand::WebSearch("rust direct2d".into()))
+    );
+    assert_eq!(
+        parse_smart_command("run: notepad"),
+        Some(SmartCommand::RunCommand("notepad".into()))
+    );
+    match parse_smart_command("= (12 + 8) * 3 / 2") {
+        Some(SmartCommand::EvaluateMath { result, .. }) => {
+            assert!((result - 30.0).abs() < 1e-6);
+        }
+        other => panic!("Expected EvaluateMath, got {other:?}"),
+    }
+}
+
+#[test]
+fn productivity_stores_calendar_sunrise_and_unread_badges() {
+    let dir = std::env::temp_dir().join("bt_lumabar_test_suite");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let mut todos = TodoStore::load_from(dir.join("todos.json"));
+    let id = todos.add("Finish tests").unwrap();
+    assert_eq!(todos.counts(), (0, 1));
+    assert!(todos.toggle(id));
+    assert_eq!(todos.counts(), (1, 1));
+
+    let mut notes = NotesStore::load_from(dir.join("notes.json"));
+    notes.add_or_update(None, "Quick architectural note");
+    assert_eq!(notes.notes().len(), 1);
+
+    let mut st = ScreenTimeTracker::load_from(dir.join("screentime.json"));
+    st.record_tick("code", 120);
+    assert_eq!(st.today_total_secs(), 120);
+    assert_eq!(
+        st.top_apps(1).first().map(|(a, _)| a.as_str()),
+        Some("code")
+    );
+
+    let ics = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20261125T140000Z\nSUMMARY:Architecture Sync\nEND:VEVENT\nEND:VCALENDAR";
+    let evs = parse_ics_events(ics, "test", 0);
+    assert_eq!(evs.len(), 1);
+    assert_eq!(evs[0].title, "Architecture Sync");
+
+    let sun = compute_sunrise_sunset(41.0082, 28.9784, 329, 3.0);
+    assert!(sun.is_some());
+    let (sr, ss) = sun.unwrap();
+    assert!(sr < ss && sr > 4.0 && ss < 22.0);
+
+    assert_eq!(extract_unread_badge("(7) Discord"), 7);
+    assert_eq!(extract_unread_badge("Telegram [12]"), 12);
+    assert_eq!(extract_unread_badge("Notepad"), 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn automations_dynamic_surface_and_50_widgets_with_12_themes() {
+    let mut engine = AutomationEngine::default();
+    let cfg = AutomationSettings {
+        pause_media_on_meeting: true,
+        focus_mode_on_pomodoro: true,
+        save_battery_on_energy_saver: true,
+    };
+    let ev = CalendarEvent {
+        title: "Standup".into(),
+        start_epoch: 1000,
+        end_epoch: 2800,
+        source: "test".into(),
+    };
+    let triggers = engine.evaluate(&cfg, false, true, FocusPhase::Work, Some(&ev), 1015);
+    assert!(triggers.contains(&AutomationTrigger::PauseMedia));
+    assert!(triggers.contains(&AutomationTrigger::SetFocusMode(true)));
+    assert_eq!(AutomationEngine::poll_multiplier(&cfg, true), 3);
+
+    // Dynamic Surface evaluation (TranslucentTB / Seelen style)
+    assert_eq!(
+        evaluate_dynamic_surface_state(&[], 0, false),
+        DynamicSurfaceState::Desktop
+    );
+    let max_win = TrackedWindow {
+        hwnd_raw: 1,
+        pid: 100,
+        title: "Editor".into(),
+        exe_path: "C:\\code.exe".into(),
+        exe_name: "code.exe".into(),
+        aumid: None,
+        monitor_handle: 42,
+        is_minimized: false,
+        is_maximized: true,
+        is_foreground: true,
+        on_current_desktop: true,
+        unread_count: 0,
+        is_flashing: false,
+        is_topmost: false,
+        progress_pct: None,
+        progress_paused: false,
+    };
+    assert_eq!(
+        evaluate_dynamic_surface_state(std::slice::from_ref(&max_win), 42, false),
+        DynamicSurfaceState::MaximizedWindow
+    );
+    assert_eq!(
+        evaluate_dynamic_surface_state(&[max_win], 42, true),
+        DynamicSurfaceState::BatterySaver
+    );
+
+    // Verify all 12 bundled themes load & 50 widgets render cleanly
+    ThemeManager::install_bundled_themes();
+    let themes = ThemeManager::list_themes();
+    assert!(
+        themes.len() >= 12,
+        "Expected >= 12 themes, got {}",
+        themes.len()
+    );
+    assert!(WIDGET_CATALOG.len() >= 50);
+
+    let s = AppSettings::default();
+    let hw = HardwareSnapshot::default();
+    let top_procs = TopProcessStats::default();
+    let media = MediaSnapshot::default();
+    let viz = VisualizerSnapshot::default();
+    let market = MarketSnapshot::default();
+    let focus = FocusTimerState::new(25, 5, 4);
+    let sw = StopwatchState::default();
+    let cd = CountdownState::default();
+    let st = ScreenTimeTracker::load_from(std::env::temp_dir().join("bt_dummy_st.json"));
+    let quotas = [AiUsageService::query_provider(
+        AiProviderId::Claude,
+        s.antigravity_groups,
+    )];
+    let ctx = WidgetDataContext {
+        settings: &s,
+        hw: &hw,
+        top_procs: &top_procs,
+        brightness_pct: 75,
+        usb_drives: &[],
+        media: &media,
+        visualizer: &viz,
+        weather: None,
+        wireless: &[],
+        ai_quotas: &quotas,
+        market: &market,
+        master_volume: 0.5,
+        master_muted: false,
+        mic_muted: false,
+        night_light_on: false,
+        focus: &focus,
+        stopwatch: &sw,
+        countdown: &cd,
+        screen_time: &st,
+        todos: &[],
+        notes: &[],
+        calendar_events: &[],
+        active_window_title: "BetterTaskbar",
+        active_window_app: "bettertaskbar",
+        virtual_desktop_index: 1,
+        virtual_desktop_count: 1,
+        clipboard_preview: "Hello Rust",
+        audio_sessions: &[],
+    };
+
+    for desc in WIDGET_CATALOG {
+        let tile = format_widget_tile(desc.id, &ctx);
+        assert!(!tile.primary.is_empty(), "Empty primary for {}", desc.id);
+        assert!(tile.desired_width > 20.0, "Tiny width for {}", desc.id);
+    }
+}
+
+#[test]
+fn self_healing_heartbeat_and_crash_loop_circuit_breaker() {
+    use bettertaskbar::platform::recovery::{
+        heartbeat_age_secs_at, record_crash_and_allow_restart_at, write_heartbeat_at,
+    };
+    let dir = std::env::temp_dir().join("bt_self_heal_test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let hb = dir.join("heartbeat.txt");
+    write_heartbeat_at(&hb, 1000).unwrap();
+    assert_eq!(heartbeat_age_secs_at(&hb, 1005), Some(5));
+    assert_eq!(heartbeat_age_secs_at(&hb, 1020), Some(20));
+
+    let crash_log = dir.join("crash-history.txt");
+    assert!(record_crash_and_allow_restart_at(&crash_log, 100, 3, 60));
+    assert!(record_crash_and_allow_restart_at(&crash_log, 110, 3, 60));
+    assert!(record_crash_and_allow_restart_at(&crash_log, 120, 3, 60));
+    // 4th crash within 60s trips the circuit breaker
+    assert!(!record_crash_and_allow_restart_at(&crash_log, 130, 3, 60));
+    // Once old crashes fall outside the 60s window, restarts are allowed again
+    let fresh_log = dir.join("crash-history-expired.txt");
+    assert!(record_crash_and_allow_restart_at(&fresh_log, 100, 3, 60));
+    assert!(record_crash_and_allow_restart_at(&fresh_log, 105, 3, 60));
+    assert!(record_crash_and_allow_restart_at(&fresh_log, 200, 3, 60));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn parses_claude_jsonl_token_usage_accurately() {
+    use bettertaskbar::hardware::ai_usage::parse_claude_jsonl_usage;
+    let now = 1_700_000_000i64;
+    let recent_ts = chrono::DateTime::from_timestamp(now - 300, 0)
+        .unwrap()
+        .to_rfc3339();
+    let old_ts = chrono::DateTime::from_timestamp(now - 40_000, 0)
+        .unwrap()
+        .to_rfc3339();
+    let jsonl = format!(
+        "{{\"timestamp\":\"{recent_ts}\",\"message\":{{\"usage\":{{\"input_tokens\":1200,\"output_tokens\":800,\"cache_creation_input_tokens\":100}}}}}}\n\
+         {{\"timestamp\":\"{old_ts}\",\"message\":{{\"usage\":{{\"input_tokens\":5000,\"output_tokens\":2000}}}}}}\n"
+    );
+    let (tok_5h, tok_7d) = parse_claude_jsonl_usage(jsonl.lines(), now);
+    assert_eq!(tok_5h, 2100);
+    assert_eq!(tok_7d, 9100);
+}
+
+#[test]
+fn extracts_shelllink_paths_from_jumplist_bytes() {
+    use bettertaskbar::platform::jumplist::extract_shelllink_paths_from_bytes;
+    let sample = b"prefix\0\0C:\\Users\\demo\\project.rs\0trailing\0D:\\Docs\\notes.md\0";
+    let mut utf16 = Vec::new();
+    for unit in "C:\\Work\\readme.txt\0".encode_utf16() {
+        utf16.extend_from_slice(&unit.to_le_bytes());
+    }
+    let mut blob = sample.to_vec();
+    blob.extend_from_slice(&utf16);
+    let paths = extract_shelllink_paths_from_bytes(&blob);
+    assert!(paths.iter().any(|p| p == "C:\\Users\\demo\\project.rs"));
+    assert!(paths.iter().any(|p| p == "D:\\Docs\\notes.md"));
+    assert!(paths.iter().any(|p| p == "C:\\Work\\readme.txt"));
+}
+
+#[test]
+fn parses_virtual_desktop_registry_guids() {
+    use bettertaskbar::platform::windows::parse_virtual_desktop_registry;
+    let g1 = [1u8; 16];
+    let g2 = [2u8; 16];
+    let g3 = [3u8; 16];
+    let mut ids = Vec::new();
+    ids.extend_from_slice(&g1);
+    ids.extend_from_slice(&g2);
+    ids.extend_from_slice(&g3);
+    assert_eq!(parse_virtual_desktop_registry(&ids, &g2), (2, 3));
+    assert_eq!(parse_virtual_desktop_registry(&ids, &g3), (3, 3));
+    assert_eq!(parse_virtual_desktop_registry(&[], &[]), (1, 1));
+}
+
+#[test]
+fn settings_rect_clamps_inside_work_area() {
+    use bettertaskbar::layout::RectF;
+    use bettertaskbar::ui::settings_window::clamp_settings_rect_to_work_area;
+    let wa = RectF::new(0.0, 0.0, 1920.0, 1032.0);
+    let centered = clamp_settings_rect_to_work_area(wa, 960.0, 720.0);
+    assert!(centered.x >= wa.x && centered.right() <= wa.right());
+    assert!(centered.y >= wa.y && centered.bottom() <= wa.bottom());
+
+    let small_wa = RectF::new(0.0, 0.0, 800.0, 600.0);
+    let shrunk = clamp_settings_rect_to_work_area(small_wa, 960.0, 720.0);
+    assert!(shrunk.width <= small_wa.width);
+    assert!(shrunk.height <= small_wa.height);
+    assert!(shrunk.x >= small_wa.x && shrunk.bottom() <= small_wa.bottom());
+}
+
+#[test]
+fn quick_settings_button_enabled_by_default() {
+    let s = AppSettings::default();
+    assert!(s.show_quick_settings_button);
+}
+
+#[test]
+fn turkish_localization_resolves_new_ui_keys() {
+    use bettertaskbar::config::Localization;
+    let loc = Localization::new("tr-TR");
+    assert_eq!(loc.get("QuickSettings"), "Hızlı Ayarlar");
+    assert_eq!(loc.get("ReleaseToUnpin"), "Bırak ve Sabitlemeyi Kaldır");
+    assert_eq!(loc.get("GroupStartupRecovery"), "Başlangıç ve kurtarma");
+    assert!(!loc.get("LauncherPlaceholder").is_empty());
+}
+
+#[test]
+fn parses_gemini_chat_tokens_accurately() {
+    use bettertaskbar::hardware::ai_usage::parse_gemini_chat_tokens;
+    let sample = r#"{
+        "messages": [
+            { "totalTokenCount": 1200 },
+            { "tokens": { "input": 300, "output": 200, "thoughts": 100, "cached": 50 } }
+        ]
+    }"#;
+    assert_eq!(parse_gemini_chat_tokens(sample), 1850);
+}
+
+#[test]
+fn running_app_group_propagates_flashing_flag() {
+    use bettertaskbar::platform::windows::project_running_apps;
+    let mut s = AppSettings::default();
+    s.pin_order.clear();
+    s.group_app_windows = true;
+    let w1 = TrackedWindow {
+        hwnd_raw: 101,
+        pid: 500,
+        title: "Chat - Idle".into(),
+        exe_path: "C:\\Apps\\chat.exe".into(),
+        exe_name: "chat.exe".into(),
+        aumid: None,
+        monitor_handle: 1,
+        is_minimized: false,
+        is_maximized: false,
+        is_foreground: false,
+        on_current_desktop: true,
+        unread_count: 0,
+        is_flashing: false,
+        is_topmost: false,
+        progress_pct: None,
+        progress_paused: false,
+    };
+    let mut w2 = w1.clone();
+    w2.hwnd_raw = 102;
+    w2.is_flashing = true;
+    let groups = project_running_apps(&[w1, w2], &s, None);
+    assert_eq!(groups.len(), 1);
+    assert!(groups[0].has_flashing);
+}
+
+#[test]
+fn extracts_title_progress_and_paused_state() {
+    use bettertaskbar::platform::windows::extract_title_progress;
+    assert_eq!(
+        extract_title_progress("Downloading 45% - Browser"),
+        Some((0.45, false))
+    );
+    assert_eq!(
+        extract_title_progress("[72%] Building (Paused)"),
+        Some((0.72, true))
+    );
+    assert_eq!(extract_title_progress("Notepad"), None);
+}
+
+#[test]
+fn smart_command_parses_competitor_window_and_tool_commands() {
+    assert_eq!(
+        parse_smart_command("pin"),
+        Some(SmartCommand::ToggleAlwaysOnTop)
+    );
+    assert_eq!(
+        parse_smart_command("snap left"),
+        Some(SmartCommand::SnapWindow { left: true })
+    );
+    assert_eq!(
+        parse_smart_command("sağa yasla"),
+        Some(SmartCommand::SnapWindow { left: false })
+    );
+    assert_eq!(
+        parse_smart_command("screenshot"),
+        Some(SmartCommand::TakeScreenshot)
+    );
+    assert_eq!(
+        parse_smart_command("renk"),
+        Some(SmartCommand::PickScreenColor)
+    );
+}
+
+#[test]
+fn widget_catalog_includes_screenshot_and_color_picker() {
+    use bettertaskbar::widgets::find_descriptor;
+    assert!(WIDGET_CATALOG.len() >= 53);
+    assert!(find_descriptor("Screenshot").is_some());
+    assert!(find_descriptor("ColorPicker").is_some());
+}
+
+#[test]
+fn pure_white_theme_defines_visible_widget_cards() {
+    let raw = include_str!("../assets/themes/pure-white/widgets/pack.json");
+    assert!(raw.contains("\"WidgetCard\""));
+    assert!(raw.contains("\"WidgetCardHover\""));
+}
+
+#[test]
+fn smart_command_parses_powertoys_commands() {
+    assert_eq!(
+        parse_smart_command("powertoys"),
+        Some(SmartCommand::OpenPowerToys)
+    );
+    assert_eq!(
+        parse_smart_command("fancyzones"),
+        Some(SmartCommand::PowerToysFancyZones)
+    );
+    assert_eq!(
+        parse_smart_command("ocr"),
+        Some(SmartCommand::PowerToysTextExtractor)
+    );
+    assert_eq!(
+        parse_smart_command("cetvel"),
+        Some(SmartCommand::PowerToysScreenRuler)
+    );
+}
+
+#[test]
+fn widget_catalog_includes_powertoys_hub() {
+    use bettertaskbar::widgets::find_descriptor;
+    assert!(WIDGET_CATALOG.len() >= 54);
+    let pt = find_descriptor("PowerToys").expect("PowerToys Hub widget missing");
+    assert_eq!(pt.label_key, "PowerToys Hub");
+}
+
+#[test]
+fn turkish_settings_rows_and_branding_localized() {
+    let loc = bettertaskbar::config::Localization::new("tr-TR");
+    assert_eq!(loc.get("AppTitle"), "BetterBetterTaskBar");
+    assert_eq!(loc.get("SettingsTitle"), "BBTaskbar Ayarları");
+    assert_ne!(loc.get("PowerToysHub"), "PowerToysHub");
+    assert_eq!(loc.get("RestoreWindow"), "Geri Yükle");
+    assert_eq!(
+        loc.get("SetTitle_replace_native"),
+        "Windows Görev Çubuğunu Değiştir"
+    );
+    assert_eq!(
+        loc.get("SetTitle_self_heal"),
+        "Kendi Kendini İyileştirme (Çökme ve Donma Gözetçisi)"
+    );
+    assert_eq!(loc.get("GroupFlyout"), "Açılır pencere");
+}
+
+#[test]
+fn embedded_app_icon_is_valid_multi_size_ico() {
+    let ico = include_bytes!("../assets/bbtaskbar.ico");
+    assert!(ico.len() > 1000);
+    // ICONDIR: reserved=0, type=1, count >= 4 (16, 32, 48, 256)
+    let ico_type = u16::from_le_bytes([ico[2], ico[3]]);
+    let ico_count = u16::from_le_bytes([ico[4], ico[5]]);
+    assert_eq!(ico_type, 1);
+    assert!(ico_count >= 4);
+    let hicon = bettertaskbar::platform::app_icon::load_app_hicon(32);
+    assert!(!hicon.is_invalid());
+}
+
+#[test]
+fn grok_and_glm_providers_return_structured_quota() {
+    let flags = AppSettings::default().antigravity_groups;
+    let grok = AiUsageService::query_provider(AiProviderId::Grok, flags);
+    assert_eq!(grok.provider, AiProviderId::Grok);
+    assert!(!grok.reset_countdown.is_empty());
+
+    let glm = AiUsageService::query_provider(AiProviderId::Glm, flags);
+    assert_eq!(glm.provider, AiProviderId::Glm);
+    assert!(!glm.reset_countdown.is_empty());
+}

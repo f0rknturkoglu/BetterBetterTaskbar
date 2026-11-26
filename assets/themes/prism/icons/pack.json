@@ -1,0 +1,10 @@
+{
+  "icons": {},
+  "fallback": {
+    "shape": "Squircle",
+    "sharpCorner": "TopRight",
+    "cornerRadius": 0.34,
+    "background": "auto",
+    "iconScale": 0.64
+  }
+}

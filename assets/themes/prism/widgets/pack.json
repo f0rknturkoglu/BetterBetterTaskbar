@@ -1,0 +1,15 @@
+{
+  "tokens": {
+    "WidgetAccent": "#FFA855F7",
+    "WidgetAccentSecondary": "#FF38BDF8",
+    "WidgetRadius": 14,
+    "DockRadius": 22
+  },
+  "dark": {
+    "DockMaterial": { "stops": ["#EE18181D", "#F40F0F14"], "direction": "vertical" },
+    "MenuMaterial": { "stops": ["#F418181D", "#F80F0F14"], "direction": "vertical" }
+  },
+  "light": {
+    "DockMaterial": { "stops": ["#EAF4F3FA", "#F0E5E2F5"], "direction": "vertical" }
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "tokens": {
+    "WidgetAccent": "#FF88C0D0",
+    "WidgetAccentSecondary": "#FF81A1C1",
+    "WidgetRadius": 10
+  },
+  "dark": {
+    "DockMaterial": { "stops": ["#EB2E3440", "#F2242933"], "direction": "vertical" },
+    "MenuMaterial": { "stops": ["#F22E3440", "#F5242933"], "direction": "vertical" },
+    "TextPrimary": "#FFECEFF4",
+    "TextSecondary": "#FFD8DEE9"
+  },
+  "light": {
+    "DockMaterial": { "stops": ["#ECECEFF4", "#F0D8DEE9"], "direction": "vertical" },
+    "TextPrimary": "#FF2E3440",
+    "TextSecondary": "#FF4C566A"
+  }
+}

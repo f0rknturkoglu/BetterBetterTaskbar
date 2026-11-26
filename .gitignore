@@ -1,0 +1,7 @@
+/target/
+/target_staging/
+*.pdb
+dist/*.log
+.vscode/
+.DS_Store
+Thumbs.db
