@@ -184,6 +184,19 @@ function stageProgress() {
   return clamp(-r.top / Math.max(r.height - window.innerHeight, 1), 0, 1);
 }
 
+// "Next" on phones: jump to the middle of the next step, or past the stage after the last.
+const stageNext = $("#stage-next");
+stageNext.addEventListener("click", () => {
+  const top = stageSec.getBoundingClientRect().top + window.scrollY;
+  const run = Math.max(stageSec.offsetHeight - window.innerHeight, 1);
+  // Read the position now: `step` only updates on the next animation frame.
+  const cur = Math.min(STEPS.length - 1, Math.floor(stageProgress() * STEPS.length * 0.9999));
+  const target = cur >= STEPS.length - 1
+    ? $("#pixels").getBoundingClientRect().top + window.scrollY - 64
+    : top + run * Math.min(0.999, (cur + 1.5) / STEPS.length);
+  window.scrollTo({ top: target, behavior: reduce ? "auto" : "smooth" });
+});
+
 function setStep(i) {
   if (i === step) return;
   const first = step === -1;
@@ -196,6 +209,7 @@ function setStep(i) {
   if (first || reduce) swap();
   else { t.classList.add("fade-out"); x.classList.add("fade-out"); setTimeout(swap, 220); }
   annot.classList.toggle("on", i === STEPS.length - 1);
+  stageNext.innerHTML = i === STEPS.length - 1 ? 'Continue <span aria-hidden="true">↓</span>' : 'Next <span aria-hidden="true">↓</span>';
   if (i === STEPS.length - 1) drawAnnotations();
 }
 
@@ -232,9 +246,12 @@ function wallpaperDrag(target, el, request, accept) {
     if (!grab || e.pointerId !== grab.id) return;
     const r = el.getBoundingClientRect();
     const dx = e.clientX - grab.x, dy = e.clientY - grab.y;
-    if (!grab.moved && Math.hypot(dx, dy) < 4) return;
+    if (!grab.moved && Math.hypot(dx, dy) < 6) return;
+    const touch = e.pointerType !== "mouse";
+    // On touch screens a vertical swipe belongs to the page scroll.
+    if (!grab.moved && touch && Math.abs(dy) > Math.abs(dx)) { grab = null; return; }
     if (!grab.moved) { grab.moved = true; el.classList.add("panning"); try { el.setPointerCapture(e.pointerId); } catch {} }
-    target.pan = [rubber(dx, r.width * 0.22), rubber(dy, r.height * 0.18)];
+    target.pan = [rubber(dx, r.width * 0.22), touch ? 0 : rubber(dy, r.height * 0.18)];
     target.dirty = true;
     request();
   });
@@ -261,7 +278,7 @@ function wallpaperDrag(target, el, request, accept) {
   el.addEventListener("pointerup", release);
   el.addEventListener("pointercancel", release);
 }
-const onStageWallpaper = (e) => e.target === canvas || e.target === stage || e.target.closest?.(".stage-copy");
+const onStageWallpaper = (e) => !e.target.closest?.(".stage-next") && (e.target === canvas || e.target === stage || e.target.closest?.(".stage-copy"));
 wallpaperDrag(scene, stage, requestRender, onStageWallpaper);
 
 function setBackground(target, wrap, name) {
@@ -489,7 +506,7 @@ labWrap.addEventListener("pointerdown", (e) => {
   if (!onCapsule(e)) return;
   const r = labCanvas.getBoundingClientRect();
   drag = { dx: (e.clientX - r.left) / r.width - cap.cx, dy: (e.clientY - r.top) / r.height - cap.cy };
-  labWrap.setPointerCapture(e.pointerId);
+  try { labWrap.setPointerCapture(e.pointerId); } catch {}
   labWrap.classList.add("dragging", "touched");
 });
 labWrap.addEventListener("pointermove", (e) => {
