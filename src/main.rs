@@ -39,6 +39,25 @@ fn main() {
         return;
     }
 
+    if args.iter().any(|a| a == "--check-update") {
+        attach_parent_console();
+        let current = env!("CARGO_PKG_VERSION");
+        match bettertaskbar::platform::updater::check_latest_release() {
+            Ok(rel) => {
+                let newer =
+                    bettertaskbar::platform::updater::is_newer_version(current, &rel.version);
+                println!(
+                    "UPDATE_CHECK: current={} latest={} update_available={} url={}",
+                    current, rel.version, newer, rel.html_url
+                );
+            }
+            Err(err) => {
+                println!("UPDATE_CHECK_ERROR: current={} err={}", current, err);
+            }
+        }
+        return;
+    }
+
     if args.iter().any(|a| a == "--restore") {
         restore_native_taskbars();
         return;

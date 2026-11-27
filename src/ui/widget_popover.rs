@@ -93,6 +93,12 @@ pub enum PopoverContent {
     PowerToys {
         installed: bool,
     },
+    CustomScript {
+        label: String,
+        command: String,
+        interval_secs: u64,
+        output: crate::widgets::CustomScriptOutput,
+    },
 }
 
 const TODO_ROW_H: f32 = 36.0;
@@ -148,6 +154,7 @@ impl PopoverContent {
                 (360.0, 86.0 + rows * 42.0 + 58.0)
             }
             PopoverContent::PowerToys { .. } => (340.0, 276.0),
+            PopoverContent::CustomScript { .. } => (360.0, 250.0),
         }
     }
 }
@@ -773,7 +780,7 @@ fn run_action(st: &mut PopoverState, action: &str) {
         {
             crate::platform::shell::open_url(a)
         }
-        a if a.starts_with("settings:") || a.starts_with("pt:") => {
+        a if a.starts_with("settings:") || a.starts_with("pt:") || a.starts_with("cs:") => {
             let _ = st.tx.send(DockAction::SettingCommand(a.to_string()));
         }
         _ => {}
@@ -2532,6 +2539,67 @@ unsafe fn paint(st: &mut PopoverState) {
                     "https://aka.ms/installpowertoys".into(),
                 ));
             }
+        }
+        Some(PopoverContent::CustomScript {
+            label,
+            command,
+            interval_secs,
+            output,
+        }) => {
+            let title = if label.trim().is_empty() {
+                loc.get_or("WidgetCustomScript", "Custom Script Widget")
+                    .to_string()
+            } else {
+                label.clone()
+            };
+            text!(
+                &title,
+                RectF::new(PAD, 12.0, w, 26.0),
+                17.0,
+                TextWeight::Bold,
+                TextAlign::Leading,
+                fg
+            );
+            let summary = if command.trim().is_empty() {
+                loc.get_or(
+                    "CustomScriptUnset",
+                    "No command configured yet. Edit in Widgets settings or paste an AI-generated one-liner.",
+                )
+                .to_string()
+            } else {
+                format!(
+                    "{}\n{}\nRefresh: {}s · {}",
+                    output.primary,
+                    if output.secondary.is_empty() {
+                        output.tooltip.as_str()
+                    } else {
+                        output.secondary.as_str()
+                    },
+                    interval_secs,
+                    command
+                )
+            };
+            text!(
+                &summary,
+                RectF::new(PAD, 48.0, w, sz.height - 104.0),
+                12.5,
+                TextWeight::Normal,
+                TextAlign::Leading,
+                fg2
+            );
+            buttons.push((
+                loc.get_or("CustomScriptRunNow", "Run Now").into(),
+                "cs:run".into(),
+            ));
+            buttons.push((
+                loc.get_or("CustomScriptCopyPrompt", "Copy AI Prompt")
+                    .into(),
+                "cs:copy_prompt".into(),
+            ));
+            buttons.push((
+                loc.get_or("CustomScriptEdit", "Configure…").into(),
+                "settings:Widgets".into(),
+            ));
         }
         None => {}
     }

@@ -57,6 +57,7 @@ pub struct MediaSessionInfo {
 pub struct MediaSnapshot {
     pub sessions: Vec<MediaSessionInfo>,
     pub active_index: usize,
+    pub pinned_session_id: Option<String>,
     pub next_up_track: Option<MediaSessionInfo>,
 }
 
@@ -75,6 +76,8 @@ pub enum MediaCommand {
     CycleRepeat,
     SeekSeconds(f64),
     SelectSession(String),
+    CycleSession(bool),
+    ClearPinnedSession,
     PauseOthers(String),
     Refresh,
 }
@@ -134,6 +137,36 @@ impl SmtcManager {
                         match cmd {
                             MediaCommand::SelectSession(id) => {
                                 pinned_id = id;
+                                refresh_sessions(
+                                    &manager,
+                                    &snap_clone,
+                                    &mut last_track_key,
+                                    &pinned_id,
+                                    &on_update,
+                                );
+                            }
+                            MediaCommand::CycleSession(forward) => {
+                                if let Ok(guard) = snap_clone.read() {
+                                    let len = guard.sessions.len();
+                                    if len > 1 {
+                                        let next = if forward {
+                                            (guard.active_index + 1) % len
+                                        } else {
+                                            (guard.active_index + len - 1) % len
+                                        };
+                                        pinned_id = guard.sessions[next].id.clone();
+                                    }
+                                }
+                                refresh_sessions(
+                                    &manager,
+                                    &snap_clone,
+                                    &mut last_track_key,
+                                    &pinned_id,
+                                    &on_update,
+                                );
+                            }
+                            MediaCommand::ClearPinnedSession => {
+                                pinned_id.clear();
                                 refresh_sessions(
                                     &manager,
                                     &snap_clone,
@@ -269,6 +302,7 @@ unsafe fn refresh_sessions(
     if let Ok(mut guard) = snap_arc.write() {
         guard.sessions = sessions;
         guard.active_index = active_index;
+        guard.pinned_session_id = (!pinned_id.is_empty()).then(|| pinned_id.to_string());
         if next_up_track.is_some() {
             guard.next_up_track = next_up_track;
         }
@@ -480,7 +514,11 @@ unsafe fn dispatch_command(
             let _ = TimeSpan { Duration: ticks };
             let _ = sess.TryChangePlaybackPositionAsync(ticks);
         }
-        MediaCommand::SelectSession(_) | MediaCommand::PauseOthers(_) | MediaCommand::Refresh => {}
+        MediaCommand::SelectSession(_)
+        | MediaCommand::PauseOthers(_)
+        | MediaCommand::Refresh
+        | MediaCommand::CycleSession(_)
+        | MediaCommand::ClearPinnedSession => {}
     }
 }
 

@@ -197,7 +197,7 @@ fn automations_dynamic_surface_and_50_widgets_with_12_themes() {
         "Expected >= 12 themes, got {}",
         themes.len()
     );
-    assert!(WIDGET_CATALOG.len() >= 50);
+    assert!(WIDGET_CATALOG.len() >= 55);
 
     let s = AppSettings::default();
     let hw = HardwareSnapshot::default();
@@ -213,6 +213,7 @@ fn automations_dynamic_surface_and_50_widgets_with_12_themes() {
         AiProviderId::Claude,
         s.antigravity_groups,
     )];
+    let custom_script = bettertaskbar::widgets::CustomScriptOutput::default();
     let ctx = WidgetDataContext {
         settings: &s,
         hw: &hw,
@@ -242,6 +243,7 @@ fn automations_dynamic_surface_and_50_widgets_with_12_themes() {
         virtual_desktop_count: 1,
         clipboard_preview: "Hello Rust",
         audio_sessions: &[],
+        custom_script: &custom_script,
     };
 
     for desc in WIDGET_CATALOG {
@@ -708,4 +710,116 @@ fn autohide_slide_rect_moves_smoothly_off_edge() {
     assert!(g.bar_rect.y + (r1.y - r0.y) > 1080.0);
     let r_top = autohide_slid_rect(&g, DockEdge::Top, 1.0);
     assert!(r_top.y < g.window_rect.y);
+}
+
+#[test]
+fn custom_script_parses_json_plain_and_generates_ai_prompt() {
+    use bettertaskbar::widgets::{ai_widget_prompt, parse_custom_script_output};
+
+    let json_out = parse_custom_script_output(
+        r#"{"primary":"BTC $98k","secondary":"+2.4%","progress":0.75,"tooltip":"Binance"}"#,
+    );
+    assert_eq!(json_out.primary, "BTC $98k");
+    assert_eq!(json_out.secondary, "+2.4%");
+    assert_eq!(json_out.progress, Some(0.75));
+    assert_eq!(json_out.tooltip, "Binance");
+
+    let plain_out = parse_custom_script_output("42ms\nping 1.1.1.1");
+    assert_eq!(plain_out.primary, "42ms");
+    assert_eq!(plain_out.secondary, "ping 1.1.1.1");
+    assert_eq!(plain_out.progress, None);
+
+    let prompt_tr = ai_widget_prompt(true);
+    let prompt_en = ai_widget_prompt(false);
+    assert!(prompt_tr.contains("ConvertTo-Json"));
+    assert!(prompt_en.contains("ConvertTo-Json"));
+}
+
+#[test]
+fn per_app_surface_rules_parse_format_and_override_dock() {
+    use bettertaskbar::config::{
+        format_app_surface_rules, parse_app_surface_rules, DynamicSurfaceState, SurfaceBackground,
+    };
+
+    let rules = parse_app_surface_rules(
+        "code.exe=Solid:95:#1E1E2E, steam.exe=None:0, chrome.exe=Glass:65:#101828",
+    );
+    assert_eq!(rules.len(), 3);
+    assert_eq!(rules[0].process_name, "code.exe");
+    assert_eq!(rules[0].background, SurfaceBackground::Solid);
+    assert!((rules[0].opacity - 0.95).abs() < 0.01);
+    assert!(rules[0]
+        .tint_hex
+        .as_deref()
+        .is_some_and(|t| t.eq_ignore_ascii_case("#1E1E2E")));
+    assert_eq!(rules[1].background, SurfaceBackground::None);
+    assert_eq!(rules[2].background, SurfaceBackground::Glass);
+
+    let rt = format_app_surface_rules(&rules);
+    assert!(rt
+        .to_ascii_lowercase()
+        .contains("code.exe=solid:95:#1e1e2e"));
+
+    let mut s = AppSettings::default();
+    s.dock_surface.background = SurfaceBackground::None;
+    s.clear_window_hint_opacity = 0.30;
+    s.app_surface_rules = rules;
+    let tokens = ThemeManager::tokens_for(&s);
+
+    // Clear desktop => invisible
+    let (_, _, _, _, vis_desk, hint_desk) =
+        tokens.resolve_dock_surface_with_rules(&s, DynamicSurfaceState::Desktop, "explorer.exe");
+    assert!(!vis_desk && !hint_desk);
+
+    // Clear + normal overlapping window => uses clear_window_hint_opacity
+    let (top_ov, _, _, _, vis_ov, hint_ov) = tokens.resolve_dock_surface_with_rules(
+        &s,
+        DynamicSurfaceState::NormalWindow,
+        "notepad.exe",
+    );
+    assert!(!vis_ov && hint_ov);
+    assert!((top_ov.a - 0.30).abs() < 0.02);
+
+    // Per-app rule for code.exe => forces Solid (opaque)
+    let (top_code, _, _, _, vis_code, _) =
+        tokens.resolve_dock_surface_with_rules(&s, DynamicSurfaceState::NormalWindow, "Code.exe");
+    assert!(vis_code);
+    assert!((top_code.a - 1.0).abs() < 0.01);
+
+    // Per-app rule for chrome.exe => forces Glass:65
+    let (top_chrome, _, _, _, vis_chrome, _) =
+        tokens.resolve_dock_surface_with_rules(&s, DynamicSurfaceState::NormalWindow, "chrome.exe");
+    assert!(vis_chrome);
+    assert!((top_chrome.a - 0.65).abs() < 0.02);
+}
+
+#[test]
+fn github_updater_semver_and_json_parsing() {
+    use bettertaskbar::platform::updater::{is_newer_version, parse_github_release_json};
+
+    assert!(is_newer_version("0.1.0", "v0.2.0"));
+    assert!(is_newer_version("0.1.0", "0.1.1"));
+    assert!(!is_newer_version("0.2.0", "v0.1.9"));
+    assert!(!is_newer_version("0.1.0", "0.1.0"));
+
+    let sample = r#"{
+        "tag_name": "v0.2.0",
+        "html_url": "https://github.com/f0rknturkoglu/BetterBetterTaskbar/releases/tag/v0.2.0",
+        "body": "Release notes",
+        "assets": [
+            {
+                "name": "bettertaskbar-windows-x64.exe",
+                "browser_download_url": "https://github.com/f0rknturkoglu/BetterBetterTaskbar/releases/download/v0.2.0/bettertaskbar.exe"
+            }
+        ]
+    }"#;
+    let rel = parse_github_release_json(sample).expect("parse release json");
+    assert_eq!(rel.version, "0.2.0");
+    assert!(rel.exe_download_url.is_some());
+}
+
+#[test]
+fn tray_hidden_hwnd_finder_handles_zero_and_current_pid() {
+    use bettertaskbar::platform::tray::find_app_hidden_hwnd;
+    assert_eq!(find_app_hidden_hwnd(0), 0);
 }

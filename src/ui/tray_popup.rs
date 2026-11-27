@@ -19,8 +19,10 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetWindowLongPtrW, SetWindowLongPtrW, CREATESTRUCTW, GWLP_USERDATA,
-    WM_ACTIVATE, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_RBUTTONUP,
+    AppendMenuW, CreatePopupMenu, DefWindowProcW, DestroyMenu, GetCursorPos, GetWindowLongPtrW,
+    SetWindowLongPtrW, TrackPopupMenuEx, CREATESTRUCTW, GWLP_USERDATA, MF_SEPARATOR, MF_STRING,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_ACTIVATE, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCCREATE, WM_PAINT, WM_RBUTTONUP,
 };
 
 const TRAY_POPUP_CLASS: &str = "BBTaskbar_TrayPopup";
@@ -43,6 +45,7 @@ struct TrayPopupState {
     icons: IconCache,
     hover: Option<(f32, f32)>,
     width: f32,
+    menu_open: bool,
 }
 
 const MAX_ROWS: usize = 10;
@@ -75,6 +78,7 @@ impl TrayPopupWindow {
             icons: IconCache::new(32),
             hover: None,
             width: 320.0,
+            menu_open: false,
         });
         let ptr = (&mut *state as *mut TrayPopupState) as isize;
         let hwnd = create_popup_window(
@@ -177,6 +181,9 @@ unsafe extern "system" fn wnd_proc(
         m if (m == WM_ACTIVATE && (wparam.0 & 0xFFFF) == 0)
             || m == crate::ui::window_base::WM_APP_LIGHT_DISMISS =>
         {
+            if st.menu_open {
+                return LRESULT(0);
+            }
             st.visible = false;
             crate::ui::window_base::light_dismiss_unwatch(hwnd);
             hide_window(hwnd);
@@ -281,8 +288,60 @@ unsafe extern "system" fn wnd_proc(
             for vis_i in 0..visible_count {
                 let idx = st.scroll_offset + vis_i;
                 if row_rects(vis_i, width).0.contains(px, py) {
-                    if let Some(item) = st.items.get(idx) {
-                        open_tray_app_context_menu(item.hwnd_raw);
+                    if let Some(item) = st.items.get(idx).cloned() {
+                        let is_pinned = st.settings.pinned_tray_icons.iter().any(|p| p == &item.id);
+                        st.menu_open = true;
+                        let cmd = show_tray_context_menu(hwnd, &st.loc, &item, is_pinned);
+                        st.menu_open = false;
+                        match cmd {
+                            1 => {
+                                crate::platform::tray::activate_tray_app(item.pid, &item.exe_path);
+                                st.visible = false;
+                                crate::ui::window_base::light_dismiss_unwatch(hwnd);
+                                hide_window(hwnd);
+                            }
+                            2 => {
+                                open_tray_app_context_menu(item.hwnd_raw);
+                            }
+                            3 => {
+                                let _ = st.tx.send(TrayPopupAction::TogglePin(item.id.clone()));
+                                if let Some(p) = st
+                                    .settings
+                                    .pinned_tray_icons
+                                    .iter()
+                                    .position(|p| p == &item.id)
+                                {
+                                    st.settings.pinned_tray_icons.remove(p);
+                                } else {
+                                    st.settings.pinned_tray_icons.push(item.id.clone());
+                                }
+                                let _ = InvalidateRect(hwnd, None, false);
+                            }
+                            4 => {
+                                if !item.exe_path.is_empty() {
+                                    crate::platform::windows::open_file_location(&item.exe_path);
+                                }
+                            }
+                            5 => {
+                                let exe = item.exe_path.clone();
+                                if terminate_process_by_pid(item.pid) && !exe.is_empty() {
+                                    crate::platform::windows::launch_app(&exe);
+                                }
+                                st.visible = false;
+                                crate::ui::window_base::light_dismiss_unwatch(hwnd);
+                                hide_window(hwnd);
+                            }
+                            6 if terminate_process_by_pid(item.pid) => {
+                                if idx < st.items.len() {
+                                    st.items.remove(idx);
+                                }
+                                st.scroll_offset = st
+                                    .scroll_offset
+                                    .min(st.items.len().saturating_sub(MAX_ROWS));
+                                let _ = InvalidateRect(hwnd, None, false);
+                            }
+                            _ => {}
+                        }
                     }
                     break;
                 }
@@ -499,4 +558,57 @@ unsafe fn paint_tray_popup(st: &mut TrayPopupState) {
             t.release();
         }
     }
+}
+
+unsafe fn show_tray_context_menu(
+    hwnd: HWND,
+    loc: &Localization,
+    item: &TrayAppItem,
+    is_pinned: bool,
+) -> i32 {
+    let Ok(hmenu) = CreatePopupMenu() else {
+        return 0;
+    };
+    let append_item = |id: usize, text: &str| {
+        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let _ = AppendMenuW(hmenu, MF_STRING, id, windows::core::PCWSTR(wide.as_ptr()));
+    };
+
+    append_item(
+        1,
+        &format!(
+            "{} — {}",
+            loc.get_or("TrayMenuOpen", "Open / Activate"),
+            item.title
+        ),
+    );
+    if item.hwnd_raw != 0 {
+        append_item(2, loc.get_or("TrayMenuNative", "Native Tray Menu (Win32)"));
+    }
+    let pin_label = if is_pinned {
+        loc.get_or("TrayMenuUnpin", "Unpin from Taskbar")
+    } else {
+        loc.get_or("TrayMenuPin", "Pin to Taskbar")
+    };
+    append_item(3, pin_label);
+    if !item.exe_path.is_empty() {
+        let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, windows::core::PCWSTR::null());
+        append_item(4, loc.get_or("TrayMenuFolder", "Open File Location"));
+        append_item(5, loc.get_or("TrayMenuRestart", "Restart App"));
+    }
+    let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, windows::core::PCWSTR::null());
+    append_item(6, loc.get_or("TrayMenuKill", "End Process"));
+
+    let mut pt = windows::Win32::Foundation::POINT::default();
+    let _ = GetCursorPos(&mut pt);
+    let cmd = TrackPopupMenuEx(
+        hmenu,
+        (TPM_RETURNCMD | TPM_RIGHTBUTTON).0,
+        pt.x,
+        pt.y,
+        hwnd,
+        None,
+    );
+    let _ = DestroyMenu(hmenu);
+    cmd.0
 }

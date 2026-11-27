@@ -76,6 +76,7 @@ pub enum SettingsUiAction {
     TestVolumeFlyout,
     RepairNativeTaskbar,
     RestoreAndQuit,
+    CheckForUpdates,
 }
 
 #[derive(Clone)]
@@ -354,6 +355,9 @@ pub(super) struct SettingsState {
     editing: Option<(String, String)>,
     /// Result of the last weather lookup ("✓ Found Ankara · 5°C").
     weather_status: String,
+    /// Status feedback for update checks and custom script AI prompt copy.
+    update_status: String,
+    script_status: String,
     search_clear_rect: RectF,
     dropdown: Option<Dropdown>,
     /// Set while stepping a cycle row to discover its values (no save, no send).
@@ -424,6 +428,8 @@ impl SettingsWindow {
             nav_rects: Vec::new(),
             editing: None,
             weather_status: String::new(),
+            update_status: String::new(),
+            script_status: String::new(),
             search_clear_rect: RectF::default(),
             dropdown: None,
             dry_run: false,
@@ -504,6 +510,15 @@ impl SettingsWindow {
 
     pub fn set_weather_status(&mut self, status: &str) {
         self.state.weather_status = status.to_string();
+        if self.state.visible {
+            unsafe {
+                let _ = InvalidateRect(self.hwnd, None, false);
+            }
+        }
+    }
+
+    pub fn set_update_status(&mut self, status: &str) {
+        self.state.update_status = status.to_string();
         if self.state.visible {
             unsafe {
                 let _ = InvalidateRect(self.hwnd, None, false);
@@ -612,6 +627,24 @@ fn apply_text(st: &mut SettingsState, id: &str, text: &str) {
                 .map(|u| u.trim().to_string())
                 .filter(|u| u.starts_with("http") || u.starts_with("webcal"))
                 .collect();
+        }
+        "txt_custom_script_label" => {
+            s.custom_script_label = if t.is_empty() {
+                "Script".into()
+            } else {
+                t.to_string()
+            };
+        }
+        "txt_custom_script_cmd" => {
+            s.custom_script_command = t.to_string();
+            st.script_status = if t.is_empty() {
+                String::new()
+            } else {
+                "Saved command — runs automatically".into()
+            };
+        }
+        "txt_app_surface_rules" => {
+            s.app_surface_rules = crate::config::parse_app_surface_rules(t);
         }
         _ => return,
     }
@@ -739,6 +772,11 @@ fn apply_row_click(st: &mut SettingsState, id: &str, click_frac: Option<f32>) {
         "dock_opacity" => {
             if let Some(f) = click_frac {
                 s.dock_surface.opacity = f as f64;
+            }
+        }
+        "clear_hint_op" => {
+            if let Some(f) = click_frac {
+                s.clear_window_hint_opacity = (f as f64) * 0.60;
             }
         }
         "menu_bg" => {
@@ -941,6 +979,36 @@ fn apply_row_click(st: &mut SettingsState, id: &str, click_frac: Option<f32>) {
         "todo_hk" => s.todo_hotkey_enabled = !s.todo_hotkey_enabled,
         "open_data" => {
             open_folder(&crate::log::app_data_dir().to_string_lossy());
+            return;
+        }
+        "custom_script_interval" => {
+            s.custom_script_interval_secs = match s.custom_script_interval_secs {
+                5 => 10,
+                10 => 30,
+                30 => 60,
+                60 => 300,
+                _ => 5,
+            };
+        }
+        "copy_ai_widget_prompt" => {
+            let tr = st.loc.active_code().starts_with("tr");
+            let prompt = crate::widgets::ai_widget_prompt(tr);
+            let ok = crate::platform::shell::write_clipboard_text(prompt);
+            st.script_status = if ok {
+                st.loc
+                    .get_or("CustomScriptPromptCopied", "Copied AI prompt to clipboard")
+                    .to_string()
+            } else {
+                "Clipboard unavailable".into()
+            };
+            return;
+        }
+        "check_update" => {
+            st.update_status = st
+                .loc
+                .get_or("CheckingUpdates", "Checking GitHub Releases…")
+                .to_string();
+            let _ = st.tx.send(SettingsUiAction::CheckForUpdates);
             return;
         }
         "quit_app" => {

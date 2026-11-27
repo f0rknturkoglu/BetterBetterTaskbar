@@ -1,7 +1,4 @@
-use crate::config::{
-    ClockStyle, DockEdge, DockLayout, DockSize, DynamicSurfaceState, OpenIndicatorStyle,
-    SurfaceKind,
-};
+use crate::config::{ClockStyle, DockEdge, DockLayout, DockSize, OpenIndicatorStyle};
 use crate::layout::{FisheyeLayout, RectF};
 use crate::render::engine::{d2d_color, d2d_rect, rgba_to_premul_bgra, TextAlign, TextWeight};
 use crate::render::primitives::{
@@ -51,57 +48,11 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
         g.bar_rect.height,
     );
 
-    let (mut top, mut bot, mut border, mut bt, vis) = st
-        .tokens
-        .resolve_surface_colors(&st.settings, SurfaceKind::Dock);
-    let mut hint_vis = false;
-    if !vis {
-        // In Transparent (Clear) mode keep the desktop completely bare, but show a
-        // delicate frosted rim when an overlapping or maximized window sits behind it.
-        match st.dynamic_state {
-            DynamicSurfaceState::Desktop => {}
-            DynamicSurfaceState::NormalWindow => {
-                top = ColorRgba {
-                    a: 0.14,
-                    ..st.tokens.dock_material_top
-                };
-                bot = ColorRgba {
-                    a: 0.18,
-                    ..st.tokens.dock_material_bottom
-                };
-                border = st.tokens.border_rim.with_alpha(0.50);
-                bt = 0.85;
-                hint_vis = true;
-            }
-            DynamicSurfaceState::MaximizedWindow | DynamicSurfaceState::BatterySaver => {
-                top = ColorRgba {
-                    a: 0.24,
-                    ..st.tokens.dock_material_top
-                };
-                bot = ColorRgba {
-                    a: 0.28,
-                    ..st.tokens.dock_material_bottom
-                };
-                border = st.tokens.border_rim.with_alpha(0.65);
-                bt = 1.0;
-                hint_vis = true;
-            }
-        }
-    } else if st.settings.dynamic_surface_enabled {
-        match st.dynamic_state {
-            DynamicSurfaceState::Desktop => {
-                let scale = (st.settings.dynamic_desktop_opacity as f32 / 0.82).clamp(0.15, 1.0);
-                top.a = (top.a * scale).clamp(0.06, 1.0);
-                bot.a = (bot.a * scale).clamp(0.06, 1.0);
-            }
-            DynamicSurfaceState::MaximizedWindow | DynamicSurfaceState::BatterySaver => {
-                let floor = st.settings.dynamic_maximized_opacity as f32;
-                top.a = top.a.max(floor);
-                bot.a = bot.a.max(floor);
-            }
-            DynamicSurfaceState::NormalWindow => {}
-        }
-    }
+    let (top, bot, border, bt, vis, hint_vis) = st.tokens.resolve_dock_surface_with_rules(
+        &st.settings,
+        st.dynamic_state,
+        &st.active_exe_name,
+    );
 
     let radius = if st.settings.layout == DockLayout::FullWidth {
         0.0
@@ -1506,6 +1457,7 @@ pub(super) fn widget_glyph(id: &str, data: &WidgetDataContext<'_>) -> Option<Gly
         "Screenshot" => GlyphKind::Camera,
         "ColorPicker" => GlyphKind::Eyedropper,
         "PowerToys" => GlyphKind::Focus,
+        "CustomScript" => GlyphKind::Spark,
         other if other.starts_with("AiLimits") || other.starts_with("AiUsage") => GlyphKind::Spark,
         _ => return None,
     })

@@ -1,6 +1,11 @@
 pub mod clock;
+pub mod custom_script;
 pub mod focus;
 pub mod stacks;
+
+pub use custom_script::{
+    ai_widget_prompt, parse_custom_script_output, run_custom_script_command, CustomScriptOutput,
+};
 
 use crate::config::{AppSettings, WidgetDensityMode};
 /// Glyph shown inside a wireless device's battery ring (macOS Batteries style).
@@ -466,6 +471,13 @@ pub const WIDGET_CATALOG: &[WidgetDescriptor] = &[
         dock_order: 52,
         has_settings: false,
     },
+    WidgetDescriptor {
+        id: "CustomScript",
+        label_key: "WidgetCustomScript",
+        category: WidgetCategory::DeveloperAndFinance,
+        dock_order: 55,
+        has_settings: true,
+    },
 ];
 
 pub fn find_descriptor(id: &str) -> Option<&'static WidgetDescriptor> {
@@ -536,6 +548,7 @@ pub struct WidgetDataContext<'a> {
     pub virtual_desktop_count: u32,
     pub clipboard_preview: &'a str,
     pub audio_sessions: &'a [AudioSessionInfo],
+    pub custom_script: &'a CustomScriptOutput,
 }
 
 /// One labelled value inside a multi-column dock tile (e.g. CPU / RAM / GPU meters).
@@ -1160,6 +1173,34 @@ pub fn format_widget_tile(id: &str, ctx: &WidgetDataContext<'_>) -> WidgetRender
             progress_frac: None,
             desired_width: 86.0,
         },
+        "CustomScript" => {
+            let label = if ctx.settings.custom_script_label.trim().is_empty() {
+                "Script".to_string()
+            } else {
+                trunc_chars(ctx.settings.custom_script_label.trim(), 14)
+            };
+            let primary = if ctx.custom_script.primary.trim().is_empty() {
+                label.clone()
+            } else {
+                trunc_chars(ctx.custom_script.primary.trim(), 20)
+            };
+            let secondary = if compact {
+                String::new()
+            } else if !ctx.custom_script.secondary.trim().is_empty() {
+                trunc_chars(ctx.custom_script.secondary.trim(), 18)
+            } else if ctx.settings.custom_script_command.trim().is_empty() {
+                "Configure".into()
+            } else {
+                label
+            };
+            WidgetRenderText {
+                id: "CustomScript".into(),
+                primary,
+                secondary,
+                progress_frac: ctx.custom_script.progress,
+                desired_width: 118.0,
+            }
+        }
         "ClipboardQuick" => {
             let clip = if ctx.clipboard_preview.is_empty() {
                 "Clip: Empty".to_string()

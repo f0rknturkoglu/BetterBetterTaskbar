@@ -18,7 +18,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, FindWindowExW, FindWindowW, GetWindowTextW, GetWindowThreadProcessId,
-    PostMessageW, ShowWindow, SW_RESTORE, WM_LBUTTONUP, WM_RBUTTONUP,
+    PostMessageW, ShowWindow, HWND_MESSAGE, SW_RESTORE, WM_CONTEXTMENU, WM_LBUTTONUP, WM_RBUTTONUP,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -322,13 +322,14 @@ unsafe fn discover_notify_icon_registry_apps(
                     if !is_helper_or_system_exe(&lower, &elow) && seen_paths.insert(lower.clone()) {
                         let tooltip =
                             reg_read_string(sub_key, &w!("InitialTooltip")).unwrap_or_default();
+                        let hwnd_raw = find_app_hidden_hwnd(pid);
                         items.push(TrayAppItem {
                             id: format!("path:{lower}"),
                             title: clean_tray_title(&tooltip, &exe_name),
                             exe_path: actual_path.clone(),
                             exe_name,
                             pid,
-                            hwnd_raw: 0,
+                            hwnd_raw,
                         });
                     }
                 }
@@ -611,6 +612,41 @@ pub fn activate_tray_app(pid: u32, exe_path: &str) {
     }
 }
 
+/// Best-effort lookup of a message-only or hidden top-level HWND owned by `pid`
+/// (most tray hosts create a message-only/hidden window to receive shell callbacks).
+pub fn find_app_hidden_hwnd(pid: u32) -> usize {
+    if pid == 0 {
+        return 0;
+    }
+    unsafe {
+        // 1. Check message-only windows first (most reliable tray message hosts).
+        let mut child = FindWindowExW(HWND_MESSAGE, None, None, None).unwrap_or_default();
+        let mut guard = 0;
+        while !child.0.is_null() && guard < 1024 {
+            guard += 1;
+            let mut wpid: u32 = 0;
+            let _ = GetWindowThreadProcessId(child, Some(&mut wpid));
+            if wpid == pid {
+                return child.0 as usize;
+            }
+            child = FindWindowExW(HWND_MESSAGE, child, None, None).unwrap_or_default();
+        }
+        // 2. Fall back to top-level windows belonging to the PID.
+        let mut top = FindWindowExW(None, None, None, None).unwrap_or_default();
+        guard = 0;
+        while !top.0.is_null() && guard < 1024 {
+            guard += 1;
+            let mut wpid: u32 = 0;
+            let _ = GetWindowThreadProcessId(top, Some(&mut wpid));
+            if wpid == pid {
+                return top.0 as usize;
+            }
+            top = FindWindowExW(None, top, None, None).unwrap_or_default();
+        }
+    }
+    0
+}
+
 pub fn restore_tray_app_window(hwnd_raw: usize) {
     unsafe {
         let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
@@ -626,6 +662,7 @@ pub fn open_tray_app_context_menu(hwnd_raw: usize) {
         let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
         if !hwnd.0.is_null() {
             let _ = PostMessageW(hwnd, WM_RBUTTONUP, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(hwnd, WM_CONTEXTMENU, WPARAM(hwnd.0 as usize), LPARAM(0));
         }
     }
 }

@@ -120,6 +120,7 @@ fn widget_formatters_and_animations_work() {
         virtual_desktop_count: 4,
         clipboard_preview: "cargo test",
         audio_sessions: &[],
+        custom_script: &bettertaskbar::widgets::CustomScriptOutput::default(),
     };
 
     let stats_tile = format_widget_tile("SystemStats", &ctx);

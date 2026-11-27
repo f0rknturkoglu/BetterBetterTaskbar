@@ -28,8 +28,10 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetWindowLongPtrW, KillTimer, SetTimer, SetWindowLongPtrW, CREATESTRUCTW,
-    GWLP_USERDATA, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE, WM_PAINT, WM_TIMER,
+    AppendMenuW, CreatePopupMenu, DefWindowProcW, DestroyMenu, GetCursorPos, GetWindowLongPtrW,
+    KillTimer, SetTimer, SetWindowLongPtrW, TrackPopupMenuEx, CREATESTRUCTW, GWLP_USERDATA,
+    MF_CHECKED, MF_SEPARATOR, MF_STRING, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_TIMER,
 };
 
 const MEDIA_FLYOUT_CLASS: &str = "BBTaskbar_MediaFlyout";
@@ -317,6 +319,23 @@ unsafe extern "system" fn wnd_proc(
             }
             LRESULT(0)
         }
+        WM_MOUSEWHEEL => {
+            if st.snapshot.sessions.len() > 1 {
+                let delta = ((wparam.0 >> 16) as i16) as f32 / 120.0;
+                if delta.abs() > 0.01 {
+                    let _ =
+                        st.action_tx
+                            .send(MediaFlyoutAction::Media(MediaCommand::CycleSession(
+                                delta < 0.0,
+                            )));
+                    st.hide_at = Some(
+                        Instant::now()
+                            + Duration::from_millis(st.settings.media_flyout_duration_ms as u64),
+                    );
+                }
+            }
+            LRESULT(0)
+        }
         WM_LBUTTONUP => {
             let px = (lparam.0 & 0xFFFF) as i16 as f32 / crate::ui::window_base::window_scale(hwnd);
             let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32
@@ -342,18 +361,99 @@ unsafe extern "system" fn wnd_proc(
                     .action_tx
                     .send(MediaFlyoutAction::Media(MediaCommand::CycleRepeat));
             } else if st.btn_session_next.contains(px, py) && st.snapshot.sessions.len() > 1 {
-                let next_idx = (st.snapshot.active_index + 1) % st.snapshot.sessions.len();
-                let next_id = st.snapshot.sessions[next_idx].id.clone();
-                let _ = st
-                    .action_tx
-                    .send(MediaFlyoutAction::Media(MediaCommand::SelectSession(
-                        next_id,
-                    )));
+                unsafe {
+                    if let Ok(hmenu) = CreatePopupMenu() {
+                        for (idx, sess) in st.snapshot.sessions.iter().enumerate() {
+                            let label = if sess.title.is_empty() {
+                                sess.player_name.clone()
+                            } else {
+                                format!("{} — {}", sess.player_name, sess.title)
+                            };
+                            let wide: Vec<u16> =
+                                label.encode_utf16().chain(std::iter::once(0)).collect();
+                            let flags = if idx == st.snapshot.active_index {
+                                MF_STRING | MF_CHECKED
+                            } else {
+                                MF_STRING
+                            };
+                            let _ = AppendMenuW(
+                                hmenu,
+                                flags,
+                                100 + idx,
+                                windows::core::PCWSTR(wide.as_ptr()),
+                            );
+                        }
+                        if st.snapshot.pinned_session_id.is_some()
+                            || !st.settings.pinned_session_id.is_empty()
+                        {
+                            let _ =
+                                AppendMenuW(hmenu, MF_SEPARATOR, 0, windows::core::PCWSTR::null());
+                            let loc = crate::config::Localization::new(&st.settings.language);
+                            let clr: Vec<u16> = loc
+                                .get_or("MediaUnpinSession", "Unpin Media Player")
+                                .encode_utf16()
+                                .chain(std::iter::once(0))
+                                .collect();
+                            let _ = AppendMenuW(
+                                hmenu,
+                                MF_STRING,
+                                99,
+                                windows::core::PCWSTR(clr.as_ptr()),
+                            );
+                        }
+                        let mut pt = windows::Win32::Foundation::POINT::default();
+                        let _ = GetCursorPos(&mut pt);
+                        let cmd = TrackPopupMenuEx(
+                            hmenu,
+                            (TPM_RETURNCMD | TPM_RIGHTBUTTON).0,
+                            pt.x,
+                            pt.y,
+                            hwnd,
+                            None,
+                        );
+                        let _ = DestroyMenu(hmenu);
+                        if st.hide_at.is_some() {
+                            st.hide_at = Some(
+                                Instant::now()
+                                    + Duration::from_millis(
+                                        st.settings.media_flyout_duration_ms as u64,
+                                    ),
+                            );
+                        }
+                        if cmd.0 == 99 {
+                            let _ = st
+                                .action_tx
+                                .send(MediaFlyoutAction::Media(MediaCommand::ClearPinnedSession));
+                            let _ = st
+                                .action_tx
+                                .send(MediaFlyoutAction::PinSession(String::new()));
+                        } else if cmd.0 >= 100 {
+                            let idx = (cmd.0 - 100) as usize;
+                            if let Some(sess) = st.snapshot.sessions.get(idx) {
+                                let _ = st.action_tx.send(MediaFlyoutAction::Media(
+                                    MediaCommand::SelectSession(sess.id.clone()),
+                                ));
+                            }
+                        }
+                    }
+                }
             } else if st.btn_pin.contains(px, py) {
                 if let Some(a) = st.snapshot.active() {
-                    let _ = st
-                        .action_tx
-                        .send(MediaFlyoutAction::PinSession(a.id.clone()));
+                    let is_pinned = st.snapshot.pinned_session_id.as_deref() == Some(&a.id)
+                        || (!st.settings.pinned_session_id.is_empty()
+                            && st.settings.pinned_session_id == a.id);
+                    if is_pinned {
+                        let _ = st
+                            .action_tx
+                            .send(MediaFlyoutAction::Media(MediaCommand::ClearPinnedSession));
+                        let _ = st
+                            .action_tx
+                            .send(MediaFlyoutAction::PinSession(String::new()));
+                    } else {
+                        let _ = st
+                            .action_tx
+                            .send(MediaFlyoutAction::PinSession(a.id.clone()));
+                    }
                 }
             } else if st.settings.seekbar_enabled && st.seek_rect.contains(px, py) {
                 if let Some(a) = st.snapshot.active() {
@@ -651,7 +751,9 @@ unsafe fn paint_media_flyout(st: &mut MediaFlyoutState) {
                 );
             }
             let pinned = active.as_ref().is_some_and(|a| {
-                !st.settings.pinned_session_id.is_empty() && st.settings.pinned_session_id == a.id
+                st.snapshot.pinned_session_id.as_deref() == Some(a.id.as_str())
+                    || (!st.settings.pinned_session_id.is_empty()
+                        && st.settings.pinned_session_id == a.id)
             });
             if is_hover(st.btn_pin) {
                 draw_button_bg(&rt, st.btn_pin, hover_bg, true);

@@ -51,9 +51,13 @@ pub(super) fn row_group(loc: &Localization, id: &str) -> (u8, String) {
         "app_theme" | "ui_font" | "icon_highlight" => {
             (0, loc.get_or("GroupThemeText", "Theme & text").into())
         }
-        "dock_bg" | "dock_opacity" | "menu_bg" | "dyn_surface" | "spotlight" => {
-            (1, loc.get_or("GroupSurfaces", "Surfaces").into())
-        }
+        "dock_bg"
+        | "dock_opacity"
+        | "clear_hint_op"
+        | "txt_app_surface_rules"
+        | "menu_bg"
+        | "dyn_surface"
+        | "spotlight" => (1, loc.get_or("GroupSurfaces", "Surfaces").into()),
         "magnify" | "mag_speed" | "ind_style" | "clock_style" => {
             (2, loc.get_or("GroupDockEffects", "Dock effects").into())
         }
@@ -67,8 +71,16 @@ pub(super) fn row_group(loc: &Localization, id: &str) -> (u8, String) {
             (3, loc.get_or("GroupHotCorners", "Hot corners").into())
         }
         "txt_weather_city" | "weather_unit" => (0, loc.get_or("WidgetWeather", "Weather").into()),
-        "txt_world_clocks" | "txt_sun_coords" | "txt_crypto" | "txt_currency" | "txt_github"
-        | "txt_ical" => (1, loc.get_or("GroupDataSources", "Data sources").into()),
+        "txt_world_clocks"
+        | "txt_sun_coords"
+        | "txt_crypto"
+        | "txt_currency"
+        | "txt_github"
+        | "txt_ical"
+        | "txt_custom_script_label"
+        | "txt_custom_script_cmd"
+        | "custom_script_interval"
+        | "copy_ai_widget_prompt" => (1, loc.get_or("GroupDataSources", "Data sources").into()),
         "di_enabled" | "di_fs" => (0, loc.get_or("NavDynamicIsland", "Dynamic Island").into()),
         "mf_enabled" | "mf_compact" | "mf_pos" | "mf_always" => {
             (0, loc.get_or("GroupFlyout", "Flyout").into())
@@ -104,7 +116,7 @@ pub(super) fn row_group(loc: &Localization, id: &str) -> (u8, String) {
             (0, loc.get_or("NavHotkeys", "Keyboard shortcuts").into())
         }
         "start_action" | "show_bin" => (1, loc.get_or("GroupDockButtons", "Dock buttons").into()),
-        "open_data" => (0, loc.get_or("NavAbout", "About").into()),
+        "open_data" | "check_update" => (0, loc.get_or("NavAbout", "About").into()),
         "quit_app" => (1, loc.get_or("ExitApp", "Exit").into()),
         _ => (40, String::new()),
     }
@@ -419,6 +431,29 @@ pub(super) fn build_rows_for_state(st: &SettingsState) -> Vec<SettingRow> {
                 s.dynamic_surface_enabled,
                 "dyn_surface",
             ),
+            SettingRow::slider(
+                loc.get_or(
+                    "SetTitle_clear_hint_op",
+                    "Transparent Mode Overlap Rim Opacity",
+                ),
+                loc.get_or(
+                    "SetSub_clear_hint_op",
+                    "Subtle glass edge when windows overlap a Clear dock (0% - 60%)",
+                ),
+                (s.clear_window_hint_opacity / 0.60) as f32,
+                format!("{:.0}%", s.clear_window_hint_opacity * 100.0),
+                "clear_hint_op",
+            ),
+            SettingRow::text(
+                loc.get_or("SetTitle_app_surface_rules", "Per-App Surface Overrides"),
+                loc.get_or(
+                    "SetSub_app_surface_rules",
+                    "exe=Material:Opacity[:#RRGGBB] comma separated (e.g. code.exe=Solid:95)",
+                ),
+                crate::config::format_app_surface_rules(&s.app_surface_rules),
+                "code.exe=Solid:95, steam.exe=None",
+                "txt_app_surface_rules",
+            ),
             SettingRow::toggle(
                 loc.get_or("SetTitle_spotlight", "Liquid Cursor Hover Spotlight"),
                 loc.get_or(
@@ -623,6 +658,43 @@ pub(super) fn build_rows_for_state(st: &SettingsState) -> Vec<SettingRow> {
             s.ical_urls.join(", "),
             "https://calendar.google.com/…/basic.ics",
             "txt_ical",
+        ),
+        SettingRow::text(
+            loc.get_or("SetTitle_custom_script_label", "Custom Script Widget Title"),
+            loc.get_or("SetSub_custom_script_label", "Fallback label shown on dock tile"),
+            s.custom_script_label.clone(),
+            "Script",
+            "txt_custom_script_label",
+        ),
+        SettingRow::text(
+            loc.get_or("SetTitle_custom_script_cmd", "Custom Script Command (PowerShell)"),
+            if st.script_status.is_empty() {
+                loc.get_or(
+                    "SetSub_custom_script_cmd",
+                    "Single-line PowerShell outputting JSON {primary,secondary,progress} or plain text",
+                )
+                .to_string()
+            } else {
+                st.script_status.clone()
+            },
+            s.custom_script_command.clone(),
+            "@{primary=\"OK\";secondary=\"100%\"} | ConvertTo-Json -Compress",
+            "txt_custom_script_cmd",
+        ),
+        SettingRow::cycle(
+            loc.get_or("SetTitle_custom_script_interval", "Custom Script Refresh"),
+            loc.get_or("SetSub_custom_script_interval", "Polling interval in seconds"),
+            format!("{}s", s.custom_script_interval_secs.max(5)),
+            "custom_script_interval",
+        ),
+        SettingRow::action(
+            loc.get_or("SetTitle_copy_ai_widget_prompt", "AI Widget Generator Prompt"),
+            loc.get_or(
+                "SetSub_copy_ai_widget_prompt",
+                "Copies a ready-to-paste prompt for ChatGPT/Claude/Gemini to generate BBTaskbar one-liners",
+            ),
+            loc.get_or("SetBtn_copy_ai_widget_prompt", "Copy Prompt"),
+            "copy_ai_widget_prompt",
         ),
     ];
     for desc in WIDGET_CATALOG {
@@ -1036,6 +1108,20 @@ pub(super) fn build_rows_for_state(st: &SettingsState) -> Vec<SettingRow> {
                 ),
                 loc.get_or("SetBtn_open_data", "Data Dir"),
                 "open_data",
+            ),
+            SettingRow::action(
+                loc.get_or("SetTitle_check_update", "Check for GitHub Updates"),
+                if st.update_status.is_empty() {
+                    loc.get_or(
+                        "SetSub_check_update",
+                        "Checks f0rknturkoglu/BetterBetterTaskbar latest GitHub Release",
+                    )
+                    .to_string()
+                } else {
+                    st.update_status.clone()
+                },
+                loc.get_or("SetBtn_check_update", "Check Now"),
+                "check_update",
             ),
             SettingRow::action(
                 loc.get_or("SetTitle_quit_app", "Restore Native Windows Taskbar & Quit"),

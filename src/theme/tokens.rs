@@ -231,6 +231,117 @@ impl ThemeTokens {
             }
         }
     }
+
+    /// Resolves Dock surface colors combining per-app rules (`app_surface_rules`),
+    /// dynamic desktop/window/maximized states, and Clear-mode adaptive window veil.
+    /// Returns `(top, bottom, border, border_thickness, is_normal_surface, is_clear_hint)`.
+    pub fn resolve_dock_surface_with_rules(
+        &self,
+        settings: &AppSettings,
+        dyn_state: crate::config::DynamicSurfaceState,
+        active_exe: &str,
+    ) -> (ColorRgba, ColorRgba, ColorRgba, f32, bool, bool) {
+        let norm_active = active_exe.trim().to_ascii_lowercase();
+        if !norm_active.is_empty() {
+            if let Some(rule) = settings.app_surface_rules.iter().find(|r| {
+                let p = r.process_name.trim().to_ascii_lowercase();
+                !p.is_empty()
+                    && (p == norm_active
+                        || p.trim_end_matches(".exe") == norm_active.trim_end_matches(".exe"))
+            }) {
+                let tint = rule.tint_hex.as_deref().and_then(ColorRgba::from_hex);
+                let base_top = tint.unwrap_or(self.dock_material_top);
+                let base_bot = tint.unwrap_or(self.dock_material_bottom);
+                let border = self.border_rim;
+                let bt = settings.dock_surface.border_thickness as f32;
+                return match rule.background {
+                    SurfaceBackground::None => (
+                        ColorRgba::new(0.0, 0.0, 0.0, 0.0),
+                        ColorRgba::new(0.0, 0.0, 0.0, 0.0),
+                        ColorRgba::new(0.0, 0.0, 0.0, 0.0),
+                        0.0,
+                        false,
+                        false,
+                    ),
+                    SurfaceBackground::Solid => (
+                        ColorRgba { a: 1.0, ..base_top },
+                        ColorRgba { a: 1.0, ..base_bot },
+                        border,
+                        bt,
+                        true,
+                        false,
+                    ),
+                    SurfaceBackground::Glass => {
+                        let a = rule.opacity.clamp(0.0, 1.0) as f32;
+                        (
+                            ColorRgba { a, ..base_top },
+                            ColorRgba { a, ..base_bot },
+                            border,
+                            bt,
+                            true,
+                            false,
+                        )
+                    }
+                };
+            }
+        }
+
+        let (mut top, mut bot, mut border, mut bt, vis) =
+            self.resolve_surface_colors(settings, SurfaceKind::Dock);
+        let mut hint_vis = false;
+        if !vis {
+            let base_hint = settings.clear_window_hint_opacity.clamp(0.0, 0.80) as f32;
+            match dyn_state {
+                crate::config::DynamicSurfaceState::Desktop => {}
+                crate::config::DynamicSurfaceState::NormalWindow if base_hint > 0.005 => {
+                    top = ColorRgba {
+                        a: base_hint,
+                        ..self.dock_material_top
+                    };
+                    bot = ColorRgba {
+                        a: (base_hint + 0.04).min(0.85),
+                        ..self.dock_material_bottom
+                    };
+                    border = self.border_rim.with_alpha(0.50);
+                    bt = 0.85;
+                    hint_vis = true;
+                }
+                crate::config::DynamicSurfaceState::MaximizedWindow
+                | crate::config::DynamicSurfaceState::BatterySaver
+                    if base_hint > 0.005 =>
+                {
+                    top = ColorRgba {
+                        a: (base_hint + 0.08).min(0.85),
+                        ..self.dock_material_top
+                    };
+                    bot = ColorRgba {
+                        a: (base_hint + 0.12).min(0.88),
+                        ..self.dock_material_bottom
+                    };
+                    border = self.border_rim.with_alpha(0.65);
+                    bt = 1.0;
+                    hint_vis = true;
+                }
+                _ => {}
+            }
+        } else if settings.dynamic_surface_enabled {
+            match dyn_state {
+                crate::config::DynamicSurfaceState::Desktop => {
+                    let scale = (settings.dynamic_desktop_opacity as f32 / 0.82).clamp(0.15, 1.0);
+                    top.a = (top.a * scale).clamp(0.06, 1.0);
+                    bot.a = (bot.a * scale).clamp(0.06, 1.0);
+                }
+                crate::config::DynamicSurfaceState::MaximizedWindow
+                | crate::config::DynamicSurfaceState::BatterySaver => {
+                    let floor = settings.dynamic_maximized_opacity as f32;
+                    top.a = top.a.max(floor);
+                    bot.a = bot.a.max(floor);
+                }
+                crate::config::DynamicSurfaceState::NormalWindow => {}
+            }
+        }
+        (top, bot, border, bt, vis, hint_vis)
+    }
 }
 
 pub fn is_windows_dark_mode() -> bool {

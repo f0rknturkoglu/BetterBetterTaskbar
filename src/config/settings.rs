@@ -301,6 +301,84 @@ pub enum SurfaceKind {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
+pub struct AppSurfaceRule {
+    pub process_name: String,
+    pub background: SurfaceBackground,
+    pub opacity: f64,
+    pub tint_hex: Option<String>,
+}
+
+impl Default for AppSurfaceRule {
+    fn default() -> Self {
+        Self {
+            process_name: String::new(),
+            background: SurfaceBackground::Solid,
+            opacity: 0.92,
+            tint_hex: None,
+        }
+    }
+}
+
+/// Parses compact rules like `code.exe=Solid:95, steam.exe=None, chrome.exe=Glass:35:#101828`.
+pub fn parse_app_surface_rules(text: &str) -> Vec<AppSurfaceRule> {
+    text.split([',', ';'])
+        .filter_map(|raw| {
+            let item = raw.trim();
+            let (proc_part, spec) = item.split_once('=')?;
+            let proc_name = proc_part.trim().to_ascii_lowercase();
+            if proc_name.is_empty() {
+                return None;
+            }
+            let mut segs = spec.split(':').map(str::trim);
+            let bg_str = segs.next().unwrap_or("Glass");
+            let background = match bg_str.to_ascii_lowercase().as_str() {
+                "solid" | "opaque" | "kati" => SurfaceBackground::Solid,
+                "none" | "clear" | "transparent" | "seffaf" => SurfaceBackground::None,
+                _ => SurfaceBackground::Glass,
+            };
+            let opacity = segs
+                .next()
+                .and_then(|o| o.trim_end_matches('%').parse::<f64>().ok())
+                .map(|o| if o > 1.0 { o / 100.0 } else { o }.clamp(0.0, 1.0))
+                .unwrap_or(match background {
+                    SurfaceBackground::None => 0.0,
+                    SurfaceBackground::Solid => 0.96,
+                    SurfaceBackground::Glass => 0.45,
+                });
+            let tint_hex = segs
+                .next()
+                .map(|t| t.trim())
+                .filter(|t| t.starts_with('#') && (t.len() == 7 || t.len() == 9))
+                .map(|t| t.to_string());
+            Some(AppSurfaceRule {
+                process_name: proc_name,
+                background,
+                opacity,
+                tint_hex,
+            })
+        })
+        .collect()
+}
+
+pub fn format_app_surface_rules(rules: &[AppSurfaceRule]) -> String {
+    rules
+        .iter()
+        .map(|r| {
+            let pct = (r.opacity * 100.0).round() as i32;
+            match r.tint_hex {
+                Some(ref hex) => format!("{}={:?}:{}:{}", r.process_name, r.background, pct, hex),
+                None if r.background == SurfaceBackground::None => {
+                    format!("{}=None", r.process_name)
+                }
+                None => format!("{}={:?}:{}", r.process_name, r.background, pct),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct SurfaceStyle {
     pub background: SurfaceBackground,
     pub opacity: f64,
@@ -744,6 +822,13 @@ pub struct AppSettings {
     pub middle_click_new_instance: bool,
     pub self_healing_auto_restart: bool,
     pub scheduled_task_autostart: bool,
+
+    // --- Custom Script Widget & Per-App Surface Rules ---
+    pub custom_script_label: String,
+    pub custom_script_command: String,
+    pub custom_script_interval_secs: u32,
+    pub clear_window_hint_opacity: f64,
+    pub app_surface_rules: Vec<AppSurfaceRule>,
 }
 
 impl Default for AppSettings {
@@ -1000,6 +1085,12 @@ impl Default for AppSettings {
             middle_click_new_instance: true,
             self_healing_auto_restart: true,
             scheduled_task_autostart: false,
+
+            custom_script_label: "Script".into(),
+            custom_script_command: String::new(),
+            custom_script_interval_secs: 30,
+            clear_window_hint_opacity: 0.16,
+            app_surface_rules: Vec::new(),
         }
     }
 }
@@ -1064,6 +1155,11 @@ impl AppSettings {
             self.taskbar_visualizer_audio_peak_level.clamp(1, 3);
         self.dynamic_desktop_opacity = self.dynamic_desktop_opacity.clamp(0.15, 1.0);
         self.dynamic_maximized_opacity = self.dynamic_maximized_opacity.clamp(0.15, 1.0);
+        self.custom_script_interval_secs = self.custom_script_interval_secs.clamp(5, 3600);
+        self.clear_window_hint_opacity = self.clear_window_hint_opacity.clamp(0.0, 0.80);
+        for rule in &mut self.app_surface_rules {
+            rule.opacity = rule.opacity.clamp(0.0, 1.0);
+        }
         for surface in [
             &mut self.dock_surface,
             &mut self.menu_surface,

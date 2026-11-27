@@ -12,4 +12,5 @@ pub mod shell;
 pub mod taskbar;
 pub mod thumbnails;
 pub mod tray;
+pub mod updater;
 pub mod windows;

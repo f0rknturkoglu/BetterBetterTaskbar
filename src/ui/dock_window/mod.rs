@@ -347,6 +347,8 @@ pub(super) struct DockState {
     pub(super) viz_live: bool,
     /// PowerToys.exe for the Hub widget's logo (looked up once).
     pub(super) powertoys_exe: Option<Option<String>>,
+    /// Executable name of the current foreground window (for per-app surface rules).
+    pub(super) active_exe_name: String,
 }
 
 /// A slot that left the dock and is still animating out.
@@ -512,6 +514,7 @@ impl DockWindow {
             media_last_playing: None,
             viz_live: false,
             powertoys_exe: None,
+            active_exe_name: String::new(),
         });
         let ptr = (&mut *state as *mut DockState) as isize;
         let hwnd = create_popup_window(DOCK_CLASS, "BBTaskbar Dock", phys, true, true, ptr)?;
@@ -586,6 +589,7 @@ impl DockWindow {
         self.state.tokens = tokens.clone();
         self.state.hidden_by_autohide = autohide_hidden;
         self.state.visualizer_bars.clone_from(&data.visualizer.bars);
+        self.state.active_exe_name = data.active_window_app.to_string();
 
         // This runs up to ~30x/s while music plays (visualizer wake-ups), so keep it
         // cheap: copy the cover art only when the track/art actually changes.
@@ -2084,10 +2088,14 @@ unsafe extern "system" fn wnd_proc(
                 hovered_multi_windows.filter(|_| st.settings.wheel_switch_app_windows)
             {
                 cycle_app_window(&wins, delta < 0.0);
-            } else if over_media
-                && st.settings.taskbar_widget_scroll_volume_mode != ScrollVolumeMode::Off
-            {
-                let _ = st.action_tx.send(DockAction::AdjustMasterVolume(delta));
+            } else if over_media {
+                if shift || st.settings.taskbar_widget_scroll_volume_mode == ScrollVolumeMode::Off {
+                    let _ = st
+                        .action_tx
+                        .send(DockAction::Media(MediaCommand::CycleSession(delta < 0.0)));
+                } else {
+                    let _ = st.action_tx.send(DockAction::AdjustMasterVolume(delta));
+                }
             } else if shift || ctrl || st.content_length > st.geometry.bar_rect.width - 20.0 {
                 let step = if ctrl { 16.0 } else { 42.0 };
                 st.scroll_offset -= delta * step;
@@ -2426,6 +2434,7 @@ fn handle_left_click(st: &mut DockState, px: f32, py: f32) {
                     | "BluetoothBattery"
                     | "AiLimits"
                     | "PowerToys"
+                    | "CustomScript"
             ) || id.starts_with("AiUsage")
             {
                 let g = &st.geometry;

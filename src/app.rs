@@ -187,6 +187,8 @@ pub fn run_interactive(open_settings_on_start: bool) {
     let (cal_tx, cal_rx) = mpsc::channel::<Vec<CalendarEvent>>();
     let (mkt_tx, mkt_rx) = mpsc::channel::<MarketSnapshot>();
     let (ai_tx, ai_rx) = mpsc::channel::<Vec<crate::hardware::AiQuotaInfo>>();
+    let (script_tx, script_rx) = mpsc::channel::<crate::widgets::CustomScriptOutput>();
+    let (upd_tx, upd_rx) = mpsc::channel::<Result<crate::platform::updater::ReleaseInfo, String>>();
 
     // Background engines
     let smtc = SmtcManager::start(Arc::clone(&wake_cb));
@@ -412,6 +414,13 @@ pub fn run_interactive(open_settings_on_start: bool) {
         mkt_rx,
         ai_tx,
         ai_rx,
+        script_tx,
+        script_rx,
+        custom_script_output: crate::widgets::CustomScriptOutput::default(),
+        last_script_poll: Instant::now() - Duration::from_secs(600),
+        script_poll_in_flight: false,
+        upd_tx,
+        upd_rx,
     });
 
     state.configure_hot_corners();
@@ -547,6 +556,13 @@ struct AppController {
     mkt_rx: Receiver<MarketSnapshot>,
     ai_tx: mpsc::Sender<Vec<crate::hardware::AiQuotaInfo>>,
     ai_rx: Receiver<Vec<crate::hardware::AiQuotaInfo>>,
+    script_tx: mpsc::Sender<crate::widgets::CustomScriptOutput>,
+    script_rx: Receiver<crate::widgets::CustomScriptOutput>,
+    custom_script_output: crate::widgets::CustomScriptOutput,
+    last_script_poll: Instant,
+    script_poll_in_flight: bool,
+    upd_tx: mpsc::Sender<Result<crate::platform::updater::ReleaseInfo, String>>,
+    upd_rx: Receiver<Result<crate::platform::updater::ReleaseInfo, String>>,
 }
 
 impl AppController {
@@ -582,6 +598,34 @@ impl AppController {
             self.ai_quotas = quotas;
             self.ai_poll_in_flight = false;
             dirty = true;
+        }
+        while let Ok(out) = self.script_rx.try_recv() {
+            self.custom_script_output = out;
+            self.script_poll_in_flight = false;
+            let content = self.popover_content("CustomScript");
+            if let (Some(ref mut p), Some(c)) = (&mut self.widget_popover, content) {
+                if p.open_widget() == Some("CustomScript") {
+                    p.update(c);
+                }
+            }
+            dirty = true;
+        }
+        while let Ok(res) = self.upd_rx.try_recv() {
+            let current = env!("CARGO_PKG_VERSION");
+            let msg = match res {
+                Ok(rel) => {
+                    if crate::platform::updater::is_newer_version(current, &rel.version) {
+                        crate::platform::shell::open_url(&rel.html_url);
+                        format!("Update available: v{} (current v{})", rel.version, current)
+                    } else {
+                        format!("Up to date (v{})", current)
+                    }
+                }
+                Err(e) => format!("Update check failed: {e}"),
+            };
+            if let Some(ref mut sw) = self.settings_win {
+                sw.set_update_status(&msg);
+            }
         }
         while let Ok(cmd) = self.smart_rx.try_recv() {
             self.handle_smart_command(cmd);
@@ -1064,8 +1108,9 @@ impl AppController {
                     }
                 }
                 MediaFlyoutAction::PinSession(id) => {
-                    if self.settings.pinned_session_id == id {
+                    if id.is_empty() || self.settings.pinned_session_id == id {
                         self.settings.pinned_session_id.clear();
+                        self.smtc.send(MediaCommand::ClearPinnedSession);
                     } else {
                         self.settings.pinned_session_id = id;
                     }
@@ -1123,6 +1168,18 @@ impl AppController {
                 SettingsUiAction::RestoreAndQuit => unsafe {
                     PostQuitMessage(0);
                 },
+                SettingsUiAction::CheckForUpdates => {
+                    let tx = self.upd_tx.clone();
+                    let wake = Arc::clone(&self.wake_cb);
+                    std::thread::Builder::new()
+                        .name("bt-update-check".into())
+                        .spawn(move || {
+                            let res = crate::platform::updater::check_latest_release();
+                            let _ = tx.send(res);
+                            wake();
+                        })
+                        .ok();
+                }
             }
         }
 
@@ -1317,6 +1374,12 @@ impl AppController {
             },
             "PowerToys" => PopoverContent::PowerToys {
                 installed: crate::platform::powertoys::is_powertoys_installed(),
+            },
+            "CustomScript" => PopoverContent::CustomScript {
+                label: self.settings.custom_script_label.clone(),
+                command: self.settings.custom_script_command.clone(),
+                interval_secs: self.settings.custom_script_interval_secs.max(5) as u64,
+                output: self.custom_script_output.clone(),
             },
             _ => return None,
         })
@@ -1626,6 +1689,21 @@ impl AppController {
                 }
                 return;
             }
+            "cs" => {
+                match val {
+                    "run" => {
+                        self.last_script_poll = Instant::now() - Duration::from_secs(3600);
+                        self.trigger_custom_script_poll();
+                    }
+                    "copy_prompt" => {
+                        let tr = self.loc.active_code().starts_with("tr");
+                        let prompt = crate::widgets::ai_widget_prompt(tr);
+                        let _ = crate::platform::shell::write_clipboard_text(prompt);
+                    }
+                    _ => {}
+                }
+                return;
+            }
             _ => return,
         }
         s.validate();
@@ -1645,7 +1723,11 @@ impl AppController {
         let was_replaced = self.settings.replace_native_taskbar;
         let was_sched = self.settings.scheduled_task_autostart;
         let was_all_mon = self.settings.show_on_all_monitors;
+        let cmd_changed = self.settings.custom_script_command != new_s.custom_script_command;
         self.settings = new_s;
+        if cmd_changed && !self.settings.custom_script_command.trim().is_empty() {
+            self.last_script_poll = Instant::now() - Duration::from_secs(3600);
+        }
         self.tokens = ThemeManager::tokens_for(&self.settings);
         self.loc.set_language(&self.settings.language);
         set_startup_enabled(self.settings.start_with_windows);
@@ -1672,6 +1754,25 @@ impl AppController {
         self.configure_hot_corners();
         self.sync_autohide_timer();
         self.refresh_all(false);
+    }
+
+    fn trigger_custom_script_poll(&mut self) {
+        let cmd = self.settings.custom_script_command.trim().to_string();
+        if cmd.is_empty() || self.script_poll_in_flight {
+            return;
+        }
+        self.last_script_poll = Instant::now();
+        self.script_poll_in_flight = true;
+        let tx = self.script_tx.clone();
+        let wake = Arc::clone(&self.wake_cb);
+        std::thread::Builder::new()
+            .name("bt-custom-script".into())
+            .spawn(move || {
+                let out = crate::widgets::run_custom_script_command(&cmd);
+                let _ = tx.send(out);
+                wake();
+            })
+            .ok();
     }
 
     fn sync_autohide_timer(&mut self) {
@@ -2217,6 +2318,17 @@ impl AppController {
                     .ok();
             }
 
+            if self.settings.widgets.iter().any(|w| w == "CustomScript")
+                && !self.settings.custom_script_command.trim().is_empty()
+                && !self.script_poll_in_flight
+                && self.last_script_poll.elapsed()
+                    >= Duration::from_secs(
+                        self.settings.custom_script_interval_secs.max(5) as u64 * mult,
+                    )
+            {
+                self.trigger_custom_script_poll();
+            }
+
             if self.last_tray_poll.elapsed() >= Duration::from_secs(3 * mult) {
                 self.last_tray_poll = Instant::now();
                 if self.settings.pinned_tray_icons.is_empty() {
@@ -2451,6 +2563,7 @@ impl AppController {
             virtual_desktop_count: self.virtual_desktop_count,
             clipboard_preview: &self.clipboard_preview,
             audio_sessions: &audio_snap.app_sessions,
+            custom_script: &self.custom_script_output,
         };
 
         let desktop_fg = unsafe {
