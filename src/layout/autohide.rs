@@ -1,4 +1,32 @@
-use crate::config::AutoHideMode;
+use crate::config::{AutoHideMode, DockEdge};
+use crate::layout::RectF;
+
+/// Returns true when pointer `(px, py)` in physical screen pixels touches the edge
+/// trigger strip (`trigger_px` thick) of `mon_bounds`.
+pub fn pointer_hits_trigger_zone(
+    edge: DockEdge,
+    mon: RectF,
+    px: f32,
+    py: f32,
+    trigger_px: f32,
+) -> bool {
+    let t = trigger_px.max(2.0);
+    match edge {
+        DockEdge::Bottom => {
+            px >= mon.x && px <= mon.right() && py >= mon.bottom() - t && py <= mon.bottom()
+        }
+        DockEdge::Top => px >= mon.x && px <= mon.right() && py >= mon.y && py <= mon.y + t,
+        DockEdge::Left => py >= mon.y && py <= mon.bottom() && px >= mon.x && px <= mon.x + t,
+        DockEdge::Right => {
+            py >= mon.y && py <= mon.bottom() && px >= mon.right() - t && px <= mon.right()
+        }
+    }
+}
+
+/// Returns true when two rectangles intersect with non-zero area.
+pub fn rects_overlap(a: RectF, b: RectF) -> bool {
+    a.x < b.right() && a.right() > b.x && a.y < b.bottom() && a.bottom() > b.y
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutoHideState {

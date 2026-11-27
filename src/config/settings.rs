@@ -287,6 +287,7 @@ pub enum SurfaceBackground {
     #[default]
     Glass,
     Solid,
+    #[serde(alias = "Transparent", alias = "Clear")]
     None,
 }
 

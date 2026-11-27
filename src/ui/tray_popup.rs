@@ -20,7 +20,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetWindowLongPtrW, SetWindowLongPtrW, CREATESTRUCTW, GWLP_USERDATA,
-    WM_ACTIVATE, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE, WM_PAINT, WM_RBUTTONUP,
+    WM_ACTIVATE, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_RBUTTONUP,
 };
 
 const TRAY_POPUP_CLASS: &str = "BBTaskbar_TrayPopup";
@@ -31,6 +31,7 @@ pub enum TrayPopupAction {
 
 struct TrayPopupState {
     items: Vec<TrayAppItem>,
+    scroll_offset: usize,
     confirm_kill_pid: Option<u32>,
     tokens: ThemeTokens,
     settings: AppSettings,
@@ -62,6 +63,7 @@ impl TrayPopupWindow {
         let ctx = RenderContext::new().ok()?;
         let mut state = Box::new(TrayPopupState {
             items: Vec::new(),
+            scroll_offset: 0,
             confirm_kill_pid: None,
             tokens: tokens.clone(),
             settings: settings.clone(),
@@ -87,6 +89,10 @@ impl TrayPopupWindow {
         Some(Self { hwnd, state })
     }
 
+    pub fn is_visible(&self) -> bool {
+        self.state.visible
+    }
+
     pub fn toggle(&mut self, anchor: RectF, settings: &AppSettings, tokens: &ThemeTokens) {
         if self.state.visible {
             self.state.visible = false;
@@ -98,6 +104,7 @@ impl TrayPopupWindow {
         self.state.tokens = tokens.clone();
         self.state.loc.set_language(&settings.language);
         self.state.confirm_kill_pid = None;
+        self.state.scroll_offset = 0;
         self.state.items = discover_tray_apps(std::process::id());
         let rows = self.state.items.len().clamp(1, MAX_ROWS) as f32;
         let w = 320.0;
@@ -194,10 +201,33 @@ unsafe extern "system" fn wnd_proc(
             let _ = InvalidateRect(hwnd, None, false);
             LRESULT(0)
         }
+        WM_MOUSEWHEEL => {
+            if st.items.len() > MAX_ROWS {
+                let delta = ((wparam.0 >> 16) as i16) as f32 / 120.0;
+                let max_scroll = st.items.len().saturating_sub(MAX_ROWS);
+                let next = if delta < 0.0 {
+                    (st.scroll_offset + 2).min(max_scroll)
+                } else {
+                    st.scroll_offset.saturating_sub(2)
+                };
+                if next != st.scroll_offset {
+                    st.scroll_offset = next;
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+            }
+            LRESULT(0)
+        }
         WM_LBUTTONUP => {
-            let count = st.items.len().min(MAX_ROWS);
-            for idx in 0..count {
-                let (row, pin, close) = row_rects(idx, width);
+            let max_scroll = st.items.len().saturating_sub(MAX_ROWS);
+            st.scroll_offset = st.scroll_offset.min(max_scroll);
+            let visible_count = st
+                .items
+                .len()
+                .saturating_sub(st.scroll_offset)
+                .min(MAX_ROWS);
+            for vis_i in 0..visible_count {
+                let idx = st.scroll_offset + vis_i;
+                let (row, pin, close) = row_rects(vis_i, width);
                 if !row.contains(px, py) {
                     continue;
                 }
@@ -209,6 +239,9 @@ unsafe extern "system" fn wnd_proc(
                     if st.confirm_kill_pid == Some(item.pid) {
                         let _ = terminate_process_by_pid(item.pid);
                         st.items.remove(idx);
+                        st.scroll_offset = st
+                            .scroll_offset
+                            .min(st.items.len().saturating_sub(MAX_ROWS));
                         st.confirm_kill_pid = None;
                     } else {
                         st.confirm_kill_pid = Some(item.pid);
@@ -238,9 +271,16 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_RBUTTONUP => {
-            let count = st.items.len().min(MAX_ROWS);
-            for idx in 0..count {
-                if row_rects(idx, width).0.contains(px, py) {
+            let max_scroll = st.items.len().saturating_sub(MAX_ROWS);
+            st.scroll_offset = st.scroll_offset.min(max_scroll);
+            let visible_count = st
+                .items
+                .len()
+                .saturating_sub(st.scroll_offset)
+                .min(MAX_ROWS);
+            for vis_i in 0..visible_count {
+                let idx = st.scroll_offset + vis_i;
+                if row_rects(vis_i, width).0.contains(px, py) {
                     if let Some(item) = st.items.get(idx) {
                         open_tray_app_context_menu(item.hwnd_raw);
                     }
@@ -332,8 +372,20 @@ unsafe fn paint_tray_popup(st: &mut TrayPopupState) {
         );
     }
 
-    let items = st.items.clone();
-    for (i, item) in items.iter().take(MAX_ROWS).enumerate() {
+    let max_scroll = st.items.len().saturating_sub(MAX_ROWS);
+    st.scroll_offset = st.scroll_offset.min(max_scroll);
+    let items: Vec<TrayAppItem> = st
+        .items
+        .iter()
+        .skip(st.scroll_offset)
+        .take(MAX_ROWS)
+        .cloned()
+        .collect();
+    let confirm_text = st
+        .loc
+        .get_or("ConfirmEndApp", "Click × again to end this app")
+        .to_string();
+    for (i, item) in items.iter().enumerate() {
         let (row, pin, close) = row_rects(i, sz.width);
         let row_hover = is_hover(row);
         if row_hover {
@@ -373,7 +425,7 @@ unsafe fn paint_tray_popup(st: &mut TrayPopupState) {
             &mut st.ctx,
             &rt,
             if confirm {
-                "Click × again to end this app"
+                confirm_text.as_str()
             } else {
                 &item.title
             },
@@ -426,6 +478,18 @@ unsafe fn paint_tray_popup(st: &mut TrayPopupState) {
                 } else {
                     fg2
                 },
+            );
+        }
+        if st.items.len() > MAX_ROWS {
+            let track_h = MAX_ROWS as f32 * ROW_H - 8.0;
+            let thumb_h = (track_h * (MAX_ROWS as f32 / st.items.len() as f32)).max(24.0);
+            let frac = st.scroll_offset as f32 / (st.items.len() - MAX_ROWS).max(1) as f32;
+            let ty = HEADER_H + 2.0 + (track_h - thumb_h) * frac;
+            draw_button_bg(
+                &rt,
+                RectF::new(sz.width - 5.0, ty, 3.0, thumb_h),
+                fg2.with_alpha(0.45),
+                true,
             );
         }
     }

@@ -529,3 +529,151 @@ fn grok_and_glm_providers_return_structured_quota() {
     assert_eq!(glm.provider, AiProviderId::Glm);
     assert!(!glm.reset_countdown.is_empty());
 }
+
+#[test]
+fn tray_dedup_and_helper_filter_collapse_duplicates_and_crashpad() {
+    use bettertaskbar::platform::tray::{
+        clean_tray_title, dedupe_tray_items, is_helper_or_system_exe, TrayAppItem,
+    };
+    assert!(is_helper_or_system_exe(
+        "c:\\program files (x86)\\steam\\bin\\cef\\cef.win64\\steamwebhelper.exe",
+        "steamwebhelper.exe"
+    ));
+    assert!(is_helper_or_system_exe(
+        "c:\\users\\furka\\appdata\\local\\ardia\\crashpad_handler.exe",
+        "crashpad_handler.exe"
+    ));
+    assert!(!is_helper_or_system_exe(
+        "c:\\program files (x86)\\steam\\steam.exe",
+        "steam.exe"
+    ));
+    assert_eq!(
+        clean_tray_title("Steam - synchronizing", "steam.exe"),
+        "Steam"
+    );
+
+    let dupes = vec![
+        TrayAppItem {
+            id: "path:c:\\apps\\claude.exe".into(),
+            title: "Claude".into(),
+            exe_path: "C:\\Apps\\claude.exe".into(),
+            exe_name: "claude.exe".into(),
+            pid: 100,
+            hwnd_raw: 1,
+        },
+        TrayAppItem {
+            id: "path:c:\\apps\\claude.exe".into(),
+            title: "Claude".into(),
+            exe_path: "c:\\apps\\Claude.exe".into(),
+            exe_name: "claude.exe".into(),
+            pid: 101,
+            hwnd_raw: 2,
+        },
+        TrayAppItem {
+            id: "path:c:\\program files (x86)\\steam\\steam.exe".into(),
+            title: "Steam".into(),
+            exe_path: "C:\\Program Files (x86)\\Steam\\steam.exe".into(),
+            exe_name: "steam.exe".into(),
+            pid: 200,
+            hwnd_raw: 3,
+        },
+    ];
+    let out = dedupe_tray_items(dupes);
+    assert_eq!(out.len(), 2);
+    assert_eq!(out[0].title, "Claude");
+    assert_eq!(out[1].title, "Steam");
+}
+
+#[test]
+fn expand_known_folder_resolves_steam_program_files_guid() {
+    use bettertaskbar::platform::tray::expand_known_folder_path;
+    let expanded =
+        expand_known_folder_path("{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}\\Steam\\steam.exe");
+    assert!(
+        !expanded.starts_with('{'),
+        "GUID prefix was not expanded: {expanded}"
+    );
+    assert!(expanded.ends_with("Steam\\steam.exe"));
+}
+
+#[test]
+fn appbar_work_area_adds_clearance_for_toasts_above_floating_dock() {
+    use bettertaskbar::layout::RectF;
+    use bettertaskbar::platform::taskbar::compute_appbar_rect;
+    let mon = RectF::new(0.0, 0.0, 1920.0, 1080.0);
+    // Floating dock with 6px bottom gap: y=1022, h=52 -> bottom=1074
+    let floating_bar = RectF::new(400.0, 1022.0, 1120.0, 52.0);
+    let (_, rc_float) = compute_appbar_rect(DockEdge::Bottom, floating_bar, mon, true);
+    assert_eq!(rc_float[1], 1018); // 4px above bar.y so toasts never touch dock
+
+    // Flush dock: y=1032, h=48 -> bottom=1080
+    let flush_bar = RectF::new(0.0, 1032.0, 1920.0, 48.0);
+    let (_, rc_flush) = compute_appbar_rect(DockEdge::Bottom, flush_bar, mon, true);
+    assert_eq!(rc_flush[1], 1030); // 2px clearance above flush bar
+}
+
+#[test]
+fn autohide_trigger_zone_and_overlap_detection_work() {
+    use bettertaskbar::config::AutoHideMode;
+    use bettertaskbar::layout::{
+        pointer_hits_trigger_zone, rects_overlap, AutoHideController, AutoHideState, RectF,
+    };
+
+    let mon = RectF::new(0.0, 0.0, 1920.0, 1080.0);
+    assert!(pointer_hits_trigger_zone(
+        DockEdge::Bottom,
+        mon,
+        960.0,
+        1078.0,
+        6.0
+    ));
+    assert!(!pointer_hits_trigger_zone(
+        DockEdge::Bottom,
+        mon,
+        960.0,
+        1040.0,
+        6.0
+    ));
+    assert!(rects_overlap(
+        RectF::new(0.0, 0.0, 1920.0, 1040.0),
+        RectF::new(400.0, 1020.0, 1120.0, 54.0)
+    ));
+    assert!(!rects_overlap(
+        RectF::new(0.0, 0.0, 1920.0, 1000.0),
+        RectF::new(400.0, 1020.0, 1120.0, 54.0)
+    ));
+
+    let mut ctrl = AutoHideController {
+        active_window_overlaps: true,
+        ..Default::default()
+    };
+    assert_eq!(ctrl.evaluate(AutoHideMode::Smart), AutoHideState::Hidden);
+    ctrl.pointer_in_trigger_zone = true;
+    assert_eq!(ctrl.evaluate(AutoHideMode::Smart), AutoHideState::Visible);
+    ctrl.pointer_in_trigger_zone = false;
+    ctrl.active_window_overlaps = false;
+    assert_eq!(ctrl.evaluate(AutoHideMode::Smart), AutoHideState::Visible);
+    assert_eq!(ctrl.evaluate(AutoHideMode::Always), AutoHideState::Hidden);
+}
+
+#[test]
+fn clear_surface_mode_resolves_fully_transparent_and_localized() {
+    use bettertaskbar::config::{Localization, SurfaceBackground, SurfaceKind};
+    let mut s = AppSettings::default();
+    s.dock_surface.background = SurfaceBackground::None;
+    let tokens = ThemeManager::tokens_for(&s);
+    let (top, bot, border, bt, vis) = tokens.resolve_surface_colors(&s, SurfaceKind::Dock);
+    assert!(!vis);
+    assert_eq!(top.a, 0.0);
+    assert_eq!(bot.a, 0.0);
+    assert_eq!(border.a, 0.0);
+    assert_eq!(bt, 0.0);
+
+    let parsed: SurfaceBackground = serde_json::from_str("\"Transparent\"").unwrap();
+    assert_eq!(parsed, SurfaceBackground::None);
+    let parsed_clear: SurfaceBackground = serde_json::from_str("\"Clear\"").unwrap();
+    assert_eq!(parsed_clear, SurfaceBackground::None);
+
+    let loc = Localization::new("tr-TR");
+    assert_eq!(loc.get("SurfaceClear"), "Tamamen Şeffaf (TranslucentTB)");
+}

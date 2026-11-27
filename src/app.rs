@@ -77,6 +77,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const CONTROLLER_CLASS: &str = "BetterTaskbar_Controller";
 const TIMER_1HZ: usize = 100;
+const TIMER_AUTOHIDE: usize = 101;
 static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
 static SHELL_HOOK_MSG: AtomicU32 = AtomicU32::new(0);
 
@@ -370,6 +371,9 @@ pub fn run_interactive(open_settings_on_start: bool) {
         stopwatch: StopwatchState::default(),
         countdown: CountdownState::default(),
         autohide: AutoHideController::default(),
+        last_autohide_hidden: false,
+        autohide_leave_since: None,
+        autohide_timer_on: false,
         tracked_windows: enumerate_taskbar_windows(own_pid, false),
         flashing_hwnds: std::collections::HashSet::new(),
         color_pick_due: None,
@@ -411,6 +415,7 @@ pub fn run_interactive(open_settings_on_start: bool) {
     });
 
     state.configure_hot_corners();
+    state.sync_autohide_timer();
     state.refresh_all(true);
 
     unsafe {
@@ -435,6 +440,7 @@ pub fn run_interactive(open_settings_on_start: bool) {
             }
         }
         let _ = KillTimer(ctrl_hwnd, TIMER_1HZ);
+        let _ = KillTimer(ctrl_hwnd, TIMER_AUTOHIDE);
     }
 
     // Guaranteed clean shutdown
@@ -497,6 +503,9 @@ struct AppController {
     stopwatch: StopwatchState,
     countdown: CountdownState,
     autohide: AutoHideController,
+    last_autohide_hidden: bool,
+    autohide_leave_since: Option<Instant>,
+    autohide_timer_on: bool,
     tracked_windows: Vec<TrackedWindow>,
     flashing_hwnds: std::collections::HashSet<usize>,
     color_pick_due: Option<Instant>,
@@ -1241,7 +1250,7 @@ impl AppController {
             self.pinned_tray_items.clear();
             return;
         }
-        let all = discover_tray_apps(48);
+        let all = discover_tray_apps(std::process::id());
         let mut pinned = Vec::new();
         for id in &self.settings.pinned_tray_icons {
             if let Some(found) = all.iter().find(|a| a.id.eq_ignore_ascii_case(id)) {
@@ -1425,6 +1434,11 @@ impl AppController {
             "theme" => {
                 if let Some(v) = parse(val) {
                     s.theme = v;
+                }
+            }
+            "dock_bg" => {
+                if let Some(v) = parse(val) {
+                    s.dock_surface.background = v;
                 }
             }
             "toggle" => match val {
@@ -1656,7 +1670,104 @@ impl AppController {
             self.sync_monitors_and_docks();
         }
         self.configure_hot_corners();
+        self.sync_autohide_timer();
         self.refresh_all(false);
+    }
+
+    fn sync_autohide_timer(&mut self) {
+        let needed = self.settings.auto_hide != crate::config::AutoHideMode::Disabled;
+        if needed == self.autohide_timer_on {
+            return;
+        }
+        unsafe {
+            if needed {
+                let _ = SetTimer(self._ctrl_hwnd, TIMER_AUTOHIDE, 90, None);
+            } else {
+                let _ = KillTimer(self._ctrl_hwnd, TIMER_AUTOHIDE);
+                self.autohide_leave_since = None;
+                self.last_autohide_hidden = false;
+            }
+        }
+        self.autohide_timer_on = needed;
+    }
+
+    fn update_autohide_inputs(&mut self, fs_active: bool) -> bool {
+        use crate::config::AutoHideMode;
+        use crate::layout::pointer_hits_trigger_zone;
+        use crate::platform::windows::does_any_window_overlap_rect;
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+        self.autohide.fullscreen_active = fs_active;
+        if self.settings.auto_hide == AutoHideMode::Disabled && !fs_active {
+            self.autohide_leave_since = None;
+            let hidden = self.autohide.evaluate(self.settings.auto_hide) == AutoHideState::Hidden;
+            self.last_autohide_hidden = hidden;
+            return hidden;
+        }
+
+        let mut pt = POINT::default();
+        let has_cursor = unsafe { GetCursorPos(&mut pt) }.is_ok();
+        let (px, py) = (pt.x as f32, pt.y as f32);
+
+        let in_trigger = has_cursor
+            && self.docks.iter().enumerate().any(|(i, _)| {
+                let Some(mon) = self.monitors.get(i) else {
+                    return false;
+                };
+                let trig_px = (6.0 * mon.scale_factor()).max(6.0);
+                pointer_hits_trigger_zone(self.settings.edge, mon.bounds, px, py, trig_px)
+            });
+
+        let over_dock = has_cursor
+            && !self.last_autohide_hidden
+            && self.docks.iter().any(|d| {
+                let b = d.bar_screen_rect();
+                let pad = 8.0;
+                px >= b.x - pad
+                    && px <= b.right() + pad
+                    && py >= b.y - pad
+                    && py <= b.bottom() + pad
+            });
+
+        let flyout_open = self
+            .widget_popover
+            .as_ref()
+            .is_some_and(|p| p.open_widget().is_some())
+            || self.tray_popup.as_ref().is_some_and(|t| t.is_visible())
+            || self.preview.as_ref().is_some_and(|p| p.is_cursor_over());
+
+        let overlaps = self.settings.auto_hide == AutoHideMode::Smart
+            && self.docks.iter().any(|d| {
+                does_any_window_overlap_rect(
+                    &self.tracked_windows,
+                    d.bar_screen_rect(),
+                    d.monitor_bounds(),
+                )
+            });
+
+        self.autohide.pointer_in_trigger_zone = in_trigger;
+        self.autohide.pointer_over_dock = over_dock;
+        self.autohide.flyout_open = flyout_open;
+        self.autohide.active_window_overlaps = overlaps;
+
+        let wants_hidden = self.autohide.evaluate(self.settings.auto_hide) == AutoHideState::Hidden;
+
+        // Instant reveal; short 350ms grace delay before hiding so pointer flicks don't flicker.
+        let hidden = if !wants_hidden {
+            self.autohide_leave_since = None;
+            false
+        } else if self.last_autohide_hidden || fs_active {
+            true
+        } else {
+            let since = self.autohide_leave_since.get_or_insert_with(Instant::now);
+            since.elapsed().as_millis() >= 350
+        };
+        if !hidden {
+            self.autohide.state = AutoHideState::Visible;
+        }
+        self.last_autohide_hidden = hidden;
+        hidden
     }
 
     /// Without an Audio widget the volume OSD sits where Windows puts its own: centred
@@ -2308,9 +2419,7 @@ impl AppController {
         self.visualizer.set_active(viz_needed);
         let viz_snap = self.visualizer.snapshot();
         let fs_active = is_fullscreen_app_running(std::process::id());
-        self.autohide.fullscreen_active = fs_active;
-        let autohide_hidden =
-            self.autohide.evaluate(self.settings.auto_hide) == AutoHideState::Hidden;
+        let autohide_hidden = self.update_autohide_inputs(fs_active);
 
         let t_pre = t_start.elapsed();
         let data_ctx = WidgetDataContext {
@@ -2497,6 +2606,15 @@ unsafe extern "system" fn ctrl_wnd_proc(
         WM_TIMER if wparam.0 == TIMER_1HZ => {
             app.drain_events();
             app.refresh_all(true);
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TIMER_AUTOHIDE => {
+            let prev = app.last_autohide_hidden;
+            let fs = is_fullscreen_app_running(std::process::id());
+            let next = app.update_autohide_inputs(fs);
+            if next != prev {
+                app.refresh_all(false);
+            }
             LRESULT(0)
         }
         WM_APP_TRAY_CALLBACK => {

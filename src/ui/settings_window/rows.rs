@@ -349,8 +349,18 @@ pub(super) fn build_rows_for_state(st: &SettingsState) -> Vec<SettingRow> {
             ),
             SettingRow::cycle(
                 loc.get_or("SetTitle_dock_bg", "Dock Surface Material"),
-                loc.get_or("SetSub_dock_bg", "Glass / Solid / None"),
-                format!("{:?}", s.dock_surface.background),
+                loc.get_or("SetSub_dock_bg", "Glass / Solid / Transparent (Clear)"),
+                match s.dock_surface.background {
+                    crate::config::SurfaceBackground::Glass => {
+                        loc.get_or("SurfaceGlass", "Glass").to_string()
+                    }
+                    crate::config::SurfaceBackground::Solid => {
+                        loc.get_or("SurfaceSolid", "Solid").to_string()
+                    }
+                    crate::config::SurfaceBackground::None => loc
+                        .get_or("SurfaceClear", "Transparent (Clear)")
+                        .to_string(),
+                },
                 "dock_bg",
             ),
             SettingRow::slider(

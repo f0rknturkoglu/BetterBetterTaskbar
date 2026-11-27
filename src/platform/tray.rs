@@ -1,11 +1,20 @@
 use crate::platform::windows::query_process_path;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use windows::core::w;
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, WPARAM};
+use windows::core::{w, GUID, HSTRING};
+use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, WPARAM};
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+    REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
+};
 use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NOTIFYICONDATAW,
+    SHGetKnownFolderPath, Shell_NotifyIconW, KF_FLAG_DEFAULT, NIF_ICON, NIF_MESSAGE, NIF_TIP,
+    NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, FindWindowExW, FindWindowW, GetWindowTextW, GetWindowThreadProcessId,
@@ -22,24 +31,341 @@ pub struct TrayAppItem {
     pub hwnd_raw: usize,
 }
 
-/// Discovers background/tray-resident processes & Explorer tray notify windows safely without DLL injection.
+fn parse_braced_guid(s: &str) -> Option<GUID> {
+    let hex: String = s.trim_matches(['{', '}']).split('-').collect();
+    if hex.len() != 32 {
+        return None;
+    }
+    let data1 = u32::from_str_radix(&hex[0..8], 16).ok()?;
+    let data2 = u16::from_str_radix(&hex[8..12], 16).ok()?;
+    let data3 = u16::from_str_radix(&hex[12..16], 16).ok()?;
+    let mut data4 = [0u8; 8];
+    for (i, slot) in data4.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&hex[16 + i * 2..18 + i * 2], 16).ok()?;
+    }
+    Some(GUID::from_values(data1, data2, data3, data4))
+}
+
+/// Expands Windows Known Folder `{GUID}\...` prefixes (used in `NotifyIconSettings`)
+/// and `%ENVVAR%` tokens into normal filesystem paths.
+pub fn expand_known_folder_path(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches('"');
+    let mut path = trimmed.to_string();
+
+    if path.starts_with('{') && path.len() >= 38 && path.as_bytes()[37] == b'}' {
+        let guid_str = &path[..38];
+        let rest = path[38..].trim_start_matches(['\\', '/']);
+        let resolved: Option<String> = parse_braced_guid(guid_str)
+            .and_then(|guid| unsafe {
+                let p = SHGetKnownFolderPath(&guid, KF_FLAG_DEFAULT, None).ok()?;
+                let s = p.to_string().ok();
+                CoTaskMemFree(Some(p.0 as *const core::ffi::c_void));
+                s
+            })
+            .or_else(|| {
+                let upper = guid_str.to_ascii_uppercase();
+                match upper.as_str() {
+                    "{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}" => {
+                        std::env::var("ProgramFiles(x86)").ok()
+                    }
+                    "{6D809377-6AF0-444B-8957-A3773F02200E}"
+                    | "{905E63B6-C1BF-494E-B29C-65B732D3D21A}" => {
+                        std::env::var("ProgramFiles").ok()
+                    }
+                    "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}" => std::env::var("SystemRoot")
+                        .ok()
+                        .map(|r| format!("{r}\\System32")),
+                    "{F38BF404-1D43-42F2-9305-67DE0B28FC23}" => std::env::var("SystemRoot").ok(),
+                    _ => None,
+                }
+            });
+        if let Some(base) = resolved {
+            path = if rest.is_empty() {
+                base
+            } else {
+                format!("{}\\{rest}", base.trim_end_matches(['\\', '/']))
+            };
+        }
+    }
+
+    // Expand any %VAR% environment placeholders
+    let mut out = String::with_capacity(path.len());
+    let mut chars = path.as_str();
+    while let Some(start) = chars.find('%') {
+        out.push_str(&chars[..start]);
+        let after = &chars[start + 1..];
+        if let Some(end) = after.find('%') {
+            let var = &after[..end];
+            if !var.is_empty() {
+                if let Ok(val) = std::env::var(var) {
+                    out.push_str(&val);
+                    chars = &after[end + 1..];
+                    continue;
+                }
+            }
+            out.push('%');
+            chars = after;
+        } else {
+            out.push('%');
+            out.push_str(after);
+            chars = "";
+            break;
+        }
+    }
+    out.push_str(chars);
+    out
+}
+
+/// Filters out Windows internal host processes, crashpad handlers, and webview helpers
+/// so only real desktop/tray applications appear in Background apps.
+pub fn is_helper_or_system_exe(exe_path_lower: &str, exe_name_lower: &str) -> bool {
+    if exe_path_lower.contains("\\windows\\")
+        || exe_path_lower.contains("\\system32\\")
+        || exe_path_lower.contains("\\syswow64\\")
+    {
+        return true;
+    }
+    if matches!(
+        exe_name_lower,
+        "explorer.exe"
+            | "svchost.exe"
+            | "runtimebroker.exe"
+            | "conhost.exe"
+            | "dllhost.exe"
+            | "applicationframehost.exe"
+            | "textinputhost.exe"
+            | "startmenuexperiencehost.exe"
+            | "searchhost.exe"
+            | "shellexperiencehost.exe"
+            | "ctfmon.exe"
+            | "backgroundtaskhost.exe"
+            | "sihost.exe"
+            | "smartscreen.exe"
+            | "werfault.exe"
+            | "fontdrvhost.exe"
+            | "lockapp.exe"
+            | "msedgewebview2.exe"
+            | "steamwebhelper.exe"
+            | "crashpad_handler.exe"
+            | "chrome_crashpad_handler.exe"
+            | "nvcontainer.exe"
+            | "gamebar.exe"
+            | "phoneexperiencehost.exe"
+            | "widgets.exe"
+            | "widgetservice.exe"
+            | "taskhostw.exe"
+            | "audiodg.exe"
+            | "spoolsv.exe"
+    ) {
+        return true;
+    }
+    exe_name_lower.contains("crashpad")
+        || exe_name_lower.contains("crashhandler")
+        || exe_name_lower.contains("crashreporter")
+        || exe_name_lower.contains("webview2")
+        || exe_name_lower.contains("webhelper")
+        || exe_name_lower.contains("elevation_service")
+        || exe_name_lower.contains("software_reporter")
+}
+
+/// Normalizes multi-line or status-suffixed tray tooltips (e.g. "Steam - synchronizing").
+pub fn clean_tray_title(tooltip: &str, exe_name: &str) -> String {
+    let first_line = tooltip.lines().next().unwrap_or(tooltip).trim();
+    let base = first_line
+        .split_once(" - ")
+        .map(|(head, _)| head.trim())
+        .filter(|head| head.chars().count() >= 3)
+        .unwrap_or(first_line);
+    readable_title(base, exe_name)
+}
+
+/// Deduplicates tray items by normalized executable path (or id when path is empty),
+/// keeping the first occurrence and sorting alphabetically by title.
+pub fn dedupe_tray_items(items: Vec<TrayAppItem>) -> Vec<TrayAppItem> {
+    let mut seen = HashSet::new();
+    let mut unique = Vec::with_capacity(items.len());
+    for item in items {
+        let key = if item.exe_path.is_empty() {
+            item.id.to_ascii_lowercase()
+        } else {
+            item.exe_path.to_ascii_lowercase()
+        };
+        if seen.insert(key) {
+            unique.push(item);
+        }
+    }
+    unique.sort_by(|a, b| {
+        a.title
+            .to_ascii_lowercase()
+            .cmp(&b.title.to_ascii_lowercase())
+    });
+    unique
+}
+
+unsafe fn enumerate_running_processes(own_pid: u32) -> HashMap<String, (u32, String)> {
+    let mut map: HashMap<String, (u32, String)> = HashMap::new();
+    let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+        return map;
+    };
+    let mut pe = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    if Process32FirstW(snap, &mut pe).is_ok() {
+        loop {
+            let pid = pe.th32ProcessID;
+            if pid > 4 && pid != own_pid {
+                if let Some(exe_path) = query_process_path(pid) {
+                    let lower = exe_path.to_ascii_lowercase();
+                    map.entry(lower)
+                        .and_modify(|(existing_pid, _)| {
+                            if pid < *existing_pid {
+                                *existing_pid = pid;
+                            }
+                        })
+                        .or_insert((pid, exe_path));
+                }
+            }
+            if Process32NextW(snap, &mut pe).is_err() {
+                break;
+            }
+        }
+    }
+    let _ = CloseHandle(snap);
+    map
+}
+
+unsafe fn reg_read_string(hkey: HKEY, name: &windows::core::PCWSTR) -> Option<String> {
+    let mut typ = REG_VALUE_TYPE::default();
+    let mut bytes = 0u32;
+    if RegQueryValueExW(hkey, *name, None, Some(&mut typ), None, Some(&mut bytes)).is_err()
+        || bytes < 2
+    {
+        return None;
+    }
+    if typ != REG_SZ && typ != REG_EXPAND_SZ {
+        return None;
+    }
+    let mut buf = vec![0u16; (bytes as usize).div_ceil(2) + 1];
+    let mut actual = (buf.len() * 2) as u32;
+    if RegQueryValueExW(
+        hkey,
+        *name,
+        None,
+        Some(&mut typ),
+        Some(buf.as_mut_ptr() as *mut u8),
+        Some(&mut actual),
+    )
+    .is_err()
+    {
+        return None;
+    }
+    let u16_len = (actual as usize / 2).min(buf.len());
+    let nul = buf[..u16_len]
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(u16_len);
+    let s = String::from_utf16_lossy(&buf[..nul]).trim().to_string();
+    (!s.is_empty()).then_some(s)
+}
+
+unsafe fn discover_notify_icon_registry_apps(
+    running: &HashMap<String, (u32, String)>,
+    seen_paths: &mut HashSet<String>,
+) -> Vec<TrayAppItem> {
+    let mut items = Vec::new();
+    let mut root = HKEY::default();
+    if RegOpenKeyExW(
+        HKEY_CURRENT_USER,
+        w!("Control Panel\\NotifyIconSettings"),
+        0,
+        KEY_READ,
+        &mut root,
+    )
+    .is_err()
+    {
+        return items;
+    }
+
+    let mut idx = 0u32;
+    let mut name_buf = [0u16; 256];
+    loop {
+        let mut name_len = name_buf.len() as u32;
+        if RegEnumKeyExW(
+            root,
+            idx,
+            windows::core::PWSTR(name_buf.as_mut_ptr()),
+            &mut name_len,
+            None,
+            windows::core::PWSTR::null(),
+            None,
+            None,
+        )
+        .is_err()
+        {
+            break;
+        }
+        idx += 1;
+        let sub_name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+        let mut sub_key = HKEY::default();
+        if RegOpenKeyExW(root, &HSTRING::from(&sub_name), 0, KEY_READ, &mut sub_key).is_ok() {
+            if let Some(raw_exe) = reg_read_string(sub_key, &w!("ExecutablePath")) {
+                let expanded = expand_known_folder_path(&raw_exe);
+                let lower = expanded.to_ascii_lowercase();
+                if let Some(&(pid, ref actual_path)) = running.get(&lower) {
+                    let exe_name = Path::new(actual_path)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let elow = exe_name.to_ascii_lowercase();
+                    if !is_helper_or_system_exe(&lower, &elow) && seen_paths.insert(lower.clone()) {
+                        let tooltip =
+                            reg_read_string(sub_key, &w!("InitialTooltip")).unwrap_or_default();
+                        items.push(TrayAppItem {
+                            id: format!("path:{lower}"),
+                            title: clean_tray_title(&tooltip, &exe_name),
+                            exe_path: actual_path.clone(),
+                            exe_name,
+                            pid,
+                            hwnd_raw: 0,
+                        });
+                    }
+                }
+            }
+            let _ = RegCloseKey(sub_key);
+        }
+    }
+    let _ = RegCloseKey(root);
+    items
+}
+
+/// Discovers running background & system-tray apps safely without DLL injection.
 pub fn discover_tray_apps(own_pid: u32) -> Vec<TrayAppItem> {
     let mut items = Vec::new();
     #[cfg(windows)]
     unsafe {
-        let mut seen_pids = std::collections::HashSet::new();
+        let mut seen_paths = HashSet::new();
+        let running = enumerate_running_processes(own_pid);
 
-        // Check Windows Shell_TrayWnd notification toolbar buttons or fallback to background user GUI processes
+        // 1) Authoritative Windows 11 system-tray registry (`NotifyIconSettings`) matched
+        //    against currently running processes (captures Steam, PowerToys, Spotify, etc.).
+        items.extend(discover_notify_icon_registry_apps(
+            &running,
+            &mut seen_paths,
+        ));
+
+        // 2) Explorer NotifyIcon children (when accessible).
         let tray = FindWindowW(w!("Shell_TrayWnd"), None).unwrap_or_default();
         if !tray.0.is_null() {
             struct Ctx<'a> {
                 items: &'a mut Vec<TrayAppItem>,
-                seen: &'a mut std::collections::HashSet<u32>,
+                seen: &'a mut HashSet<String>,
                 own_pid: u32,
             }
             let mut ctx = Ctx {
                 items: &mut items,
-                seen: &mut seen_pids,
+                seen: &mut seen_paths,
                 own_pid,
             };
 
@@ -47,7 +373,7 @@ pub fn discover_tray_apps(own_pid: u32) -> Vec<TrayAppItem> {
                 let ctx = &mut *(lparam.0 as *mut Ctx<'_>);
                 let mut pid = 0u32;
                 GetWindowThreadProcessId(hwnd, Some(&mut pid));
-                if pid == 0 || pid == ctx.own_pid || ctx.seen.contains(&pid) {
+                if pid == 0 || pid == ctx.own_pid {
                     return BOOL(1);
                 }
                 let mut buf = [0u16; 256];
@@ -56,16 +382,19 @@ pub fn discover_tray_apps(own_pid: u32) -> Vec<TrayAppItem> {
                     let title = String::from_utf16_lossy(&buf[..len as usize]);
                     if !title.trim().is_empty() {
                         if let Some(exe_path) = query_process_path(pid) {
+                            let lower = exe_path.to_ascii_lowercase();
                             let exe_name = Path::new(&exe_path)
                                 .file_name()
                                 .and_then(|s| s.to_str())
                                 .unwrap_or("")
                                 .to_string();
-                            if !exe_name.eq_ignore_ascii_case("explorer.exe") {
-                                ctx.seen.insert(pid);
+                            let elow = exe_name.to_ascii_lowercase();
+                            if !is_helper_or_system_exe(&lower, &elow)
+                                && ctx.seen.insert(lower.clone())
+                            {
                                 ctx.items.push(TrayAppItem {
-                                    id: format!("path:{}", exe_path.to_ascii_lowercase()),
-                                    title: readable_title(&title, &exe_name),
+                                    id: format!("path:{lower}"),
+                                    title: clean_tray_title(&title, &exe_name),
                                     exe_path,
                                     exe_name,
                                     pid,
@@ -100,15 +429,57 @@ pub fn discover_tray_apps(own_pid: u32) -> Vec<TrayAppItem> {
             }
         }
 
-        // Dynamically discover background tray-resident user processes (without a hardcoded app whitelist)
+        // 3) Collect executables that already own a normal visible top-level window so
+        //    multi-process Electron/desktop apps don't dump their hidden helper windows.
+        let mut visible_main_paths = HashSet::new();
+        {
+            struct VisCtx<'a> {
+                paths: &'a mut HashSet<String>,
+                own_pid: u32,
+            }
+            let mut vctx = VisCtx {
+                paths: &mut visible_main_paths,
+                own_pid,
+            };
+            unsafe extern "system" fn enum_vis(hwnd: HWND, lparam: LPARAM) -> BOOL {
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    GetWindowLongPtrW, GetWindowTextLengthW, IsWindowVisible, GWL_EXSTYLE,
+                    WS_EX_TOOLWINDOW,
+                };
+                let ctx = &mut *(lparam.0 as *mut VisCtx<'_>);
+                if !IsWindowVisible(hwnd).as_bool() {
+                    return BOOL(1);
+                }
+                let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+                if (ex & WS_EX_TOOLWINDOW.0) != 0 || GetWindowTextLengthW(hwnd) == 0 {
+                    return BOOL(1);
+                }
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                if pid != 0 && pid != ctx.own_pid {
+                    if let Some(p) = query_process_path(pid) {
+                        ctx.paths.insert(p.to_ascii_lowercase());
+                    }
+                }
+                BOOL(1)
+            }
+            let _ = windows::Win32::UI::WindowsAndMessaging::EnumWindows(
+                Some(enum_vis),
+                LPARAM(&mut vctx as *mut VisCtx<'_> as isize),
+            );
+        }
+
+        // 4) Fallback discovery for hidden/tool-window tray apps not listed above.
         struct HiddenCtx<'a> {
             items: &'a mut Vec<TrayAppItem>,
-            seen: &'a mut std::collections::HashSet<u32>,
+            seen: &'a mut HashSet<String>,
+            visible_main: &'a HashSet<String>,
             own_pid: u32,
         }
         let mut hctx = HiddenCtx {
             items: &mut items,
-            seen: &mut seen_pids,
+            seen: &mut seen_paths,
+            visible_main: &visible_main_paths,
             own_pid,
         };
         unsafe extern "system" fn enum_top(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -118,10 +489,9 @@ pub fn discover_tray_apps(own_pid: u32) -> Vec<TrayAppItem> {
             let ctx = &mut *(lparam.0 as *mut HiddenCtx<'_>);
             let mut pid = 0u32;
             GetWindowThreadProcessId(hwnd, Some(&mut pid));
-            if pid == 0 || pid == ctx.own_pid || ctx.seen.contains(&pid) {
+            if pid == 0 || pid == ctx.own_pid {
                 return BOOL(1);
             }
-            // Skip standard visible main windows (already on the taskbar) unless they use a tool/hidden tray helper window
             let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
             if IsWindowVisible(hwnd).as_bool() && (ex & WS_EX_TOOLWINDOW.0) == 0 {
                 return BOOL(1);
@@ -134,7 +504,7 @@ pub fn discover_tray_apps(own_pid: u32) -> Vec<TrayAppItem> {
             let title = String::from_utf16_lossy(&buf[..len as usize]);
             if let Some(exe_path) = query_process_path(pid) {
                 let lower = exe_path.to_ascii_lowercase();
-                if lower.contains("\\windows\\") || lower.contains("system32") {
+                if ctx.seen.contains(&lower) || ctx.visible_main.contains(&lower) {
                     return BOOL(1);
                 }
                 let exe_name = Path::new(&exe_path)
@@ -143,29 +513,13 @@ pub fn discover_tray_apps(own_pid: u32) -> Vec<TrayAppItem> {
                     .unwrap_or("")
                     .to_string();
                 let elow = exe_name.to_ascii_lowercase();
-                if matches!(
-                    elow.as_str(),
-                    "explorer.exe"
-                        | "svchost.exe"
-                        | "runtimebroker.exe"
-                        | "conhost.exe"
-                        | "dllhost.exe"
-                        | "applicationframehost.exe"
-                        | "textinputhost.exe"
-                        | "startmenuexperiencehost.exe"
-                        | "searchhost.exe"
-                        | "shellexperiencehost.exe"
-                        | "ctfmon.exe"
-                        | "backgroundtaskhost.exe"
-                        | "sihost.exe"
-                        | "smartscreen.exe"
-                ) {
+                if is_helper_or_system_exe(&lower, &elow) {
                     return BOOL(1);
                 }
-                ctx.seen.insert(pid);
+                ctx.seen.insert(lower.clone());
                 ctx.items.push(TrayAppItem {
                     id: format!("path:{lower}"),
-                    title: readable_title(&title, &exe_name),
+                    title: clean_tray_title(&title, &exe_name),
                     exe_path,
                     exe_name,
                     pid,
@@ -179,12 +533,7 @@ pub fn discover_tray_apps(own_pid: u32) -> Vec<TrayAppItem> {
             LPARAM(&mut hctx as *mut HiddenCtx<'_> as isize),
         );
     }
-    items.sort_by(|a, b| {
-        a.title
-            .to_ascii_lowercase()
-            .cmp(&b.title.to_ascii_lowercase())
-    });
-    items
+    dedupe_tray_items(items)
 }
 
 /// Window titles of hidden helper windows are often junk ("__wglDummyWindowFodder",

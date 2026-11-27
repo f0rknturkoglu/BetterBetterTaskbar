@@ -151,6 +151,29 @@ unsafe fn append_dock_items(
             cmd_item(m, cmds, label, &format!("theme:{t:?}"), s.theme == t);
         }
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
+        for (label, bg) in [
+            (
+                st.loc.get_or("SurfaceGlass", "Glass"),
+                crate::config::SurfaceBackground::Glass,
+            ),
+            (
+                st.loc.get_or("SurfaceSolid", "Solid"),
+                crate::config::SurfaceBackground::Solid,
+            ),
+            (
+                st.loc.get_or("SurfaceClear", "Transparent (Clear)"),
+                crate::config::SurfaceBackground::None,
+            ),
+        ] {
+            cmd_item(
+                m,
+                cmds,
+                label,
+                &format!("dock_bg:{bg:?}"),
+                s.dock_surface.background == bg,
+            );
+        }
+        let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
         cmd_item(
             m,
             cmds,

@@ -217,21 +217,23 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                     || st
                         .pointer_pos
                         .is_some_and(|(px, py)| over_divider(st, px, py));
-                let h = local_bar.height * if active { 0.56 } else { 0.42 };
-                let y = local_bar.y + (local_bar.height - h) * 0.5;
-                let (col, w) = if active {
-                    (st.tokens.accent, 2.0)
-                } else {
-                    (st.tokens.border_rim, 1.0)
-                };
-                if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(col), None) {
-                    rt.DrawLine(
-                        D2D_POINT_2F { x, y },
-                        D2D_POINT_2F { x, y: y + h },
-                        &br,
-                        w,
-                        None,
-                    );
+                if vis || active {
+                    let h = local_bar.height * if active { 0.56 } else { 0.42 };
+                    let y = local_bar.y + (local_bar.height - h) * 0.5;
+                    let (col, w) = if active {
+                        (st.tokens.accent, 2.0)
+                    } else {
+                        (st.tokens.border_rim, 1.0)
+                    };
+                    if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(col), None) {
+                        rt.DrawLine(
+                            D2D_POINT_2F { x, y },
+                            D2D_POINT_2F { x, y: y + h },
+                            &br,
+                            w,
+                            None,
+                        );
+                    }
                 }
             }
         }
@@ -324,7 +326,7 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
             } => {
                 if is_hovered {
                     fill_capsule(&rt, st, slot.rect, st.tokens.widget_card_hover);
-                } else {
+                } else if vis {
                     fill_capsule(&rt, st, slot.rect, st.tokens.widget_card.with_alpha(0.45));
                 }
                 let vol_glyph = if *master_muted || *master_volume <= 0.01 {
@@ -912,19 +914,21 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                 viz_active,
             } => {
                 let card = widget_card_rect(slot.rect);
-                let bg = if is_hovered {
-                    st.tokens.widget_card_hover
-                } else {
-                    st.tokens.widget_card
-                };
-                let card_r = st.tokens.widget_radius.min(card.height * 0.5);
-                if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(bg), None) {
-                    let rr = D2D1_ROUNDED_RECT {
-                        rect: d2d_rect(card.x, card.y, card.width, card.height),
-                        radiusX: card_r,
-                        radiusY: card_r,
+                if is_hovered || vis {
+                    let bg = if is_hovered {
+                        st.tokens.widget_card_hover
+                    } else {
+                        st.tokens.widget_card
                     };
-                    rt.FillRoundedRectangle(&rr, &br);
+                    let card_r = st.tokens.widget_radius.min(card.height * 0.5);
+                    if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(bg), None) {
+                        let rr = D2D1_ROUNDED_RECT {
+                            rect: d2d_rect(card.x, card.y, card.width, card.height),
+                            radiusX: card_r,
+                            radiusY: card_r,
+                        };
+                        rt.FillRoundedRectangle(&rr, &br);
+                    }
                 }
 
                 let small = !g.is_vertical

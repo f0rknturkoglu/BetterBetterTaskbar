@@ -599,6 +599,48 @@ pub fn cycle_app_window(windows: &[TrackedWindow], forward: bool) {
     activate_or_toggle_window(windows[next].hwnd_raw, false);
 }
 
+/// Returns true when any non-minimized window on the current virtual desktop overlaps `target_rect_phys`
+/// on the given monitor bounds (used for Smart Auto-Hide).
+pub fn does_any_window_overlap_rect(
+    windows: &[TrackedWindow],
+    target_rect_phys: crate::layout::RectF,
+    monitor_bounds: crate::layout::RectF,
+) -> bool {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+
+    for w in windows {
+        if w.is_minimized || !w.on_current_desktop {
+            continue;
+        }
+        let mut rc = RECT::default();
+        let hwnd = HWND(w.hwnd_raw as *mut core::ffi::c_void);
+        if unsafe { GetWindowRect(hwnd, &mut rc) }.is_err() {
+            continue;
+        }
+        if rc.right <= rc.left || rc.bottom <= rc.top {
+            continue;
+        }
+        let win_rect = crate::layout::RectF::new(
+            rc.left as f32,
+            rc.top as f32,
+            (rc.right - rc.left) as f32,
+            (rc.bottom - rc.top) as f32,
+        );
+        let cx = win_rect.x + win_rect.width * 0.5;
+        let cy = win_rect.y + win_rect.height * 0.5;
+        if w.is_maximized && monitor_bounds.contains(cx, cy) {
+            return true;
+        }
+        if crate::layout::autohide::rects_overlap(win_rect, target_rect_phys)
+            && crate::layout::autohide::rects_overlap(win_rect, monitor_bounds)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn evaluate_dynamic_surface_state(
     windows: &[TrackedWindow],
     monitor_handle: usize,

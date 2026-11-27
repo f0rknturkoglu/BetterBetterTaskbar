@@ -278,7 +278,7 @@
   "SetTitle_icon_highlight": "Simgelerin arkasını vurgula",
   "SetSub_icon_highlight": "Üzerine gelinen ve etkin dock simgelerinin arkasında yuvarlak zemin",
   "SetTitle_dock_bg": "Dock Yüzey Materyali",
-  "SetSub_dock_bg": "Cam / Katı / Yok",
+  "SetSub_dock_bg": "Cam / Katı / Tamamen Şeffaf",
   "SetTitle_dock_opacity": "Dock Yüzey Opaklığı",
   "SetSub_dock_opacity": "%0 - %100 saydamlık",
   "SetTitle_menu_bg": "Menü ve Açılır Pencere Yüzeyi",
@@ -442,5 +442,9 @@
   "QsOtherNetworks": "Diğer ağlar…",
   "QsWifiSettings": "Wi-Fi ayarları",
   "QsAddDevice": "Cihaz ekle",
-  "QsNotConnected": "Bağlı değil"
+  "QsNotConnected": "Bağlı değil",
+  "ConfirmEndApp": "Kapatmak için × simgesine tekrar tıklayın",
+  "SurfaceGlass": "Cam (Glass)",
+  "SurfaceSolid": "Katı (Solid)",
+  "SurfaceClear": "Tamamen Şeffaf (TranslucentTB)"
 }

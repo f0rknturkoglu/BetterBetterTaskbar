@@ -278,7 +278,7 @@
   "SetTitle_icon_highlight": "Highlight behind icons",
   "SetSub_icon_highlight": "Rounded backdrop behind hovered and active dock icons",
   "SetTitle_dock_bg": "Dock Surface Material",
-  "SetSub_dock_bg": "Glass / Solid / None",
+  "SetSub_dock_bg": "Glass / Solid / Transparent (Clear)",
   "SetTitle_dock_opacity": "Dock Surface Opacity",
   "SetSub_dock_opacity": "0% - 100% alpha",
   "SetTitle_menu_bg": "Menu & Flyout Surface Material",
@@ -442,5 +442,9 @@
   "QsOtherNetworks": "Other networks…",
   "QsWifiSettings": "Wi-Fi settings",
   "QsAddDevice": "Add device",
-  "QsNotConnected": "Not connected"
+  "QsNotConnected": "Not connected",
+  "ConfirmEndApp": "Click × again to end this app",
+  "SurfaceGlass": "Glass",
+  "SurfaceSolid": "Solid",
+  "SurfaceClear": "Transparent (Clear)"
 }
