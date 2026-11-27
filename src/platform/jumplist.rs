@@ -7,12 +7,80 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JumpListCategory {
+    Pinned,
+    Recent,
+    Task,
+}
+
 #[derive(Debug, Clone)]
 pub struct JumpListEntry {
     pub title: String,
     pub target_path: String,
     pub arguments: String,
     pub is_pinned: bool,
+    pub category: JumpListCategory,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DestListRecord {
+    pub entry_id: u32,
+    pub pin_pos: i32,
+    pub title: String,
+}
+
+/// Parses Windows Jump List `DestList` binary stream records (supports v1 and v3/v4 headers).
+pub fn parse_destlist_bytes(bytes: &[u8]) -> Vec<DestListRecord> {
+    if bytes.len() < 32 {
+        return Vec::new();
+    }
+    let version = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    let entry_count = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    let mut records = Vec::new();
+    let mut off = 32usize;
+    let fixed_len = if version >= 3 { 130usize } else { 114usize };
+
+    for _ in 0..entry_count.min(256) {
+        if off + fixed_len > bytes.len() {
+            break;
+        }
+        let entry_id = u32::from_le_bytes([
+            bytes[off + 88],
+            bytes[off + 89],
+            bytes[off + 90],
+            bytes[off + 91],
+        ]);
+        let pin_pos = i32::from_le_bytes([
+            bytes[off + 108],
+            bytes[off + 109],
+            bytes[off + 110],
+            bytes[off + 111],
+        ]);
+        let char_len_off = if version >= 3 { off + 128 } else { off + 112 };
+        let char_len = u16::from_le_bytes([bytes[char_len_off], bytes[char_len_off + 1]]) as usize;
+        let str_start = char_len_off + 2;
+        let str_bytes = char_len.saturating_mul(2);
+        if str_start + str_bytes > bytes.len() {
+            break;
+        }
+        let units: Vec<u16> = bytes[str_start..str_start + str_bytes]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        let title = String::from_utf16_lossy(&units)
+            .trim_matches('\0')
+            .to_string();
+        records.push(DestListRecord {
+            entry_id,
+            pin_pos,
+            title,
+        });
+        off = str_start + str_bytes + if version >= 3 { 4 } else { 0 };
+    }
+    records
 }
 
 /// Resolves a `.lnk` Windows shortcut to `(target_path, arguments)`.
@@ -136,6 +204,7 @@ pub fn get_jump_list_entries(exe_name: &str, max_items: usize) -> Vec<JumpListEn
                         target_path: target,
                         arguments: args,
                         is_pinned: false,
+                        category: JumpListCategory::Recent,
                     });
                 }
             }
@@ -157,14 +226,30 @@ pub fn get_jump_list_entries(exe_name: &str, max_items: usize) -> Vec<JumpListEn
             });
             dest_files.reverse();
 
-            for df in dest_files.into_iter().take(10) {
+            for df in dest_files.into_iter().take(12) {
                 if entries.len() >= max_items {
                     break;
                 }
                 let p = df.path();
                 let meta_len = df.metadata().map(|m| m.len()).unwrap_or(0);
-                if meta_len == 0 || meta_len > 1_048_576 {
+                if meta_len == 0 || meta_len > 2 * 1024 * 1024 {
                     continue;
+                }
+                if sub == "AutomaticDestinations" {
+                    let ole_items = read_automatic_destinations_ole(&p, &stem);
+                    for item in ole_items {
+                        if entries.len() >= max_items {
+                            break;
+                        }
+                        let key =
+                            format!("{}|{}", item.target_path, item.arguments).to_ascii_lowercase();
+                        if seen.insert(key) {
+                            entries.push(item);
+                        }
+                    }
+                }
+                if entries.len() >= max_items {
+                    break;
                 }
                 let Ok(bytes) = fs::read(&p) else {
                     continue;
@@ -187,7 +272,12 @@ pub fn get_jump_list_entries(exe_name: &str, max_items: usize) -> Vec<JumpListEn
                             title,
                             target_path: target,
                             arguments: String::new(),
-                            is_pinned: true,
+                            is_pinned: sub == "AutomaticDestinations",
+                            category: if sub == "CustomDestinations" {
+                                JumpListCategory::Task
+                            } else {
+                                JumpListCategory::Recent
+                            },
                         });
                     }
                 }
@@ -274,6 +364,95 @@ fn is_plausible_path(s: &str) -> bool {
         && !low.contains("\\windows\\")
         && !low.contains("\\system32\\")
         && s.len() > 4
+}
+
+fn read_automatic_destinations_ole(path: &Path, stem: &str) -> Vec<JumpListEntry> {
+    let mut out = Vec::new();
+    unsafe {
+        use windows::Win32::System::Com::StructuredStorage::StgOpenStorage;
+        use windows::Win32::System::Com::{STGM_READ, STGM_SHARE_DENY_WRITE};
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let hpath = HSTRING::from(path.to_string_lossy().as_ref());
+        let Ok(stg) = StgOpenStorage(&hpath, None, STGM_READ | STGM_SHARE_DENY_WRITE, None, 0)
+        else {
+            return out;
+        };
+        let Ok(dest_stream) = stg.OpenStream(
+            windows::core::w!("DestList"),
+            None,
+            STGM_READ | STGM_SHARE_DENY_WRITE,
+            0,
+        ) else {
+            return out;
+        };
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut read = 0u32;
+        if dest_stream
+            .Read(
+                buf.as_mut_ptr() as *mut core::ffi::c_void,
+                buf.len() as u32,
+                Some(&mut read),
+            )
+            .is_err()
+            || read < 32
+        {
+            return out;
+        }
+        buf.truncate(read as usize);
+        let records = parse_destlist_bytes(&buf);
+        for rec in records {
+            let stream_name = HSTRING::from(format!("{:x}", rec.entry_id));
+            let Ok(entry_stream) =
+                stg.OpenStream(&stream_name, None, STGM_READ | STGM_SHARE_DENY_WRITE, 0)
+            else {
+                continue;
+            };
+            let mut sbuf = vec![0u8; 16 * 1024];
+            let mut sread = 0u32;
+            if entry_stream
+                .Read(
+                    sbuf.as_mut_ptr() as *mut core::ffi::c_void,
+                    sbuf.len() as u32,
+                    Some(&mut sread),
+                )
+                .is_err()
+                || sread == 0
+            {
+                continue;
+            }
+            sbuf.truncate(sread as usize);
+            for target in extract_shelllink_paths_from_bytes(&sbuf) {
+                let tlow = target.to_ascii_lowercase();
+                if (tlow.contains(stem) || is_associated_doc(stem, &tlow))
+                    && Path::new(&target).exists()
+                {
+                    let is_pinned = rec.pin_pos >= 0;
+                    let title = if !rec.title.is_empty() {
+                        rec.title.clone()
+                    } else {
+                        Path::new(&target)
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or(&target)
+                            .to_string()
+                    };
+                    out.push(JumpListEntry {
+                        title,
+                        target_path: target,
+                        arguments: String::new(),
+                        is_pinned,
+                        category: if is_pinned {
+                            JumpListCategory::Pinned
+                        } else {
+                            JumpListCategory::Recent
+                        },
+                    });
+                    break;
+                }
+            }
+        }
+    }
+    out
 }
 
 fn is_associated_doc(exe_stem: &str, target_lower: &str) -> bool {

@@ -35,6 +35,28 @@ impl ColorRgba {
         }
     }
 
+    /// Parses `#RRGGBB` or `#RRGGBBAA` (standard CSS / TranslucentTB order) into normalized RGBA.
+    pub fn from_hex_rgba(hex: &str) -> Option<Self> {
+        let h = hex.trim().trim_start_matches('#');
+        let parse_byte = |s: &str| u8::from_str_radix(s, 16).ok();
+        match h.len() {
+            6 => {
+                let r = parse_byte(&h[0..2])? as f32 / 255.0;
+                let g = parse_byte(&h[2..4])? as f32 / 255.0;
+                let b = parse_byte(&h[4..6])? as f32 / 255.0;
+                Some(Self::new(r, g, b, 1.0))
+            }
+            8 => {
+                let r = parse_byte(&h[0..2])? as f32 / 255.0;
+                let g = parse_byte(&h[2..4])? as f32 / 255.0;
+                let b = parse_byte(&h[4..6])? as f32 / 255.0;
+                let a = parse_byte(&h[6..8])? as f32 / 255.0;
+                Some(Self::new(r, g, b, a))
+            }
+            _ => None,
+        }
+    }
+
     pub fn with_alpha(self, alpha: f32) -> Self {
         Self {
             a: (self.a * alpha).clamp(0.0, 1.0),
@@ -216,7 +238,7 @@ impl ThemeTokens {
                 style.border_thickness as f32,
                 true,
             ),
-            SurfaceBackground::Glass => {
+            SurfaceBackground::Glass | SurfaceBackground::LiquidGlass => {
                 let op = style.opacity.clamp(0.0, 1.0) as f32;
                 (
                     ColorRgba { a: op, ..base_top },
@@ -229,6 +251,172 @@ impl ThemeTokens {
                     true,
                 )
             }
+        }
+    }
+
+    /// Full resolution for the dock surface supporting Per-App `#RRGGBBAA` + title glob rules,
+    /// State Matrix profiles, TranslucentTB Clear window-overlap hint, and force-hide triggers.
+    pub fn resolve_dock_surface_full(
+        &self,
+        settings: &AppSettings,
+        dyn_state: crate::config::DynamicSurfaceState,
+        active_exe: &str,
+        active_title: &str,
+    ) -> ResolvedDockSurface {
+        // 1. Per-app + title glob rules win first
+        if let Some(rule) = settings
+            .app_surface_rules
+            .iter()
+            .find(|r| r.matches_window(active_exe, active_title))
+        {
+            let tint = rule.tint_hex.as_deref().and_then(ColorRgba::from_hex_rgba);
+            let base_top = tint.unwrap_or(self.dock_material_top);
+            let base_bot = tint.unwrap_or(self.dock_material_bottom);
+            let border = self.border_rim;
+            let bt = settings.dock_surface.border_thickness as f32;
+            let tint_has_alpha = rule
+                .tint_hex
+                .as_deref()
+                .is_some_and(|h| h.trim_start_matches('#').len() == 8);
+            let eff_alpha = if tint_has_alpha {
+                base_top.a
+            } else {
+                rule.opacity.clamp(0.0, 1.0) as f32
+            };
+            return match rule.background {
+                SurfaceBackground::None => ResolvedDockSurface {
+                    top: ColorRgba::new(0.0, 0.0, 0.0, 0.0),
+                    bot: ColorRgba::new(0.0, 0.0, 0.0, 0.0),
+                    border: ColorRgba::new(0.0, 0.0, 0.0, 0.0),
+                    border_thickness: 0.0,
+                    visible: false,
+                    hint_visible: false,
+                    force_hide: rule.force_hide,
+                    use_liquid_glass: false,
+                },
+                SurfaceBackground::Solid => ResolvedDockSurface {
+                    top: ColorRgba { a: 1.0, ..base_top },
+                    bot: ColorRgba { a: 1.0, ..base_bot },
+                    border,
+                    border_thickness: bt,
+                    visible: true,
+                    hint_visible: false,
+                    force_hide: rule.force_hide,
+                    use_liquid_glass: false,
+                },
+                SurfaceBackground::Glass => ResolvedDockSurface {
+                    top: ColorRgba {
+                        a: eff_alpha,
+                        ..base_top
+                    },
+                    bot: ColorRgba {
+                        a: eff_alpha,
+                        ..base_bot
+                    },
+                    border,
+                    border_thickness: bt,
+                    visible: true,
+                    hint_visible: false,
+                    force_hide: rule.force_hide,
+                    use_liquid_glass: false,
+                },
+                SurfaceBackground::LiquidGlass => ResolvedDockSurface {
+                    top: ColorRgba {
+                        a: eff_alpha.max(0.22),
+                        ..base_top
+                    },
+                    bot: ColorRgba {
+                        a: eff_alpha.max(0.24),
+                        ..base_bot
+                    },
+                    border: border.with_alpha(0.75),
+                    border_thickness: bt.max(1.0),
+                    visible: true,
+                    hint_visible: false,
+                    force_hide: rule.force_hide,
+                    use_liquid_glass: true,
+                },
+            };
+        }
+
+        // 2. State Matrix profile if explicitly enabled for current state
+        let state_prof = match dyn_state {
+            crate::config::DynamicSurfaceState::Desktop => &settings.surface_state_matrix.desktop,
+            crate::config::DynamicSurfaceState::NormalWindow => {
+                &settings.surface_state_matrix.normal_window
+            }
+            crate::config::DynamicSurfaceState::MaximizedWindow => {
+                &settings.surface_state_matrix.maximized_window
+            }
+            crate::config::DynamicSurfaceState::FullscreenGame => {
+                &settings.surface_state_matrix.fullscreen_game
+            }
+            crate::config::DynamicSurfaceState::StartMenuOpen => {
+                &settings.surface_state_matrix.start_menu_open
+            }
+            crate::config::DynamicSurfaceState::BatterySaver => {
+                &settings.surface_state_matrix.battery_saver
+            }
+        };
+        if state_prof.enabled {
+            let tint = state_prof
+                .tint_rgba
+                .as_deref()
+                .and_then(ColorRgba::from_hex_rgba);
+            let base_top = tint.unwrap_or(self.dock_material_top);
+            let base_bot = tint.unwrap_or(self.dock_material_bottom);
+            let bt = settings.dock_surface.border_thickness as f32;
+            let force_hide = state_prof.auto_hide_override == Some(true);
+            let alpha = match state_prof.background {
+                SurfaceBackground::None => 0.0,
+                SurfaceBackground::Solid => 1.0,
+                SurfaceBackground::Glass | SurfaceBackground::LiquidGlass => {
+                    if state_prof
+                        .tint_rgba
+                        .as_deref()
+                        .is_some_and(|h| h.trim_start_matches('#').len() == 8)
+                    {
+                        base_top.a
+                    } else {
+                        state_prof.opacity.clamp(0.0, 1.0) as f32
+                    }
+                }
+            };
+            let visible = state_prof.background != SurfaceBackground::None;
+            return ResolvedDockSurface {
+                top: ColorRgba {
+                    a: alpha,
+                    ..base_top
+                },
+                bot: ColorRgba {
+                    a: alpha,
+                    ..base_bot
+                },
+                border: if visible {
+                    self.border_rim
+                } else {
+                    ColorRgba::new(0.0, 0.0, 0.0, 0.0)
+                },
+                border_thickness: if visible { bt } else { 0.0 },
+                visible,
+                hint_visible: false,
+                force_hide,
+                use_liquid_glass: state_prof.background == SurfaceBackground::LiquidGlass,
+            };
+        }
+
+        // 3. Base surface + dynamic clear/opacity rules
+        let (top, bot, border, bt, vis, hint_vis) =
+            self.resolve_dock_surface_with_rules(settings, dyn_state, active_exe);
+        ResolvedDockSurface {
+            top,
+            bot,
+            border,
+            border_thickness: bt,
+            visible: vis,
+            hint_visible: hint_vis,
+            force_hide: false,
+            use_liquid_glass: settings.dock_surface.background == SurfaceBackground::LiquidGlass,
         }
     }
 
@@ -271,7 +459,7 @@ impl ThemeTokens {
                         true,
                         false,
                     ),
-                    SurfaceBackground::Glass => {
+                    SurfaceBackground::Glass | SurfaceBackground::LiquidGlass => {
                         let a = rule.opacity.clamp(0.0, 1.0) as f32;
                         (
                             ColorRgba { a, ..base_top },
@@ -293,7 +481,10 @@ impl ThemeTokens {
             let base_hint = settings.clear_window_hint_opacity.clamp(0.0, 0.80) as f32;
             match dyn_state {
                 crate::config::DynamicSurfaceState::Desktop => {}
-                crate::config::DynamicSurfaceState::NormalWindow if base_hint > 0.005 => {
+                crate::config::DynamicSurfaceState::NormalWindow
+                | crate::config::DynamicSurfaceState::StartMenuOpen
+                    if base_hint > 0.005 =>
+                {
                     top = ColorRgba {
                         a: base_hint,
                         ..self.dock_material_top
@@ -307,6 +498,7 @@ impl ThemeTokens {
                     hint_vis = true;
                 }
                 crate::config::DynamicSurfaceState::MaximizedWindow
+                | crate::config::DynamicSurfaceState::FullscreenGame
                 | crate::config::DynamicSurfaceState::BatterySaver
                     if base_hint > 0.005 =>
                 {
@@ -332,16 +524,30 @@ impl ThemeTokens {
                     bot.a = (bot.a * scale).clamp(0.06, 1.0);
                 }
                 crate::config::DynamicSurfaceState::MaximizedWindow
+                | crate::config::DynamicSurfaceState::FullscreenGame
                 | crate::config::DynamicSurfaceState::BatterySaver => {
                     let floor = settings.dynamic_maximized_opacity as f32;
                     top.a = top.a.max(floor);
                     bot.a = bot.a.max(floor);
                 }
-                crate::config::DynamicSurfaceState::NormalWindow => {}
+                crate::config::DynamicSurfaceState::NormalWindow
+                | crate::config::DynamicSurfaceState::StartMenuOpen => {}
             }
         }
         (top, bot, border, bt, vis, hint_vis)
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ResolvedDockSurface {
+    pub top: ColorRgba,
+    pub bot: ColorRgba,
+    pub border: ColorRgba,
+    pub border_thickness: f32,
+    pub visible: bool,
+    pub hint_visible: bool,
+    pub force_hide: bool,
+    pub use_liquid_glass: bool,
 }
 
 pub fn is_windows_dark_mode() -> bool {

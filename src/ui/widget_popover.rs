@@ -1847,9 +1847,21 @@ unsafe fn paint(st: &mut PopoverState) {
                     .qs_bt
                     .iter()
                     .find(|d| d.connected)
-                    .map(|d| d.name.clone())
+                    .map(|d| {
+                        let dlow = d.name.to_lowercase();
+                        if let Some(bat) = wireless.iter().find(|b| {
+                            let bl = b.name.to_lowercase();
+                            !bl.is_empty() && (bl.contains(&dlow) || dlow.contains(&bl))
+                        }) {
+                            format!("{} · {}%", d.name, bat.percent)
+                        } else {
+                            d.name.clone()
+                        }
+                    })
                     .unwrap_or_else(|| {
-                        if bt_on {
+                        if let Some(first_bat) = wireless.first() {
+                            format!("{} · {}%", first_bat.name, first_bat.percent)
+                        } else if bt_on {
                             loc.get_or("Ready", "Ready").to_string()
                         } else {
                             loc.get_or("StateOffWord", "Off").to_string()

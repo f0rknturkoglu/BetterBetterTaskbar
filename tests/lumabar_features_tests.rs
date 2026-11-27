@@ -244,6 +244,7 @@ fn automations_dynamic_surface_and_50_widgets_with_12_themes() {
         clipboard_preview: "Hello Rust",
         audio_sessions: &[],
         custom_script: &custom_script,
+        custom_widget_outputs: &std::collections::HashMap::new(),
     };
 
     for desc in WIDGET_CATALOG {
@@ -562,6 +563,9 @@ fn tray_dedup_and_helper_filter_collapse_duplicates_and_crashpad() {
             exe_name: "claude.exe".into(),
             pid: 100,
             hwnd_raw: 1,
+            u_id: 0,
+            callback_msg: 0,
+            notify_version: 0,
         },
         TrayAppItem {
             id: "path:c:\\apps\\claude.exe".into(),
@@ -570,6 +574,9 @@ fn tray_dedup_and_helper_filter_collapse_duplicates_and_crashpad() {
             exe_name: "claude.exe".into(),
             pid: 101,
             hwnd_raw: 2,
+            u_id: 0,
+            callback_msg: 0,
+            notify_version: 0,
         },
         TrayAppItem {
             id: "path:c:\\program files (x86)\\steam\\steam.exe".into(),
@@ -578,6 +585,9 @@ fn tray_dedup_and_helper_filter_collapse_duplicates_and_crashpad() {
             exe_name: "steam.exe".into(),
             pid: 200,
             hwnd_raw: 3,
+            u_id: 0,
+            callback_msg: 0,
+            notify_version: 0,
         },
     ];
     let out = dedupe_tray_items(dupes);
@@ -822,4 +832,133 @@ fn github_updater_semver_and_json_parsing() {
 fn tray_hidden_hwnd_finder_handles_zero_and_current_pid() {
     use bettertaskbar::platform::tray::find_app_hidden_hwnd;
     assert_eq!(find_app_hidden_hwnd(0), 0);
+}
+
+#[test]
+fn sha256_and_sums_parser_match_rfc6234() {
+    use bettertaskbar::platform::updater::{parse_sha256sums, sha256_hex};
+
+    assert_eq!(
+        sha256_hex(b""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(
+        sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    let sums =
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  bettertaskbar.exe\n";
+    assert_eq!(
+        parse_sha256sums(sums, "bettertaskbar.exe").as_deref(),
+        Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    );
+    assert_eq!(parse_sha256sums(sums, "missing.exe"), None);
+}
+
+#[test]
+fn custom_script_json_v2_parses_state_and_color() {
+    use bettertaskbar::widgets::custom_script::parse_custom_script_output;
+
+    let out = parse_custom_script_output(
+        r##"{"text":"3 PRs","tooltip":"GitHub","state":"warning","color":"#F59E0BFF"}"##,
+    );
+    assert_eq!(out.primary, "3 PRs");
+    assert_eq!(out.tooltip, "GitHub");
+    assert_eq!(out.state.as_deref(), Some("warning"));
+    assert_eq!(out.color_hex.as_deref(), Some("#F59E0BFF"));
+}
+
+#[test]
+fn destlist_parser_handles_empty_and_short_buffers() {
+    use bettertaskbar::platform::jumplist::parse_destlist_bytes;
+
+    assert!(parse_destlist_bytes(&[]).is_empty());
+    assert!(parse_destlist_bytes(&[1, 0, 0, 0, 0, 0, 0, 0]).is_empty());
+}
+
+#[test]
+fn media_session_selector_prefers_playing_over_paused_tab() {
+    use bettertaskbar::media::smtc::{
+        select_preferred_session_index, MediaPlaybackState, MediaRepeatMode, MediaSessionInfo,
+    };
+
+    let make = |id: &str, status: MediaPlaybackState| MediaSessionInfo {
+        id: id.into(),
+        player_name: id.into(),
+        title: id.into(),
+        artist: String::new(),
+        album: String::new(),
+        status,
+        is_shuffle: false,
+        repeat_mode: MediaRepeatMode::None,
+        can_play_pause: true,
+        can_next: true,
+        can_prev: true,
+        can_seek: false,
+        position_sec: 0.0,
+        duration_sec: 0.0,
+        thumbnail_rgba: None,
+        dominant_accent: None,
+    };
+
+    let sessions = vec![
+        make("msedge.exe", MediaPlaybackState::Paused),
+        make("Spotify.exe", MediaPlaybackState::Playing),
+    ];
+    assert_eq!(
+        select_preferred_session_index(&sessions, "", "msedge.exe", true),
+        1
+    );
+    assert_eq!(
+        select_preferred_session_index(&sessions, "msedge", "Spotify.exe", true),
+        0
+    );
+}
+
+#[test]
+fn app_surface_rules_parse_glob_rrggbbaa_and_hide() {
+    use bettertaskbar::config::settings::{
+        format_app_surface_rules, parse_app_surface_rules, SurfaceBackground,
+    };
+
+    let rules = parse_app_surface_rules(
+        "code.exe|*BetterTaskbar*=glass:85:#112233CC, cyberpunk2077.exe=none:hide",
+    );
+    assert_eq!(rules.len(), 2);
+    assert_eq!(rules[0].background, SurfaceBackground::Glass);
+    assert_eq!(rules[0].tint_hex.as_deref(), Some("#112233CC"));
+    assert!(rules[0].matches_window("Code.exe", "main.rs - BetterTaskbar - Visual Studio Code"));
+    assert!(!rules[0].matches_window("Code.exe", "Other Project"));
+    assert!(rules[1].force_hide);
+    assert!(format_app_surface_rules(&rules).contains("hide"));
+}
+
+#[test]
+fn liquid_glass_sdf_refraction_and_dual_bar_metrics() {
+    use bettertaskbar::layout::metrics::{DockMetrics, RectF};
+    use bettertaskbar::render::liquid_glass::compute_sdf_refraction_uv;
+    use bettertaskbar::theme::wallpaper::extract_vibrant_accent_from_rgba;
+
+    let center = compute_sdf_refraction_uv((0.5, 0.5), (800.0, 56.0), 18.0, 0.12);
+    let edge = compute_sdf_refraction_uv((0.02, 0.05), (800.0, 56.0), 18.0, 0.12);
+    assert!((center.0 - 0.5).abs() <= 0.05);
+    assert!((edge.0 - 0.02).abs() > 0.0001 || (edge.1 - 0.05).abs() > 0.0001);
+
+    let mon = RectF {
+        x: 0.0,
+        y: 0.0,
+        width: 1920.0,
+        height: 1080.0,
+    };
+    let (top, bottom, work) = DockMetrics::compute_dual_bar_work_areas(mon, 34.0, 64.0);
+    assert!((top.height - 34.0).abs() < 0.01);
+    assert!((bottom.height - 64.0).abs() < 0.01);
+    assert!((work.y - 34.0).abs() < 0.01);
+    assert!((work.height - (1080.0 - 34.0 - 64.0)).abs() < 0.01);
+
+    let mut rgba = Vec::with_capacity(4 * 4 * 4);
+    for _ in 0..16 {
+        rgba.extend_from_slice(&[24, 130, 246, 255]);
+    }
+    assert!(extract_vibrant_accent_from_rgba(&rgba, 4, 4).is_some());
 }

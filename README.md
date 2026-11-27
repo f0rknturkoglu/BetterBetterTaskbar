@@ -5,7 +5,7 @@
 # BetterBetterTaskBar (BBTaskbar)
 
 **A native Rust + Win32 + Direct2D taskbar, dock, Dynamic Island, Fluent flyout & productivity suite for Windows 11.**  
-Zero .NET · Zero Electron · Hardware-accelerated Direct2D + DirectWrite + DWM Acrylic/Mica · Full Turkish & English Settings UI · Microsoft PowerToys Integration.
+Zero .NET · Zero Electron · Zero WebView · Hardware-accelerated Direct2D + DirectWrite + DWM Acrylic/Mica + Opt-in Refractive Liquid Glass · Full Turkish & English Settings UI · Microsoft PowerToys Integration.
 
 - **Repository:** https://github.com/f0rknturkoglu/BetterBetterTaskbar
 
@@ -14,45 +14,66 @@ Zero .NET · Zero Electron · Hardware-accelerated Direct2D + DirectWrite + DWM 
 ## Core Architecture & Verified Metrics
 
 Measured with `cargo build --release` (`BetterBetterTaskBar (BBTaskbar) v0.1.0`):
-- **Working Set RAM:** `28.68 MB` (`--perf-bench`)
-- **Direct2D Avg Frame Time:** `542.9 µs` across 200 frames (`--perf-bench`)
-- **Unit & Integration Tests:** 39 / 39 passing (`cargo test`), 0 Clippy warnings (`cargo clippy --all-targets -- -D warnings`)
+- **Working Set RAM:** `29.33 MB` (`--perf-bench`, `d2d=true`)
+- **Direct2D Avg Frame Time:** `500.1 µs` across 200 frames (`--perf-bench`)
+- **Unit & Integration Tests:** `57 / 57` passing (`cargo test`), `0` Clippy warnings (`cargo clippy --all-targets -- -D warnings`)
+- **Built-in Widget Catalog:** `55` native tiles (`--health`) + unlimited multi-instance CLI/script JSON & JSONL widgets
 
 ---
 
 ## Key Features
 
-- **Native Self-Healing Dock & Safe Taskbar Replacement**
+- **Distribution, Packaging & Verified Auto-Updater (P0.1)**
+  - Certificate-free per-user **Inno Setup** installer ([`packaging/inno/bbtaskbar.iss`](packaging/inno/bbtaskbar.iss)) with `--restore` cleanup on uninstall.
+  - Portable ZIP packaging, **WinGet** manifests ([`packaging/winget/`](packaging/winget/)), and automated GitHub Actions release pipeline ([`.github/workflows/release.yml`](.github/workflows/release.yml)) with `SHA256SUMS.txt`.
+  - Background release checker + SHA-256 verified atomic `--apply-update` flow (`--check-update`).
+
+- **Native Explorer System Tray Bridge & OLE Jump Lists (P0.2)**
+  - Non-invasive `ToolbarWindow32` `TRAYDATA` bridge forwarding native right-click callback menus to apps such as Steam, Discord, and VPN clients (`Shift + Right-Click` opens BBTaskbar's quick action menu).
+  - Full Windows OLE `StgOpenStorage` `DestList` + `CustomDestinations` Jump List reader showing **Pinned**, **Recent**, and **Tasks** on dock icon right-click.
+
+- **Multi-Instance CLI / Script JSON & Streaming Widget Engine (P1.1)**
+  - Run multiple independent `custom:*` PowerShell / CLI / JSONL streaming widgets managed safely inside Win32 Job Objects (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`).
+  - Supports JSON v2 (`primary`/`text`, `secondary`, `progress`, `tooltip`, `state`, `color`) plus ready-to-use templates in [`examples/widgets/`](examples/widgets/).
+
+- **Smart Media Session Pinning & OSD Controls (P1.2)**
+  - `prefer_playing_media_session` prevents paused browser tabs from overriding active music players (`Playing` prioritized cleanly; mouse wheel on Dynamic Island cycles sessions; right-click pins/unpins).
+
+- **TranslucentTB State Matrix & Per-App `#RRGGBBAA` Rules (P1.3)**
+  - Per-state matrix across **Desktop**, **Normal Window**, **Maximized Window**, **Fullscreen Game**, **Start Menu Open**, and **Battery Saver**.
+  - Per-app wildcard title matching (`exe|*glob*`), `#RRGGBBAA` tint overrides, and `:hide` force-hide rules.
+
+- **Opt-In Refractive Liquid Glass Shader (P2.1)**
+  - Hardware Direct3D/HLSL SDF edge-refraction effect ([`assets/shaders/liquid_glass.hlsl`](assets/shaders/liquid_glass.hlsl), [`src/render/liquid_glass.rs`](src/render/liquid_glass.rs)) lazily initialized only when `LiquidGlass` material is active, with automatic Direct2D glass fallback.
+
+- **Independent Dual Bars on Same Monitor (P2.2)**
+  - Optional independent **Top Status Bar** (`TopStatusBar` + bottom dock with separate `AppBarRegistration` work-area reservations and automatic `DynamicIsland` top clearance).
+
+- **Hardware & Polish Suite (P3)**
+  - Wallpaper & Windows DWM dominant accent color sampling ([`src/theme/wallpaper.rs`](src/theme/wallpaper.rs)).
+  - Multi-monitor DDC/CI external display brightness (`EnumDisplayMonitors`) with laptop WMI fallback.
+  - Bluetooth peripheral battery % badges in Quick Settings + Dynamic Island low/connect OSD alerts.
+  - Optional tapered macOS-style Genie minimize transition (`animate_genie_minimize`).
+
+- **Self-Healing Dock, Localization & Developer Tools**
   - Safely hides Windows `Shell_TrayWnd` / `Shell_SecondaryTrayWnd` with emergency crash/freeze recovery journal and `--restore`.
-  - Heartbeat & crash-loop circuit breaker watchdog + Windows Task Scheduler logon autostart (`BetterTaskbar_AutoStart`).
-  - Horizontal (`Bottom`/`Top`) and vertical (`Left`/`Right`) edges, `Floating` / `Split` / `FullWidth` / `Pixels` (overflow scrolling with chevron buttons) layouts, macOS-style spring fisheye magnification, Dynamic Adaptive Opacity, and per-monitor docks.
-- **Window Previews, Context Menu & Aero Peek**
-  - Live DWM thumbnail cards on hover (`LiveThumbnail`).
-  - Right-click context menu on preview cards: **Restore**, **Always on Top**, **Snap Left**, **Snap Right**, **Maximize**, **Minimize**, and **Close Window**.
-  - Click-through **Aero Peek** live full-window preview after 350 ms card hover.
-- **Microsoft PowerToys Collaboration Hub (`54` Widgets Total)**
-  - **PowerToys Hub** widget & popover triggering FancyZones Editor, Color Picker, Text Extractor (OCR), Screen Ruler, Workspaces, and PowerToys Settings.
-  - Defers screen color sampling to PowerToys Color Picker when installed, and supports `powertoys`, `fancyzones`, `ocr`, and `ruler` in the Smart Launcher.
-- **54 Built-in Taskbar Widgets & AI Coding Quotas**
-  - Clock & Date (Standard, Flip, Minimal Analog), World Clocks, Sunrise/Sunset, Weather, Day Progress, Stopwatch, Countdown, Focus Pomodoro, Screen Time, To-Dos, Quick Notes, Calendar (`.ics`), System Stats, Top CPU/RAM, Brightness, Network Speed, Battery, Wireless Battery, Storage, USB Eject, Media + WASAPI FFT Visualizer, Audio & Per-App Mixer, Quick Settings, Night Light, Do Not Disturb, Crypto, Currency, GitHub Activity, Virtual Desktops, Screenshot, Color Picker, and **PowerToys Hub**.
-  - Local AI usage/quota monitors: **Claude**, **Codex**, **ChatGPT**, **Gemini CLI**, **Grok**, **GLM Coding Plan**, **Antigravity**, **OpenCode**, **Copilot**, **DeepSeek**, and **OpenRouter**, with an interactive `AI Limits` popover.
-- **Dynamic Island & Fluent 2 Flyouts**
-  - Top-pill Dynamic Island displaying media, timers, system stats, and OSD alerts.
-  - Fluent Media Flyout (6 positions, seekbar, shuffle/repeat, album-art accent), Per-App Volume Mixer with WASAPI peak highlights, Lock Keys OSD, and Up Next notifications.
-- **12 Bundled Theme Packs & Full Turkish / English Localization**
-  - Liquid Glass, Pure White, macOS Sonoma, Cyberpunk Neon, Nordic Frost, OLED Noir, Fluent Win11, Sunset Amber, etc.
-  - 14 locale JSON packs (`assets/locales/`), with complete **Turkish (`tr-TR`)** and **English (`en-US`)** coverage across the dock, popovers, preview menus, and every Settings page.
+  - Complete English (`en-US`) & Turkish (`tr-TR`) UI localization, 12 built-in themes, WASAPI FFT audio spectrum, 11 AI quota monitors, and PowerToys Hub (`=math`, `>cmd`, Fan/Run/ColorPicker shortcuts).
 
 ---
 
-## Build, Test & Diagnostics
+## Install & Build
+
+### WinGet / Per-User Installer
+Once a tagged GitHub Release is published (`vX.Y.Z`), install without UAC admin elevation via the Inno Setup user installer (`BBTaskbarSetup-x64.exe`) or WinGet (`winget install f0rknturkoglu.BBTaskbar`).
+
+### Build, Test & Diagnostics
 
 ```powershell
 # Format check & strict lint
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 
-# Run all 38 tests
+# Run all 57 tests
 cargo test
 
 # Build release executable
@@ -67,11 +88,12 @@ cargo build --release
 # Emergency / manual native Windows taskbar restore
 .\target\release\bettertaskbar.exe --restore
 
-# Version, health & performance verification
+# Version, health, update check & performance verification
 .\target\release\bettertaskbar.exe --version
 .\target\release\bettertaskbar.exe --health
 .\target\release\bettertaskbar.exe --smoke-test
 .\target\release\bettertaskbar.exe --perf-bench
+.\target\release\bettertaskbar.exe --check-update
 ```
 
 ---

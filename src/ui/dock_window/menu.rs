@@ -1,11 +1,11 @@
 use crate::config::{DockEdge, DockLayout};
-use crate::platform::jumplist::get_jump_list_entries;
+use crate::platform::jumplist::{get_jump_list_entries, JumpListCategory};
 use crate::platform::shell::{
     empty_recycle_bin, lock_workstation, open_folder, open_recycle_bin, open_task_manager,
     open_windows_search, restart_workstation, shutdown_workstation, sleep_workstation,
 };
 use crate::platform::windows::{
-    close_window, launch_app, open_file_location, terminate_process_by_pid,
+    close_window, launch_app, launch_app_with_args, open_file_location, terminate_process_by_pid,
 };
 use std::path::Path;
 use windows::core::HSTRING;
@@ -163,6 +163,10 @@ unsafe fn append_dock_items(
             (
                 st.loc.get_or("SurfaceClear", "Transparent (Clear)"),
                 crate::config::SurfaceBackground::None,
+            ),
+            (
+                st.loc.get_or("SurfaceLiquidGlass", "Liquid Glass (GPU)"),
+                crate::config::SurfaceBackground::LiquidGlass,
             ),
         ] {
             cmd_item(
@@ -343,7 +347,7 @@ pub(super) unsafe fn handle_right_click(hwnd: HWND, st: &mut DockState, px: f32,
         JumpBase = 100,
     }
 
-    let mut jump_targets: Vec<String> = Vec::new();
+    let mut jump_targets: Vec<(String, String)> = Vec::new();
     let mut cmds: Vec<String> = Vec::new();
     match slot.as_ref().map(|s| &s.kind) {
         Some(SlotKind::App {
@@ -399,17 +403,34 @@ pub(super) unsafe fn handle_right_click(hwnd: HWND, st: &mut DockState, px: f32,
                 .file_name()
                 .and_then(|s| s.to_str())
                 .unwrap_or("");
-            let jumps = get_jump_list_entries(exe_name, 5);
+            let jumps = get_jump_list_entries(exe_name, 8);
             if !jumps.is_empty() {
-                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-                for (idx, j) in jumps.iter().enumerate() {
-                    jump_targets.push(j.target_path.clone());
+                for (cat, hdr_key, hdr_fb) in [
+                    (JumpListCategory::Pinned, "JumpPinned", "Pinned"),
+                    (JumpListCategory::Recent, "JumpRecent", "Recent"),
+                    (JumpListCategory::Task, "JumpTasks", "Tasks"),
+                ] {
+                    let items: Vec<_> = jumps.iter().filter(|j| j.category == cat).collect();
+                    if items.is_empty() {
+                        continue;
+                    }
+                    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
                     let _ = AppendMenuW(
                         menu,
-                        MF_STRING,
-                        MenuCmd::JumpBase as usize + idx,
-                        &HSTRING::from(j.title.as_str()),
+                        MF_STRING | windows::Win32::UI::WindowsAndMessaging::MF_DISABLED,
+                        0,
+                        &HSTRING::from(st.loc.get_or(hdr_key, hdr_fb)),
                     );
+                    for j in items {
+                        let idx = jump_targets.len();
+                        jump_targets.push((j.target_path.clone(), j.arguments.clone()));
+                        let _ = AppendMenuW(
+                            menu,
+                            MF_STRING,
+                            MenuCmd::JumpBase as usize + idx,
+                            &HSTRING::from(j.title.as_str()),
+                        );
+                    }
                 }
             }
             let _ = AppendMenuW(
@@ -582,6 +603,29 @@ pub(super) unsafe fn handle_right_click(hwnd: HWND, st: &mut DockState, px: f32,
             if id == "Media" {
                 cmd_item(menu, &mut cmds, "Open player", "media:activate", false);
                 cmd_item(menu, &mut cmds, "Media controls…", "media:flyout", false);
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Switch media session (Next)",
+                    "media:next_session",
+                    false,
+                );
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Prefer playing media automatically",
+                    "media:toggle_prefer_playing",
+                    st.settings.prefer_playing_media_session,
+                );
+                if !st.settings.pinned_session_id.is_empty() {
+                    cmd_item(
+                        menu,
+                        &mut cmds,
+                        st.loc.get_or("MediaUnpinSession", "Unpin Media Player"),
+                        "media:unpin_session",
+                        false,
+                    );
+                }
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             } else if id == "Audio" {
                 cmd_item(menu, &mut cmds, "Volume mixer…", "audio:flyout", false);
@@ -730,8 +774,8 @@ pub(super) unsafe fn handle_right_click(hwnd: HWND, st: &mut DockState, px: f32,
         return;
     }
     if id >= MenuCmd::JumpBase as usize {
-        if let Some(target) = jump_targets.get(id - MenuCmd::JumpBase as usize) {
-            launch_app(target);
+        if let Some((target, args)) = jump_targets.get(id - MenuCmd::JumpBase as usize) {
+            launch_app_with_args(target, args);
         }
         return;
     }

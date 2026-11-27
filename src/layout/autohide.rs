@@ -43,6 +43,7 @@ pub struct AutoHideController {
     pub win_key_revealed: bool,
     pub active_window_overlaps: bool,
     pub fullscreen_active: bool,
+    pub force_hide: bool,
 }
 
 impl Default for AutoHideController {
@@ -55,13 +56,14 @@ impl Default for AutoHideController {
             win_key_revealed: false,
             active_window_overlaps: false,
             fullscreen_active: false,
+            force_hide: false,
         }
     }
 }
 
 impl AutoHideController {
     pub fn evaluate(&mut self, mode: AutoHideMode) -> AutoHideState {
-        let should_show = if self.fullscreen_active {
+        let should_show = if self.fullscreen_active || self.force_hide {
             self.pointer_in_trigger_zone || self.pointer_over_dock || self.win_key_revealed
         } else {
             match mode {

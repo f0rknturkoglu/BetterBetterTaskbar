@@ -128,6 +128,12 @@ impl VsyncPump {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BarRole {
+    PrimaryDock,
+    TopStatusBar,
+}
+
 #[derive(Debug, Clone)]
 pub enum DockAction {
     OpenSettings,
@@ -256,6 +262,7 @@ pub(super) struct DockState {
     pub(super) monitor_index: usize,
     pub(super) monitor: MonitorInfoData,
     pub(super) is_primary: bool,
+    pub(super) role: BarRole,
     pub(super) settings: AppSettings,
     pub(super) tokens: ThemeTokens,
     pub(super) loc: crate::config::Localization,
@@ -349,6 +356,9 @@ pub(super) struct DockState {
     pub(super) powertoys_exe: Option<Option<String>>,
     /// Executable name of the current foreground window (for per-app surface rules).
     pub(super) active_exe_name: String,
+    pub(super) active_window_title: String,
+    /// Optional opt-in D3D11/HLSL Refractive Liquid Glass engine (None unless LiquidGlass is selected).
+    pub(super) liquid_glass: Option<crate::render::liquid_glass::LiquidGlassEngine>,
 }
 
 /// A slot that left the dock and is still animating out.
@@ -434,6 +444,24 @@ pub struct DockWindow {
     state: Box<DockState>,
 }
 
+fn effective_top_bar_settings(settings: &AppSettings) -> AppSettings {
+    let mut s = settings.clone();
+    s.edge = DockEdge::Top;
+    s.layout = settings.top_bar.layout;
+    s.dock_height_mode = crate::config::DockHeightMode::Pixels;
+    s.dock_height_pixels = settings.top_bar.height_px.round() as i32;
+    s.dock_surface = settings.top_bar.surface.clone();
+    s.widgets = settings.top_bar.widgets.clone();
+    s.show_tray_button = settings.top_bar.show_tray;
+    s.show_quick_settings_button = settings.top_bar.show_quick_settings;
+    s.show_recycle_bin = false;
+    s.show_desktop_button = false;
+    s.show_search_button = false;
+    s.show_task_view_button = false;
+    s.start_placement = StartButtonPlacement::Hidden;
+    s
+}
+
 impl DockWindow {
     pub fn new(
         monitor: MonitorInfoData,
@@ -442,13 +470,38 @@ impl DockWindow {
         tokens: &ThemeTokens,
         action_tx: Sender<DockAction>,
     ) -> Option<Self> {
+        Self::new_with_role(
+            monitor,
+            is_primary,
+            settings,
+            tokens,
+            action_tx,
+            BarRole::PrimaryDock,
+        )
+    }
+
+    pub fn new_with_role(
+        monitor: MonitorInfoData,
+        is_primary: bool,
+        settings: &AppSettings,
+        tokens: &ThemeTokens,
+        action_tx: Sender<DockAction>,
+        role: BarRole,
+    ) -> Option<Self> {
         register_class(DOCK_CLASS, Some(wnd_proc));
         let ctx = RenderContext::new().ok()?;
-        let geom = DockMetrics::compute_geometry(settings, monitor.dip_bounds(), 500.0);
+        let eff_settings;
+        let init_settings = if role == BarRole::TopStatusBar {
+            eff_settings = effective_top_bar_settings(settings);
+            &eff_settings
+        } else {
+            settings
+        };
+        let geom = DockMetrics::compute_geometry(init_settings, monitor.dip_bounds(), 500.0);
         let phys = geom.window_rect.scaled(monitor.scale_factor());
         let matcher = IconMatcher::load(
-            settings.theme_pack.as_deref(),
-            settings.theme_application_icons,
+            init_settings.theme_pack.as_deref(),
+            init_settings.theme_application_icons,
         );
 
         let mut state = Box::new(DockState {
@@ -456,9 +509,10 @@ impl DockWindow {
             monitor_index: monitor.index,
             monitor: monitor.clone(),
             is_primary,
-            settings: settings.clone(),
+            role,
+            settings: init_settings.clone(),
             tokens: tokens.clone(),
-            loc: crate::config::Localization::new(&settings.language),
+            loc: crate::config::Localization::new(&init_settings.language),
             matcher,
             icon_cache: IconCache::new(160),
             target: None,
@@ -515,6 +569,8 @@ impl DockWindow {
             viz_live: false,
             powertoys_exe: None,
             active_exe_name: String::new(),
+            active_window_title: String::new(),
+            liquid_glass: None,
         });
         let ptr = (&mut *state as *mut DockState) as isize;
         let hwnd = create_popup_window(DOCK_CLASS, "BBTaskbar Dock", phys, true, true, ptr)?;
@@ -555,6 +611,13 @@ impl DockWindow {
         dynamic_state: DynamicSurfaceState,
     ) {
         self.state.dynamic_state = dynamic_state;
+        let top_eff_owned;
+        let settings = if self.state.role == BarRole::TopStatusBar {
+            top_eff_owned = effective_top_bar_settings(settings);
+            &top_eff_owned
+        } else {
+            settings
+        };
         if self.state.last_keep_in_recordings != settings.keep_in_recordings {
             self.state.last_keep_in_recordings = settings.keep_in_recordings;
             unsafe {
@@ -590,6 +653,21 @@ impl DockWindow {
         self.state.hidden_by_autohide = autohide_hidden;
         self.state.visualizer_bars.clone_from(&data.visualizer.bars);
         self.state.active_exe_name = data.active_window_app.to_string();
+        self.state.active_window_title = data.active_window_title.to_string();
+
+        if settings.dock_surface.background == crate::config::SurfaceBackground::LiquidGlass {
+            if self.state.liquid_glass.is_none() && !self.hwnd.0.is_null() {
+                self.state.liquid_glass =
+                    crate::render::liquid_glass::LiquidGlassEngine::try_new(self.hwnd);
+            }
+            if let Some(ref mut lg) = self.state.liquid_glass {
+                lg.set_paused(
+                    dynamic_state == DynamicSurfaceState::BatterySaver || autohide_hidden,
+                );
+            }
+        } else {
+            self.state.liquid_glass = None;
+        }
 
         // This runs up to ~30x/s while music plays (visualizer wake-ups), so keep it
         // cheap: copy the cover art only when the track/art actually changes.
@@ -835,7 +913,8 @@ pub(super) fn rebuild_slots(
         });
     }
 
-    // Pinned + Running apps (grouped or ungrouped by window)
+    // Pinned + Running apps (skipped on TopStatusBar which renders widgets & system area only)
+    let include_apps = st.role == BarRole::PrimaryDock;
     let match_audio = |grp: Option<&RunningAppGroup>, exe: &str| -> (Option<u32>, bool, bool) {
         for s in data.audio_sessions {
             let pid_hit = grp.is_some_and(|g| g.windows.iter().any(|w| w.pid == s.pid));
@@ -847,7 +926,7 @@ pub(super) fn rebuild_slots(
         (None, false, false)
     };
     let mut seen_keys = std::collections::HashSet::new();
-    for pin in &st.settings.pin_order {
+    for pin in st.settings.pin_order.iter().filter(|_| include_apps) {
         let low = pin.to_ascii_lowercase();
         let running = running_apps
             .iter()
@@ -934,7 +1013,7 @@ pub(super) fn rebuild_slots(
         .stack_folders
         .clone()
         .unwrap_or_else(crate::widgets::stacks::default_stack_folders);
-    for folder in stacks {
+    for folder in stacks.into_iter().filter(|_| include_apps) {
         let label = Path::new(&folder)
             .file_name()
             .and_then(|s| s.to_str())
@@ -949,8 +1028,13 @@ pub(super) fn rebuild_slots(
         });
     }
 
-    // Active Widgets (exclude any assigned to Dynamic Island on this monitor when Island is enabled)
-    let show_widgets = st.is_primary || st.settings.secondary_widgets;
+    // Active Widgets (exclude any assigned to Dynamic Island on this monitor when Island is enabled,
+    // and defer widgets/tray to TopStatusBar when Dual Bar mode is configured)
+    let dual_top_owns_widgets = st.role == BarRole::PrimaryDock
+        && st.settings.top_bar.enabled
+        && st.settings.top_bar.hide_widgets_on_bottom_dock
+        && st.settings.edge != DockEdge::Top;
+    let show_widgets = !dual_top_owns_widgets && (st.is_primary || st.settings.secondary_widgets);
     // Card height = slot height (bar - 8) minus the card's vertical inset (6).
     let card_h =
         DockMetrics::compute_bar_thickness(&st.settings, st.monitor.dip_bounds().height) - 14.0;
@@ -1063,7 +1147,7 @@ pub(super) fn rebuild_slots(
         });
     }
 
-    if st.settings.show_quick_settings_button {
+    if !dual_top_owns_widgets && st.settings.show_quick_settings_button {
         slots.push(DockSlot {
             key: "quicksettings".into(),
             kind: SlotKind::QuickSettingsCluster {
@@ -1083,7 +1167,7 @@ pub(super) fn rebuild_slots(
         });
     }
 
-    if st.settings.show_tray_button {
+    if !dual_top_owns_widgets && st.settings.show_tray_button {
         slots.push(DockSlot {
             key: "tray".into(),
             kind: SlotKind::Tray,
@@ -1093,7 +1177,11 @@ pub(super) fn rebuild_slots(
         });
     }
 
-    for item in &st.pinned_tray_items {
+    for item in st
+        .pinned_tray_items
+        .iter()
+        .filter(|_| !dual_top_owns_widgets)
+    {
         slots.push(DockSlot {
             key: format!("traypin:{}", item.id),
             kind: SlotKind::TrayPin { item: item.clone() },
@@ -2380,6 +2468,23 @@ fn handle_left_click(st: &mut DockState, px: f32, py: f32) {
             }
             if let Some(grp) = running {
                 if let Some(first) = grp.windows.first() {
+                    if grp.has_foreground
+                        && st.settings.genie_minimize_enabled
+                        && st.settings.effective_animations_enabled()
+                    {
+                        let target_rect = RectF::new(
+                            st.geometry.window_rect.x + slot.rect.x,
+                            st.geometry.window_rect.y + slot.rect.y,
+                            slot.rect.width,
+                            slot.rect.height,
+                        )
+                        .scaled(st.scale);
+                        crate::platform::thumbnails::animate_genie_minimize(
+                            first.hwnd_raw,
+                            target_rect,
+                        );
+                        return;
+                    }
                     activate_or_toggle_window(first.hwnd_raw, true);
                     return;
                 }
@@ -2436,6 +2541,7 @@ fn handle_left_click(st: &mut DockState, px: f32, py: f32) {
                     | "PowerToys"
                     | "CustomScript"
             ) || id.starts_with("AiUsage")
+                || id.starts_with("custom:")
             {
                 let g = &st.geometry;
                 let anchor = if g.is_vertical {

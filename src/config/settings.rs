@@ -112,6 +112,8 @@ pub enum DynamicSurfaceState {
     #[default]
     NormalWindow,
     MaximizedWindow,
+    FullscreenGame,
+    StartMenuOpen,
     BatterySaver,
 }
 
@@ -289,6 +291,8 @@ pub enum SurfaceBackground {
     Solid,
     #[serde(alias = "Transparent", alias = "Clear")]
     None,
+    #[serde(alias = "Refractive")]
+    LiquidGlass,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -299,62 +303,249 @@ pub enum SurfaceKind {
     Settings,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum ScriptShell {
+    #[default]
+    PowerShell,
+    Cmd,
+    Direct,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum ScriptMode {
+    #[default]
+    Poll,
+    Stream,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct CustomWidgetConfig {
+    pub id: String,
+    pub title: String,
+    pub command: String,
+    pub shell: ScriptShell,
+    pub mode: ScriptMode,
+    pub interval_secs: u32,
+    pub click_command: String,
+    pub right_click_command: String,
+    pub icon: String,
+    pub max_width: f32,
+}
+
+impl Default for CustomWidgetConfig {
+    fn default() -> Self {
+        Self {
+            id: "custom:script".into(),
+            title: "Script".into(),
+            command: String::new(),
+            shell: ScriptShell::PowerShell,
+            mode: ScriptMode::Poll,
+            interval_secs: 30,
+            click_command: String::new(),
+            right_click_command: String::new(),
+            icon: "Spark".into(),
+            max_width: 140.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum AccentColorSource {
+    #[default]
+    ThemeDefault,
+    WindowsDwm,
+    WallpaperDominant,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SurfaceStateProfile {
+    pub enabled: bool,
+    pub background: SurfaceBackground,
+    pub opacity: f64,
+    pub tint_rgba: Option<String>,
+    pub auto_hide_override: Option<bool>,
+}
+
+impl Default for SurfaceStateProfile {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            background: SurfaceBackground::Glass,
+            opacity: 0.72,
+            tint_rgba: None,
+            auto_hide_override: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct SurfaceStateMatrix {
+    pub desktop: SurfaceStateProfile,
+    pub normal_window: SurfaceStateProfile,
+    pub maximized_window: SurfaceStateProfile,
+    pub fullscreen_game: SurfaceStateProfile,
+    pub start_menu_open: SurfaceStateProfile,
+    pub battery_saver: SurfaceStateProfile,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct TopBarConfig {
+    pub enabled: bool,
+    pub height_px: f32,
+    pub layout: DockLayout,
+    pub widgets: Vec<String>,
+    pub show_tray: bool,
+    pub show_quick_settings: bool,
+    pub surface: SurfaceStyle,
+    pub hide_widgets_on_bottom_dock: bool,
+}
+
+impl Default for TopBarConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            height_px: 32.0,
+            layout: DockLayout::FullWidth,
+            widgets: vec![
+                "Clock".to_string(),
+                "NetSpeed".to_string(),
+                "SystemStats".to_string(),
+                "AiLimits".to_string(),
+            ],
+            show_tray: true,
+            show_quick_settings: true,
+            surface: SurfaceStyle::default(),
+            hide_widgets_on_bottom_dock: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AppSurfaceRule {
     pub process_name: String,
+    pub title_pattern: Option<String>,
     pub background: SurfaceBackground,
     pub opacity: f64,
     pub tint_hex: Option<String>,
+    pub force_hide: bool,
 }
 
 impl Default for AppSurfaceRule {
     fn default() -> Self {
         Self {
             process_name: String::new(),
+            title_pattern: None,
             background: SurfaceBackground::Solid,
             opacity: 0.92,
             tint_hex: None,
+            force_hide: false,
         }
     }
 }
 
-/// Parses compact rules like `code.exe=Solid:95, steam.exe=None, chrome.exe=Glass:35:#101828`.
+impl AppSurfaceRule {
+    pub fn matches_window(&self, exe: &str, title: &str) -> bool {
+        let p = self.process_name.trim().to_ascii_lowercase();
+        let norm_exe = exe.trim().to_ascii_lowercase();
+        if p.is_empty() || norm_exe.is_empty() {
+            return false;
+        }
+        let exe_ok = p == norm_exe
+            || p == "*"
+            || p.trim_end_matches(".exe") == norm_exe.trim_end_matches(".exe");
+        if !exe_ok {
+            return false;
+        }
+        match self.title_pattern.as_deref() {
+            Some(pat) if !pat.trim().is_empty() => wildcard_match_ci(pat.trim(), title),
+            _ => true,
+        }
+    }
+}
+
+fn wildcard_match_ci(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.to_ascii_lowercase().chars().collect();
+    let t: Vec<char> = text.to_ascii_lowercase().chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_p, mut star_t) = (None::<usize>, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_p = Some(pi);
+            pi += 1;
+            star_t = ti;
+        } else if let Some(sp) = star_p {
+            pi = sp + 1;
+            star_t += 1;
+            ti = star_t;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+/// Parses compact rules like `code.exe=Solid:95, chrome.exe|*YouTube*=Glass:35:#101828AA, game.exe=None:0:hide`.
 pub fn parse_app_surface_rules(text: &str) -> Vec<AppSurfaceRule> {
     text.split([',', ';'])
         .filter_map(|raw| {
             let item = raw.trim();
             let (proc_part, spec) = item.split_once('=')?;
-            let proc_name = proc_part.trim().to_ascii_lowercase();
-            if proc_name.is_empty() {
+            let (proc_raw, title_pat) = match proc_part.split_once('|') {
+                Some((p, t)) => (
+                    p.trim().to_ascii_lowercase(),
+                    Some(t.trim().to_string()).filter(|s| !s.is_empty()),
+                ),
+                None => (proc_part.trim().to_ascii_lowercase(), None),
+            };
+            if proc_raw.is_empty() {
                 return None;
             }
-            let mut segs = spec.split(':').map(str::trim);
-            let bg_str = segs.next().unwrap_or("Glass");
+            let segs: Vec<&str> = spec.split(':').map(str::trim).collect();
+            let bg_str = segs.first().copied().unwrap_or("Glass");
             let background = match bg_str.to_ascii_lowercase().as_str() {
                 "solid" | "opaque" | "kati" => SurfaceBackground::Solid,
                 "none" | "clear" | "transparent" | "seffaf" => SurfaceBackground::None,
+                "liquid" | "liquidglass" | "refraction" | "refractive" => {
+                    SurfaceBackground::LiquidGlass
+                }
                 _ => SurfaceBackground::Glass,
             };
-            let opacity = segs
-                .next()
-                .and_then(|o| o.trim_end_matches('%').parse::<f64>().ok())
-                .map(|o| if o > 1.0 { o / 100.0 } else { o }.clamp(0.0, 1.0))
-                .unwrap_or(match background {
-                    SurfaceBackground::None => 0.0,
-                    SurfaceBackground::Solid => 0.96,
-                    SurfaceBackground::Glass => 0.45,
-                });
-            let tint_hex = segs
-                .next()
-                .map(|t| t.trim())
-                .filter(|t| t.starts_with('#') && (t.len() == 7 || t.len() == 9))
-                .map(|t| t.to_string());
+            let mut opacity = match background {
+                SurfaceBackground::None => 0.0,
+                SurfaceBackground::Solid => 0.96,
+                SurfaceBackground::Glass | SurfaceBackground::LiquidGlass => 0.45,
+            };
+            let mut tint_hex = None;
+            let mut force_hide = false;
+
+            for seg in segs.iter().skip(1) {
+                if seg.eq_ignore_ascii_case("hide") || seg.eq_ignore_ascii_case("gizle") {
+                    force_hide = true;
+                } else if seg.starts_with('#') && (seg.len() == 7 || seg.len() == 9) {
+                    tint_hex = Some((*seg).to_string());
+                } else if let Ok(o) = seg.trim_end_matches('%').parse::<f64>() {
+                    opacity = if o > 1.0 { o / 100.0 } else { o }.clamp(0.0, 1.0);
+                }
+            }
+
             Some(AppSurfaceRule {
-                process_name: proc_name,
+                process_name: proc_raw,
+                title_pattern: title_pat,
                 background,
                 opacity,
                 tint_hex,
+                force_hide,
             })
         })
         .collect()
@@ -364,14 +555,22 @@ pub fn format_app_surface_rules(rules: &[AppSurfaceRule]) -> String {
     rules
         .iter()
         .map(|r| {
+            let lhs = match r.title_pattern {
+                Some(ref pat) if !pat.is_empty() => format!("{}|{}", r.process_name, pat),
+                _ => r.process_name.clone(),
+            };
             let pct = (r.opacity * 100.0).round() as i32;
-            match r.tint_hex {
-                Some(ref hex) => format!("{}={:?}:{}:{}", r.process_name, r.background, pct, hex),
-                None if r.background == SurfaceBackground::None => {
-                    format!("{}=None", r.process_name)
-                }
-                None => format!("{}={:?}:{}", r.process_name, r.background, pct),
+            let mut parts = vec![format!("{:?}", r.background)];
+            if r.background != SurfaceBackground::None || r.tint_hex.is_some() || r.force_hide {
+                parts.push(pct.to_string());
             }
+            if let Some(ref hex) = r.tint_hex {
+                parts.push(hex.clone());
+            }
+            if r.force_hide {
+                parts.push("hide".into());
+            }
+            format!("{lhs}={}", parts.join(":"))
         })
         .collect::<Vec<_>>()
         .join(", ")
@@ -829,6 +1028,21 @@ pub struct AppSettings {
     pub custom_script_interval_secs: u32,
     pub clear_window_hint_opacity: f64,
     pub app_surface_rules: Vec<AppSurfaceRule>,
+
+    // --- Auto-Updater Preferences ---
+    pub auto_check_updates: bool,
+    pub last_update_check_epoch: u64,
+    pub skipped_update_version: String,
+
+    // --- P1–P3 Extensions ---
+    pub custom_widgets: Vec<CustomWidgetConfig>,
+    pub prefer_playing_media_session: bool,
+    pub surface_state_matrix: SurfaceStateMatrix,
+    pub liquid_glass_refraction: f32,
+    pub liquid_glass_dispersion: f32,
+    pub top_bar: TopBarConfig,
+    pub accent_source: AccentColorSource,
+    pub genie_minimize_enabled: bool,
 }
 
 impl Default for AppSettings {
@@ -1091,6 +1305,19 @@ impl Default for AppSettings {
             custom_script_interval_secs: 30,
             clear_window_hint_opacity: 0.16,
             app_surface_rules: Vec::new(),
+
+            auto_check_updates: true,
+            last_update_check_epoch: 0,
+            skipped_update_version: String::new(),
+
+            custom_widgets: Vec::new(),
+            prefer_playing_media_session: true,
+            surface_state_matrix: SurfaceStateMatrix::default(),
+            liquid_glass_refraction: 0.35,
+            liquid_glass_dispersion: 0.25,
+            top_bar: TopBarConfig::default(),
+            accent_source: AccentColorSource::ThemeDefault,
+            genie_minimize_enabled: true,
         }
     }
 }
@@ -1157,6 +1384,14 @@ impl AppSettings {
         self.dynamic_maximized_opacity = self.dynamic_maximized_opacity.clamp(0.15, 1.0);
         self.custom_script_interval_secs = self.custom_script_interval_secs.clamp(5, 3600);
         self.clear_window_hint_opacity = self.clear_window_hint_opacity.clamp(0.0, 0.80);
+        self.liquid_glass_refraction = self.liquid_glass_refraction.clamp(0.0, 1.0);
+        self.liquid_glass_dispersion = self.liquid_glass_dispersion.clamp(0.0, 1.0);
+        self.top_bar.height_px = self.top_bar.height_px.clamp(26.0, 44.0);
+        self.top_bar.surface.opacity = self.top_bar.surface.opacity.clamp(0.0, 1.0);
+        for cw in &mut self.custom_widgets {
+            cw.interval_secs = cw.interval_secs.clamp(2, 3600);
+            cw.max_width = cw.max_width.clamp(56.0, 320.0);
+        }
         for rule in &mut self.app_surface_rules {
             rule.opacity = rule.opacity.clamp(0.0, 1.0);
         }

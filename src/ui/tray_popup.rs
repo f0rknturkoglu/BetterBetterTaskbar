@@ -2,7 +2,8 @@ use crate::config::{AppSettings, Localization, SurfaceKind};
 use crate::layout::RectF;
 use crate::platform::backdrop::{apply_window_backdrop, BackdropKind, CornerKind};
 use crate::platform::tray::{
-    discover_tray_apps, open_tray_app_context_menu, terminate_process_by_pid, TrayAppItem,
+    discover_tray_apps, open_tray_app_context_menu, terminate_process_by_pid,
+    trigger_native_tray_context_menu, TrayAppItem,
 };
 use crate::render::engine::{
     d2d_color, d2d_rect, IconCache, RenderContext, TextAlign, TextWeight, WindowTarget,
@@ -289,6 +290,18 @@ unsafe extern "system" fn wnd_proc(
                 let idx = st.scroll_offset + vis_i;
                 if row_rects(vis_i, width).0.contains(px, py) {
                     if let Some(item) = st.items.get(idx).cloned() {
+                        let shift_down = windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(
+                            windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT.0 as i32,
+                        ) < 0;
+                        if !shift_down && item.callback_msg != 0 && item.hwnd_raw != 0 {
+                            let mut pt = windows::Win32::Foundation::POINT::default();
+                            let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
+                            st.visible = false;
+                            crate::ui::window_base::light_dismiss_unwatch(hwnd);
+                            hide_window(hwnd);
+                            let _ = trigger_native_tray_context_menu(&item, pt.x, pt.y);
+                            return LRESULT(0);
+                        }
                         let is_pinned = st.settings.pinned_tray_icons.iter().any(|p| p == &item.id);
                         st.menu_open = true;
                         let cmd = show_tray_context_menu(hwnd, &st.loc, &item, is_pinned);

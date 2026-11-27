@@ -64,9 +64,13 @@ pub(super) fn row_group(loc: &Localization, id: &str) -> (u8, String) {
         "theme_icons" => (0, loc.get_or("GroupIcons", "Icons").into()),
         "edge" | "layout" | "position" => (0, loc.get_or("GroupPlacement", "Placement").into()),
         "size" | "dock_scale" => (1, loc.get_or("GroupSize", "Size").into()),
-        "autohide" | "all_monitors" | "cur_desktop" => {
-            (2, loc.get_or("GroupVisibility", "Visibility").into())
-        }
+        "autohide"
+        | "all_monitors"
+        | "cur_desktop"
+        | "top_bar_enabled"
+        | "top_bar_layout"
+        | "top_bar_height"
+        | "top_bar_hide_bottom_widgets" => (2, loc.get_or("GroupVisibility", "Visibility").into()),
         "hc_mode" | "hc_tl" | "hc_tr" | "hc_bl" | "hc_br" => {
             (3, loc.get_or("GroupHotCorners", "Hot corners").into())
         }
@@ -97,7 +101,7 @@ pub(super) fn row_group(loc: &Localization, id: &str) -> (u8, String) {
             (1, loc.get_or("GroupIndicators", "Indicators").into())
         }
         "nu_enabled" | "nu_acrylic" => (0, loc.get_or("NavNextUp", "Up Next flyout").into()),
-        "tm_enabled" | "tm_ctrls" | "tm_fixed" | "tm_hide_idle" => {
+        "tm_enabled" | "tm_ctrls" | "tm_fixed" | "tm_hide_idle" | "prefer_playing_media" => {
             (0, loc.get_or("WidgetMedia", "Media widget").into())
         }
         "tv_enabled" | "tv_bars" | "tv_centered" => (
@@ -116,7 +120,9 @@ pub(super) fn row_group(loc: &Localization, id: &str) -> (u8, String) {
             (0, loc.get_or("NavHotkeys", "Keyboard shortcuts").into())
         }
         "start_action" | "show_bin" => (1, loc.get_or("GroupDockButtons", "Dock buttons").into()),
-        "open_data" | "check_update" => (0, loc.get_or("NavAbout", "About").into()),
+        "open_data" | "check_update" | "install_update" | "auto_check_updates" => {
+            (0, loc.get_or("NavAbout", "About").into())
+        }
         "quit_app" => (1, loc.get_or("ExitApp", "Exit").into()),
         _ => (40, String::new()),
     }
@@ -372,6 +378,9 @@ pub(super) fn build_rows_for_state(st: &SettingsState) -> Vec<SettingRow> {
                     crate::config::SurfaceBackground::None => loc
                         .get_or("SurfaceClear", "Transparent (Clear)")
                         .to_string(),
+                    crate::config::SurfaceBackground::LiquidGlass => loc
+                        .get_or("SurfaceLiquidGlass", "Liquid Glass (GPU)")
+                        .to_string(),
                 },
                 "dock_bg",
             ),
@@ -392,7 +401,8 @@ pub(super) fn build_rows_for_state(st: &SettingsState) -> Vec<SettingRow> {
                     crate::config::SurfaceBackground::Solid => {
                         loc.get_or("SurfaceSolid", "Solid").to_string()
                     }
-                    crate::config::SurfaceBackground::None => loc
+                    crate::config::SurfaceBackground::None
+                    | crate::config::SurfaceBackground::LiquidGlass => loc
                         .get_or("SurfaceClear", "Transparent (Clear)")
                         .to_string(),
                 },
@@ -462,6 +472,37 @@ pub(super) fn build_rows_for_state(st: &SettingsState) -> Vec<SettingRow> {
                 ),
                 s.hover_spotlight_enabled,
                 "spotlight",
+            ),
+            SettingRow::cycle(
+                loc.get_or("SetTitle_accent_source", "Dynamic Accent Color Source"),
+                loc.get_or(
+                    "SetSub_accent_source",
+                    "ThemeDefault / WindowsDwm / WallpaperDominant",
+                ),
+                format!("{:?}", s.accent_source),
+                "accent_source",
+            ),
+            SettingRow::toggle(
+                loc.get_or("SetTitle_genie_minimize", "Genie Window Minimize Animation"),
+                loc.get_or(
+                    "SetSub_genie_minimize",
+                    "Shrinks minimized window live thumbnail cleanly into its dock icon",
+                ),
+                s.genie_minimize_enabled,
+                "genie_minimize",
+            ),
+            SettingRow::toggle(
+                loc.get_or(
+                    "SetTitle_state_fs_hide",
+                    "Auto-Hide Dock in Fullscreen Games",
+                ),
+                loc.get_or(
+                    "SetSub_state_fs_hide",
+                    "Forces dock hidden whenever a fullscreen game/video takes focus",
+                ),
+                s.surface_state_matrix.fullscreen_game.enabled
+                    && s.surface_state_matrix.fullscreen_game.auto_hide_override == Some(true),
+                "state_fs_hide",
             ),
         ],
     );
@@ -549,6 +590,43 @@ pub(super) fn build_rows_for_state(st: &SettingsState) -> Vec<SettingRow> {
                 ),
                 s.current_desktop_only,
                 "cur_desktop",
+            ),
+            SettingRow::toggle(
+                loc.get_or(
+                    "SetTitle_top_bar_enabled",
+                    "Dual Bar Mode (Top Status Bar + Bottom Dock)",
+                ),
+                loc.get_or(
+                    "SetSub_top_bar_enabled",
+                    "Shows an independent slim top system bar alongside your floating dock",
+                ),
+                s.top_bar.enabled,
+                "top_bar_enabled",
+            ),
+            SettingRow::cycle(
+                loc.get_or("SetTitle_top_bar_layout", "Top Status Bar Layout"),
+                loc.get_or("SetSub_top_bar_layout", "FullWidth / Floating"),
+                format!("{:?}", s.top_bar.layout),
+                "top_bar_layout",
+            ),
+            SettingRow::slider(
+                loc.get_or("SetTitle_top_bar_height", "Top Status Bar Height"),
+                loc.get_or("SetSub_top_bar_height", "Slim bar thickness (26px - 44px)"),
+                ((s.top_bar.height_px - 26.0) / 18.0).clamp(0.0, 1.0),
+                format!("{:.0}px", s.top_bar.height_px),
+                "top_bar_height",
+            ),
+            SettingRow::toggle(
+                loc.get_or(
+                    "SetTitle_top_bar_hide_bottom",
+                    "Move Widgets & Tray to Top Bar",
+                ),
+                loc.get_or(
+                    "SetSub_top_bar_hide_bottom",
+                    "Keeps bottom dock as pure app launcher when Dual Bar is active",
+                ),
+                s.top_bar.hide_widgets_on_bottom_dock,
+                "top_bar_hide_bottom_widgets",
             ),
             SettingRow::cycle(
                 loc.get_or("SetTitle_hc_mode", "Hot Corners"),
@@ -695,6 +773,15 @@ pub(super) fn build_rows_for_state(st: &SettingsState) -> Vec<SettingRow> {
             ),
             loc.get_or("SetBtn_copy_ai_widget_prompt", "Copy Prompt"),
             "copy_ai_widget_prompt",
+        ),
+        SettingRow::action(
+            loc.get_or("SetTitle_add_sample_widget", "Add Multi-Script Ping Widget"),
+            loc.get_or(
+                "SetSub_add_sample_widget",
+                "Adds an extra CLI/JSON script widget (custom:ping) alongside existing widgets",
+            ),
+            loc.get_or("SetBtn_add_sample_widget", "Add Ping"),
+            "add_sample_custom_widget",
         ),
     ];
     for desc in WIDGET_CATALOG {
@@ -962,6 +1049,18 @@ pub(super) fn build_rows_for_state(st: &SettingsState) -> Vec<SettingRow> {
                 "tm_hide_idle",
             ),
             SettingRow::toggle(
+                loc.get_or(
+                    "SetTitle_prefer_playing_media",
+                    "Prefer Playing Media Session Automatically",
+                ),
+                loc.get_or(
+                    "SetSub_prefer_playing_media",
+                    "Keeps active Spotify/music ahead of paused YouTube browser tabs unless pinned",
+                ),
+                s.prefer_playing_media_session,
+                "prefer_playing_media",
+            ),
+            SettingRow::toggle(
                 loc.get_or("SetTitle_tv_enabled", "Enable WASAPI Audio Visualizer"),
                 loc.get_or(
                     "SetSub_tv_enabled",
@@ -1122,6 +1221,30 @@ pub(super) fn build_rows_for_state(st: &SettingsState) -> Vec<SettingRow> {
                 },
                 loc.get_or("SetBtn_check_update", "Check Now"),
                 "check_update",
+            ),
+            SettingRow::toggle(
+                loc.get_or(
+                    "SetTitle_auto_check_updates",
+                    "Automatic Background Update Check",
+                ),
+                loc.get_or(
+                    "SetSub_auto_check_updates",
+                    "Silently checks GitHub Releases once per day",
+                ),
+                s.auto_check_updates,
+                "auto_check_updates",
+            ),
+            SettingRow::action(
+                loc.get_or(
+                    "SetTitle_install_update",
+                    "Download & Install Latest Update",
+                ),
+                loc.get_or(
+                    "SetSub_install_update",
+                    "Verifies SHA-256 checksum and applies atomic self-update",
+                ),
+                loc.get_or("SetBtn_install_update", "Install"),
+                "install_update",
             ),
             SettingRow::action(
                 loc.get_or("SetTitle_quit_app", "Restore Native Windows Taskbar & Quit"),

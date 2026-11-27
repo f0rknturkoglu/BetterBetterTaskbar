@@ -1,5 +1,6 @@
 pub mod animation;
 pub mod engine;
+pub mod liquid_glass;
 pub mod primitives;
 
 pub use animation::{ease, SpringScalar, TweenScalar};

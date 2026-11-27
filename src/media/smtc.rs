@@ -78,6 +78,7 @@ pub enum MediaCommand {
     SelectSession(String),
     CycleSession(bool),
     ClearPinnedSession,
+    SetPreferPlaying(bool),
     PauseOthers(String),
     Refresh,
 }
@@ -121,6 +122,7 @@ impl SmtcManager {
 
                 let mut last_track_key = String::new();
                 let mut pinned_id = String::new();
+                let mut prefer_playing = true;
 
                 // Initial read
                 refresh_sessions(
@@ -128,6 +130,7 @@ impl SmtcManager {
                     &snap_clone,
                     &mut last_track_key,
                     &pinned_id,
+                    prefer_playing,
                     &on_update,
                 );
 
@@ -142,6 +145,7 @@ impl SmtcManager {
                                     &snap_clone,
                                     &mut last_track_key,
                                     &pinned_id,
+                                    prefer_playing,
                                     &on_update,
                                 );
                             }
@@ -162,6 +166,7 @@ impl SmtcManager {
                                     &snap_clone,
                                     &mut last_track_key,
                                     &pinned_id,
+                                    prefer_playing,
                                     &on_update,
                                 );
                             }
@@ -172,6 +177,18 @@ impl SmtcManager {
                                     &snap_clone,
                                     &mut last_track_key,
                                     &pinned_id,
+                                    prefer_playing,
+                                    &on_update,
+                                );
+                            }
+                            MediaCommand::SetPreferPlaying(val) => {
+                                prefer_playing = val;
+                                refresh_sessions(
+                                    &manager,
+                                    &snap_clone,
+                                    &mut last_track_key,
+                                    &pinned_id,
+                                    prefer_playing,
                                     &on_update,
                                 );
                             }
@@ -198,6 +215,7 @@ impl SmtcManager {
                                     &snap_clone,
                                     &mut last_track_key,
                                     &pinned_id,
+                                    prefer_playing,
                                     &on_update,
                                 );
                             }
@@ -218,6 +236,7 @@ impl SmtcManager {
                         &snap_clone,
                         &mut last_track_key,
                         &pinned_id,
+                        prefer_playing,
                         &on_update,
                     );
                 }
@@ -253,11 +272,54 @@ pub fn filter_session_id(app_id: &str, settings: &AppSettings) -> bool {
     }
 }
 
+/// Chooses the preferred active media session index:
+/// 1) Exact or player-prefix match for `pinned_id` if non-empty
+/// 2) When `prefer_playing` is true, first session currently `Playing` (keeps Spotify over paused YouTube tabs)
+/// 3) Windows current session ID fallback, else 0.
+pub fn select_preferred_session_index(
+    sessions: &[MediaSessionInfo],
+    pinned_id: &str,
+    current_id: &str,
+    prefer_playing: bool,
+) -> usize {
+    if sessions.is_empty() {
+        return 0;
+    }
+    let pin = pinned_id.trim();
+    if !pin.is_empty() {
+        if let Some(idx) = sessions.iter().position(|s| s.id.eq_ignore_ascii_case(pin)) {
+            return idx;
+        }
+        let pin_low = pin.to_ascii_lowercase();
+        if let Some(idx) = sessions.iter().position(|s| {
+            s.id.to_ascii_lowercase().starts_with(&pin_low)
+                || s.player_name.eq_ignore_ascii_case(pin)
+        }) {
+            return idx;
+        }
+    }
+    if prefer_playing {
+        if let Some(idx) = sessions
+            .iter()
+            .position(|s| s.status == MediaPlaybackState::Playing)
+        {
+            return idx;
+        }
+    }
+    if !current_id.is_empty() {
+        if let Some(idx) = sessions.iter().position(|s| s.id == current_id) {
+            return idx;
+        }
+    }
+    0
+}
+
 unsafe fn refresh_sessions(
     manager: &GlobalSystemMediaTransportControlsSessionManager,
     snap_arc: &Arc<RwLock<MediaSnapshot>>,
     last_track_key: &mut String,
     pinned_id: &str,
+    prefer_playing: bool,
     on_update: &Arc<dyn Fn() + Send + Sync>,
 ) {
     let Ok(list) = manager.GetSessions() else {
@@ -272,20 +334,16 @@ unsafe fn refresh_sessions(
 
     let count = list.Size().unwrap_or(0);
     let mut sessions = Vec::new();
-    let mut active_index = 0usize;
 
     for i in 0..count {
         let Ok(sess) = list.GetAt(i) else {
             continue;
         };
-        let info = read_single_session(&sess);
-        if (!pinned_id.is_empty() && info.id.eq_ignore_ascii_case(pinned_id))
-            || (pinned_id.is_empty() && info.id == current_id)
-        {
-            active_index = sessions.len();
-        }
-        sessions.push(info);
+        sessions.push(read_single_session(&sess));
     }
+
+    let active_index =
+        select_preferred_session_index(&sessions, pinned_id, &current_id, prefer_playing);
 
     let next_up_track = sessions.get(active_index).and_then(|active| {
         let key = format!("{}|{}", active.title, active.artist);
@@ -518,7 +576,8 @@ unsafe fn dispatch_command(
         | MediaCommand::PauseOthers(_)
         | MediaCommand::Refresh
         | MediaCommand::CycleSession(_)
-        | MediaCommand::ClearPinnedSession => {}
+        | MediaCommand::ClearPinnedSession
+        | MediaCommand::SetPreferPlaying(_) => {}
     }
 }
 

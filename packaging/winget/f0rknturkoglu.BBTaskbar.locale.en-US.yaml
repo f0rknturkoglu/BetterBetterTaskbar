@@ -1,0 +1,21 @@
+PackageIdentifier: f0rknturkoglu.BBTaskbar
+PackageVersion: 0.1.0
+PackageLocale: en-US
+Publisher: f0rknturkoglu
+PublisherUrl: https://github.com/f0rknturkoglu/BetterBetterTaskbar
+PublisherSupportUrl: https://github.com/f0rknturkoglu/BetterBetterTaskbar/issues
+PackageName: BetterBetterTaskBar (BBTaskbar)
+PackageUrl: https://github.com/f0rknturkoglu/BetterBetterTaskbar
+License: MIT
+LicenseUrl: https://github.com/f0rknturkoglu/BetterBetterTaskbar/blob/main/LICENSE
+ShortDescription: Ultra-lightweight native Rust + Direct2D floating dock, taskbar replacement, Dynamic Island, and Fluent 2 flyouts for Windows 10 & 11.
+Tags:
+  - taskbar
+  - dock
+  - windows-11
+  - dynamic-island
+  - direct2d
+  - rust
+ReleaseNotesUrl: https://github.com/f0rknturkoglu/BetterBetterTaskbar/releases/tag/v0.1.0
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

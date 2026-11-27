@@ -48,10 +48,20 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
         g.bar_rect.height,
     );
 
-    let (top, bot, border, bt, vis, hint_vis) = st.tokens.resolve_dock_surface_with_rules(
+    let resolved = st.tokens.resolve_dock_surface_full(
         &st.settings,
         st.dynamic_state,
         &st.active_exe_name,
+        &st.active_window_title,
+    );
+    let (top, bot, border, bt, vis, hint_vis, use_liquid_glass) = (
+        resolved.top,
+        resolved.bot,
+        resolved.border,
+        resolved.border_thickness,
+        resolved.visible,
+        resolved.hint_visible,
+        resolved.use_liquid_glass,
     );
 
     let radius = if st.settings.layout == DockLayout::FullWidth {
@@ -132,12 +142,33 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
 
     for &pill in &pill_rects {
         if vis || hint_vis {
-            let sheen = if hint_vis {
+            let sheen = if use_liquid_glass {
+                Some(ColorRgba::new(0.88, 0.94, 1.0, 0.34))
+            } else if hint_vis {
                 Some(st.tokens.sheen_color.with_alpha(0.35))
             } else {
                 Some(st.tokens.sheen_color)
             };
             draw_glass_surface(&rt, pill, radius, top, bot, border, bt, sheen);
+            if use_liquid_glass {
+                // Chromatic refractive bevel rim accent (top warm + bottom cool edge)
+                let inner = RectF::new(
+                    pill.x + 1.0,
+                    pill.y + 1.0,
+                    (pill.width - 2.0).max(2.0),
+                    (pill.height - 2.0).max(2.0),
+                );
+                if let Ok(br) = rt
+                    .CreateSolidColorBrush(&d2d_color(ColorRgba::new(0.65, 0.88, 1.0, 0.24)), None)
+                {
+                    let rr = D2D1_ROUNDED_RECT {
+                        rect: d2d_rect(inner.x, inner.y, inner.width, inner.height),
+                        radiusX: (radius - 1.0).max(0.0),
+                        radiusY: (radius - 1.0).max(0.0),
+                    };
+                    rt.DrawRoundedRectangle(&rr, &br, 1.1, None);
+                }
+            }
         }
         if false && st.settings.hover_spotlight_enabled {
             if let Some((px, py)) = st.pointer_pos {
@@ -1458,6 +1489,7 @@ pub(super) fn widget_glyph(id: &str, data: &WidgetDataContext<'_>) -> Option<Gly
         "ColorPicker" => GlyphKind::Eyedropper,
         "PowerToys" => GlyphKind::Focus,
         "CustomScript" => GlyphKind::Spark,
+        other if other.starts_with("custom:") => GlyphKind::Spark,
         other if other.starts_with("AiLimits") || other.starts_with("AiUsage") => GlyphKind::Spark,
         _ => return None,
     })

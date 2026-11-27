@@ -448,15 +448,23 @@ pub fn close_window(hwnd_raw: usize) {
 }
 
 pub fn launch_app(path_or_target: &str) {
+    launch_app_with_args(path_or_target, "");
+}
+
+pub fn launch_app_with_args(path_or_target: &str, args: &str) {
     #[cfg(windows)]
     unsafe {
         use windows::Win32::UI::Shell::ShellExecuteW;
         if path_or_target.starts_with("shell:") {
             let arg = HSTRING::from(path_or_target);
             let _ = ShellExecuteW(None, w!("open"), w!("explorer.exe"), &arg, None, SW_SHOW);
-        } else {
+        } else if args.trim().is_empty() {
             let target = HSTRING::from(path_or_target);
             let _ = ShellExecuteW(None, w!("open"), &target, None, None, SW_SHOW);
+        } else {
+            let target = HSTRING::from(path_or_target);
+            let arg_h = HSTRING::from(args);
+            let _ = ShellExecuteW(None, w!("open"), &target, &arg_h, None, SW_SHOW);
         }
     }
 }
@@ -639,6 +647,29 @@ pub fn does_any_window_overlap_rect(
         }
     }
     false
+}
+
+pub fn evaluate_dynamic_surface_state_ex(
+    windows: &[TrackedWindow],
+    monitor_handle: usize,
+    energy_saver: bool,
+    fullscreen_active: bool,
+    foreground_exe: &str,
+) -> crate::config::DynamicSurfaceState {
+    if energy_saver {
+        return crate::config::DynamicSurfaceState::BatterySaver;
+    }
+    if fullscreen_active {
+        return crate::config::DynamicSurfaceState::FullscreenGame;
+    }
+    let fg_low = foreground_exe.trim().to_ascii_lowercase();
+    if fg_low == "startmenuexperiencehost.exe"
+        || fg_low == "searchhost.exe"
+        || fg_low == "shellexperiencehost.exe"
+    {
+        return crate::config::DynamicSurfaceState::StartMenuOpen;
+    }
+    evaluate_dynamic_surface_state(windows, monitor_handle, false)
 }
 
 pub fn evaluate_dynamic_surface_state(

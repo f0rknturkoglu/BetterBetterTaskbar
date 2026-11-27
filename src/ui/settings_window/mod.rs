@@ -77,6 +77,7 @@ pub enum SettingsUiAction {
     RepairNativeTaskbar,
     RestoreAndQuit,
     CheckForUpdates,
+    InstallUpdate,
 }
 
 #[derive(Clone)]
@@ -766,7 +767,8 @@ fn apply_row_click(st: &mut SettingsState, id: &str, click_frac: Option<f32>) {
             s.dock_surface.background = match s.dock_surface.background {
                 SurfaceBackground::Glass => SurfaceBackground::Solid,
                 SurfaceBackground::Solid => SurfaceBackground::None,
-                SurfaceBackground::None => SurfaceBackground::Glass,
+                SurfaceBackground::None => SurfaceBackground::LiquidGlass,
+                SurfaceBackground::LiquidGlass => SurfaceBackground::Glass,
             };
         }
         "dock_opacity" => {
@@ -783,7 +785,9 @@ fn apply_row_click(st: &mut SettingsState, id: &str, click_frac: Option<f32>) {
             s.menu_surface.background = match s.menu_surface.background {
                 SurfaceBackground::Glass => SurfaceBackground::Solid,
                 SurfaceBackground::Solid => SurfaceBackground::None,
-                SurfaceBackground::None => SurfaceBackground::Glass,
+                SurfaceBackground::None | SurfaceBackground::LiquidGlass => {
+                    SurfaceBackground::Glass
+                }
             };
         }
         "magnify" => s.magnification_enabled = !s.magnification_enabled,
@@ -818,6 +822,28 @@ fn apply_row_click(st: &mut SettingsState, id: &str, click_frac: Option<f32>) {
         }
         "dyn_surface" => s.dynamic_surface_enabled = !s.dynamic_surface_enabled,
         "spotlight" => s.hover_spotlight_enabled = !s.hover_spotlight_enabled,
+        "accent_source" => {
+            s.accent_source = match s.accent_source {
+                crate::config::AccentColorSource::ThemeDefault => {
+                    crate::config::AccentColorSource::WindowsDwm
+                }
+                crate::config::AccentColorSource::WindowsDwm => {
+                    crate::config::AccentColorSource::WallpaperDominant
+                }
+                crate::config::AccentColorSource::WallpaperDominant => {
+                    crate::config::AccentColorSource::ThemeDefault
+                }
+            };
+        }
+        "genie_minimize" => s.genie_minimize_enabled = !s.genie_minimize_enabled,
+        "state_fs_hide" => {
+            let on = !(s.surface_state_matrix.fullscreen_game.enabled
+                && s.surface_state_matrix.fullscreen_game.auto_hide_override == Some(true));
+            s.surface_state_matrix.fullscreen_game.enabled = on;
+            s.surface_state_matrix.fullscreen_game.background =
+                crate::config::SurfaceBackground::None;
+            s.surface_state_matrix.fullscreen_game.auto_hide_override = Some(on);
+        }
         "theme_icons" => s.theme_application_icons = !s.theme_application_icons,
         "edge" => {
             s.edge = match s.edge {
@@ -879,6 +905,21 @@ fn apply_row_click(st: &mut SettingsState, id: &str, click_frac: Option<f32>) {
         "hc_bl" => s.hot_corner_bottom_left = s.hot_corner_bottom_left.next(),
         "hc_br" => s.hot_corner_bottom_right = s.hot_corner_bottom_right.next(),
         "cur_desktop" => s.current_desktop_only = !s.current_desktop_only,
+        "top_bar_enabled" => s.top_bar.enabled = !s.top_bar.enabled,
+        "top_bar_layout" => {
+            s.top_bar.layout = match s.top_bar.layout {
+                DockLayout::FullWidth => DockLayout::Floating,
+                DockLayout::Floating | DockLayout::Split => DockLayout::FullWidth,
+            };
+        }
+        "top_bar_height" => {
+            if let Some(f) = click_frac {
+                s.top_bar.height_px = (26.0 + f * 18.0).clamp(26.0, 44.0).round();
+            }
+        }
+        "top_bar_hide_bottom_widgets" => {
+            s.top_bar.hide_widgets_on_bottom_dock = !s.top_bar.hide_widgets_on_bottom_dock;
+        }
         "weather_unit" => {
             s.weather_unit = match s.weather_unit {
                 TemperatureUnit::Celsius => TemperatureUnit::Fahrenheit,
@@ -932,6 +973,7 @@ fn apply_row_click(st: &mut SettingsState, id: &str, click_frac: Option<f32>) {
         "tm_ctrls" => s.taskbar_widget_controls_enabled = !s.taskbar_widget_controls_enabled,
         "tm_fixed" => s.taskbar_widget_fixed_width = !s.taskbar_widget_fixed_width,
         "tm_hide_idle" => s.taskbar_widget_hide_when_paused = !s.taskbar_widget_hide_when_paused,
+        "prefer_playing_media" => s.prefer_playing_media_session = !s.prefer_playing_media_session,
         "tv_enabled" => s.taskbar_visualizer_enabled = !s.taskbar_visualizer_enabled,
         "tv_bars" => {
             if let Some(f) = click_frac {
@@ -1001,6 +1043,37 @@ fn apply_row_click(st: &mut SettingsState, id: &str, click_frac: Option<f32>) {
             } else {
                 "Clipboard unavailable".into()
             };
+            return;
+        }
+        "add_sample_custom_widget" => {
+            let id = "custom:ping".to_string();
+            if !s.custom_widgets.iter().any(|c| c.id == id) {
+                s.custom_widgets.push(crate::config::CustomWidgetConfig {
+                    id: id.clone(),
+                    title: "Ping".into(),
+                    command: "$p=Test-Connection 1.1.1.1 -Count 1 -EA SilentlyContinue; @{primary=\"$($p.ResponseTime)ms\";secondary=\"1.1.1.1\";state=\"ok\"} | ConvertTo-Json -Compress".into(),
+                    interval_secs: 15,
+                    ..Default::default()
+                });
+            }
+            if !s.widgets.iter().any(|w| w == &id) {
+                s.widgets.push(id);
+            }
+            st.script_status = st
+                .loc
+                .get_or("CustomWidgetAdded", "Added custom:ping widget")
+                .to_string();
+        }
+        "auto_check_updates" => s.auto_check_updates = !s.auto_check_updates,
+        "install_update" => {
+            st.update_status = st
+                .loc
+                .get_or(
+                    "DownloadingUpdate",
+                    "Downloading & verifying SHA-256 update…",
+                )
+                .to_string();
+            let _ = st.tx.send(SettingsUiAction::InstallUpdate);
             return;
         }
         "check_update" => {

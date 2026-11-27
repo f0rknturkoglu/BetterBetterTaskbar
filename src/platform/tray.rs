@@ -29,6 +29,9 @@ pub struct TrayAppItem {
     pub exe_name: String,
     pub pid: u32,
     pub hwnd_raw: usize,
+    pub u_id: u32,
+    pub callback_msg: u32,
+    pub notify_version: u32,
 }
 
 fn parse_braced_guid(s: &str) -> Option<GUID> {
@@ -330,6 +333,9 @@ unsafe fn discover_notify_icon_registry_apps(
                             exe_name,
                             pid,
                             hwnd_raw,
+                            u_id: 0,
+                            callback_msg: 0,
+                            notify_version: 0,
                         });
                     }
                 }
@@ -400,6 +406,9 @@ pub fn discover_tray_apps(own_pid: u32) -> Vec<TrayAppItem> {
                                     exe_name,
                                     pid,
                                     hwnd_raw: hwnd.0 as usize,
+                                    u_id: 0,
+                                    callback_msg: 0,
+                                    notify_version: 0,
                                 });
                             }
                         }
@@ -525,6 +534,9 @@ pub fn discover_tray_apps(own_pid: u32) -> Vec<TrayAppItem> {
                     exe_name,
                     pid,
                     hwnd_raw: hwnd.0 as usize,
+                    u_id: 0,
+                    callback_msg: 0,
+                    notify_version: 0,
                 });
             }
             BOOL(1)
@@ -533,6 +545,24 @@ pub fn discover_tray_apps(own_pid: u32) -> Vec<TrayAppItem> {
             Some(enum_top),
             LPARAM(&mut hctx as *mut HiddenCtx<'_> as isize),
         );
+
+        // 5) Enrich discovered tray apps with live Explorer ToolbarWindow32 callback metadata
+        //    (owner HWND, uID, uCallbackMessage) via read-only cross-process TB_GETBUTTON query.
+        let native_icons = read_explorer_toolbar_tray_icons();
+        if !native_icons.is_empty() {
+            for item in &mut items {
+                if let Some(m) = native_icons.iter().find(|n| {
+                    n.pid == item.pid
+                        || (!item.exe_path.is_empty()
+                            && n.exe_lower == item.exe_path.to_ascii_lowercase())
+                }) {
+                    item.hwnd_raw = m.hwnd_raw;
+                    item.u_id = m.u_id;
+                    item.callback_msg = m.callback_msg;
+                    item.notify_version = m.notify_version;
+                }
+            }
+        }
     }
     dedupe_tray_items(items)
 }
@@ -654,6 +684,224 @@ pub fn restore_tray_app_window(hwnd_raw: usize) {
             let _ = ShowWindow(hwnd, SW_RESTORE);
             let _ = PostMessageW(hwnd, WM_LBUTTONUP, WPARAM(0), LPARAM(0));
         }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct NativeTrayIconMeta {
+    pid: u32,
+    exe_lower: String,
+    hwnd_raw: usize,
+    u_id: u32,
+    callback_msg: u32,
+    notify_version: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct TbButton64 {
+    i_bitmap: i32,
+    id_command: i32,
+    fs_state: u8,
+    fs_style: u8,
+    b_reserved: [u8; 6],
+    dw_data: usize,
+    i_string: isize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct TrayData64 {
+    hwnd: u64,
+    u_id: u32,
+    u_callback_message: u32,
+    reserved: [u32; 2],
+    hicon: u64,
+}
+
+/// Safely reads Explorer's `ToolbarWindow32` notification area buttons (main + overflow)
+/// using read-only `OpenProcess` + `VirtualAllocEx` + `ReadProcessMemory` (no DLL injection).
+unsafe fn read_explorer_toolbar_tray_icons() -> Vec<NativeTrayIconMeta> {
+    use windows::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+    use windows::Win32::System::Memory::{
+        VirtualAllocEx, VirtualFreeEx, MEM_COMMIT, MEM_RELEASE, PAGE_READWRITE,
+    };
+    use windows::Win32::System::Threading::{
+        PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
+
+    const TB_GETBUTTON: u32 = 0x0417;
+    const TB_BUTTONCOUNT: u32 = 0x0418;
+
+    let mut out = Vec::new();
+    let mut toolbars: Vec<HWND> = Vec::new();
+
+    let tray = FindWindowW(w!("Shell_TrayWnd"), None).unwrap_or_default();
+    if !tray.0.is_null() {
+        let notify = FindWindowExW(tray, None, w!("TrayNotifyWnd"), None).unwrap_or_default();
+        if !notify.0.is_null() {
+            let sys_pager = FindWindowExW(notify, None, w!("SysPager"), None).unwrap_or_default();
+            let parent = if !sys_pager.0.is_null() {
+                sys_pager
+            } else {
+                notify
+            };
+            let tb = FindWindowExW(parent, None, w!("ToolbarWindow32"), None).unwrap_or_default();
+            if !tb.0.is_null() {
+                toolbars.push(tb);
+            }
+        }
+    }
+    let overflow = FindWindowW(w!("NotifyIconOverflowWindow"), None).unwrap_or_default();
+    if !overflow.0.is_null() {
+        let tb = FindWindowExW(overflow, None, w!("ToolbarWindow32"), None).unwrap_or_default();
+        if !tb.0.is_null() {
+            toolbars.push(tb);
+        }
+    }
+
+    for tb in toolbars {
+        let count = SendMessageW(tb, TB_BUTTONCOUNT, WPARAM(0), LPARAM(0)).0 as usize;
+        if count == 0 || count > 256 {
+            continue;
+        }
+        let mut explorer_pid = 0u32;
+        GetWindowThreadProcessId(tb, Some(&mut explorer_pid));
+        if explorer_pid == 0 {
+            continue;
+        }
+        let Ok(proc_handle) = OpenProcess(
+            PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE,
+            false,
+            explorer_pid,
+        ) else {
+            continue;
+        };
+        let remote_buf = VirtualAllocEx(
+            proc_handle,
+            None,
+            std::mem::size_of::<TbButton64>(),
+            MEM_COMMIT,
+            PAGE_READWRITE,
+        );
+        if remote_buf.is_null() {
+            let _ = CloseHandle(proc_handle);
+            continue;
+        }
+
+        for idx in 0..count {
+            let ok =
+                SendMessageW(tb, TB_GETBUTTON, WPARAM(idx), LPARAM(remote_buf as isize)).0 != 0;
+            if !ok {
+                continue;
+            }
+            let mut btn = TbButton64::default();
+            let mut read_bytes = 0usize;
+            if ReadProcessMemory(
+                proc_handle,
+                remote_buf,
+                &mut btn as *mut TbButton64 as *mut core::ffi::c_void,
+                std::mem::size_of::<TbButton64>(),
+                Some(&mut read_bytes),
+            )
+            .is_err()
+                || btn.dw_data == 0
+            {
+                continue;
+            }
+            let mut td = TrayData64::default();
+            if ReadProcessMemory(
+                proc_handle,
+                btn.dw_data as *const core::ffi::c_void,
+                &mut td as *mut TrayData64 as *mut core::ffi::c_void,
+                std::mem::size_of::<TrayData64>(),
+                Some(&mut read_bytes),
+            )
+            .is_err()
+                || td.hwnd == 0
+            {
+                continue;
+            }
+            let owner_hwnd = HWND(td.hwnd as usize as *mut core::ffi::c_void);
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(owner_hwnd, Some(&mut pid));
+            if pid == 0 {
+                continue;
+            }
+            let exe_lower = query_process_path(pid)
+                .map(|p| p.to_ascii_lowercase())
+                .unwrap_or_default();
+            out.push(NativeTrayIconMeta {
+                pid,
+                exe_lower,
+                hwnd_raw: td.hwnd as usize,
+                u_id: td.u_id,
+                callback_msg: td.u_callback_message,
+                notify_version: 4,
+            });
+        }
+
+        let _ = VirtualFreeEx(proc_handle, remote_buf, 0, MEM_RELEASE);
+        let _ = CloseHandle(proc_handle);
+    }
+
+    out
+}
+
+/// Sends a real Win32 shell notification area right-click callback (`uCallbackMessage`)
+/// directly to the tray host HWND so apps like Steam/Discord/VPN open their native menu.
+pub fn trigger_native_tray_context_menu(item: &TrayAppItem, x: i32, y: i32) -> bool {
+    if item.hwnd_raw == 0 || item.callback_msg == 0 {
+        return false;
+    }
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            AllowSetForegroundWindow, SetForegroundWindow,
+        };
+        let hwnd = HWND(item.hwnd_raw as *mut core::ffi::c_void);
+        if hwnd.0.is_null() {
+            return false;
+        }
+        if item.pid != 0 {
+            let _ = AllowSetForegroundWindow(item.pid);
+        }
+        let _ = SetForegroundWindow(hwnd);
+        if item.notify_version >= 4 {
+            let packed_xy = ((y as u16 as usize) << 16) | (x as u16 as usize);
+            let _ = PostMessageW(
+                hwnd,
+                item.callback_msg,
+                WPARAM(packed_xy),
+                LPARAM(((item.u_id as isize) << 16) | (WM_RBUTTONUP as isize)),
+            );
+            let _ = PostMessageW(
+                hwnd,
+                item.callback_msg,
+                WPARAM(packed_xy),
+                LPARAM(((item.u_id as isize) << 16) | (WM_CONTEXTMENU as isize)),
+            );
+        } else {
+            let _ = PostMessageW(
+                hwnd,
+                item.callback_msg,
+                WPARAM(item.u_id as usize),
+                LPARAM(WM_RBUTTONUP as isize),
+            );
+            let _ = PostMessageW(
+                hwnd,
+                item.callback_msg,
+                WPARAM(item.u_id as usize),
+                LPARAM(WM_CONTEXTMENU as isize),
+            );
+        }
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (x, y);
+        false
     }
 }
 

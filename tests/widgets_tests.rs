@@ -121,6 +121,7 @@ fn widget_formatters_and_animations_work() {
         clipboard_preview: "cargo test",
         audio_sessions: &[],
         custom_script: &bettertaskbar::widgets::CustomScriptOutput::default(),
+        custom_widget_outputs: &std::collections::HashMap::new(),
     };
 
     let stats_tile = format_widget_tile("SystemStats", &ctx);

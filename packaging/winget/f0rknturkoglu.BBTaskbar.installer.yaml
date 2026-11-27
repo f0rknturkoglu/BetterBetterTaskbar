@@ -1,0 +1,17 @@
+PackageIdentifier: f0rknturkoglu.BBTaskbar
+PackageVersion: 0.1.0
+InstallerLocale: en-US
+InstallerType: inno
+Scope: user
+UpgradeBehavior: install
+Commands:
+  - bettertaskbar
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/f0rknturkoglu/BetterBetterTaskbar/releases/download/v0.1.0/BBTaskbar-Setup-0.1.0-x64.exe
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+    InstallerSwitches:
+      Silent: /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
+      SilentWithProgress: /SILENT /SUPPRESSMSGBOXES /NORESTART /SP-
+ManifestType: installer
+ManifestVersion: 1.6.0

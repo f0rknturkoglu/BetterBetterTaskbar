@@ -338,4 +338,34 @@ impl DockMetrics {
         let max_scroll = (content_len - viewport_len).max(0.0);
         scroll_offset.clamp(0.0, max_scroll)
     }
+
+    /// Computes non-overlapping top status bar, bottom dock, and remaining center work area
+    /// rectangles for a single monitor when Dual Bars (`top_bar.enabled`) are active.
+    pub fn compute_dual_bar_work_areas(
+        monitor_bounds: RectF,
+        top_bar_h: f32,
+        bottom_dock_h: f32,
+    ) -> (RectF, RectF, RectF) {
+        let top_h = top_bar_h.clamp(0.0, monitor_bounds.height * 0.25);
+        let bot_h = bottom_dock_h.clamp(0.0, (monitor_bounds.height - top_h) * 0.35);
+        let top_rect = RectF::new(
+            monitor_bounds.x,
+            monitor_bounds.y,
+            monitor_bounds.width,
+            top_h,
+        );
+        let bot_rect = RectF::new(
+            monitor_bounds.x,
+            monitor_bounds.bottom() - bot_h,
+            monitor_bounds.width,
+            bot_h,
+        );
+        let work_rect = RectF::new(
+            monitor_bounds.x,
+            monitor_bounds.y + top_h,
+            monitor_bounds.width,
+            (monitor_bounds.height - top_h - bot_h).max(120.0),
+        );
+        (top_rect, bot_rect, work_rect)
+    }
 }

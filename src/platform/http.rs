@@ -6,8 +6,13 @@ use windows::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
 };
 
-/// Performs a lightweight synchronous HTTPS GET using native WinHTTP (zero OpenSSL/tokio bloat).
-pub fn https_get(host: &str, path: &str, extra_headers: Option<&str>) -> Result<String, String> {
+/// Performs a lightweight synchronous HTTPS GET returning raw bytes (zero OpenSSL/tokio bloat).
+pub fn https_get_bytes(
+    host: &str,
+    path: &str,
+    extra_headers: Option<&str>,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
     unsafe {
         let session = WinHttpOpen(
             w!("BetterTaskbar/1.0"),
@@ -19,7 +24,7 @@ pub fn https_get(host: &str, path: &str, extra_headers: Option<&str>) -> Result<
         if session.is_null() {
             return Err("WinHttpOpen failed".into());
         }
-        let _ = WinHttpSetTimeouts(session, 4000, 4000, 4000, 6000);
+        let _ = WinHttpSetTimeouts(session, 5000, 5000, 10000, 30000);
 
         let host_h = HSTRING::from(host);
         let conn = WinHttpConnect(session, &host_h, 443, 0);
@@ -68,15 +73,36 @@ pub fn https_get(host: &str, path: &str, extra_headers: Option<&str>) -> Result<
                 break;
             }
             body.extend_from_slice(&chunk[..read as usize]);
-            if body.len() > 2 * 1024 * 1024 {
-                break;
+            if body.len() > max_bytes {
+                let _ = WinHttpCloseHandle(req);
+                let _ = WinHttpCloseHandle(conn);
+                let _ = WinHttpCloseHandle(session);
+                return Err("Download exceeded size budget".into());
             }
         }
 
         let _ = WinHttpCloseHandle(req);
         let _ = WinHttpCloseHandle(conn);
         let _ = WinHttpCloseHandle(session);
-
-        String::from_utf8(body).map_err(|e| format!("UTF-8 decode error: {e}"))
+        Ok(body)
     }
+}
+
+/// Performs a lightweight synchronous HTTPS GET returning UTF-8 text.
+pub fn https_get(host: &str, path: &str, extra_headers: Option<&str>) -> Result<String, String> {
+    let body = https_get_bytes(host, path, extra_headers, 2 * 1024 * 1024)?;
+    String::from_utf8(body).map_err(|e| format!("UTF-8 decode error: {e}"))
+}
+
+/// Downloads raw bytes from an explicit `https://host/path...` URL (up to 64 MB).
+pub fn https_download_url_bytes(url: &str) -> Result<Vec<u8>, String> {
+    let stripped = url
+        .trim()
+        .strip_prefix("https://")
+        .ok_or_else(|| "Only https:// URLs are supported".to_string())?;
+    let (host, rest) = match stripped.find('/') {
+        Some(idx) => (&stripped[..idx], &stripped[idx..]),
+        None => (stripped, "/"),
+    };
+    https_get_bytes(host, rest, None, 64 * 1024 * 1024)
 }

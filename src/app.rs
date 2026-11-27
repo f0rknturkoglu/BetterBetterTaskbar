@@ -33,17 +33,16 @@ use crate::platform::shell::{
 use crate::platform::taskbar::{AppBarRegistration, TaskbarReplacementSession};
 use crate::platform::tray::{discover_tray_apps, OwnTrayIcon, TrayAppItem};
 use crate::platform::windows::{
-    activate_or_toggle_window, enumerate_taskbar_windows, evaluate_dynamic_surface_state,
-    launch_app, move_window_to_rect, project_running_apps, query_virtual_desktop_state,
-    snap_window_half, start_win_event_listener, toggle_maximize_window,
-    toggle_window_always_on_top, TrackedWindow, WindowTrackerEvent,
+    activate_or_toggle_window, enumerate_taskbar_windows, launch_app, move_window_to_rect,
+    project_running_apps, query_virtual_desktop_state, snap_window_half, start_win_event_listener,
+    toggle_maximize_window, toggle_window_always_on_top, TrackedWindow, WindowTrackerEvent,
 };
 use crate::productivity::{
     calendar::{next_upcoming_event, sync_ical_feeds, CalendarEvent},
     NotesStore, ScreenTimeTracker, SmartCommand, TodoStore,
 };
 use crate::theme::{ThemeManager, ThemeTokens};
-use crate::ui::dock_window::{DockAction, DockWindow};
+use crate::ui::dock_window::{BarRole, DockAction, DockWindow};
 use crate::ui::dynamic_island::DynamicIslandWindow;
 use crate::ui::launcher::LauncherWindow;
 use crate::ui::lockkeys_flyout::LockKeysFlyoutWindow;
@@ -189,9 +188,35 @@ pub fn run_interactive(open_settings_on_start: bool) {
     let (ai_tx, ai_rx) = mpsc::channel::<Vec<crate::hardware::AiQuotaInfo>>();
     let (script_tx, script_rx) = mpsc::channel::<crate::widgets::CustomScriptOutput>();
     let (upd_tx, upd_rx) = mpsc::channel::<Result<crate::platform::updater::ReleaseInfo, String>>();
+    let (install_upd_tx, install_upd_rx) = mpsc::channel::<Result<std::path::PathBuf, String>>();
+    let (stream_tx, stream_rx) = mpsc::channel::<(String, crate::widgets::CustomScriptOutput)>();
+    let (accent_tx, accent_rx) = mpsc::channel::<Option<crate::theme::ColorRgba>>();
+
+    let mut stream_mgr = crate::widgets::ScriptStreamManager::new(stream_tx, Arc::clone(&wake_cb));
+    stream_mgr.sync_configs(&settings.custom_widgets);
+
+    if settings.accent_source == crate::config::AccentColorSource::WallpaperDominant {
+        let tx = accent_tx.clone();
+        let wake = Arc::clone(&wake_cb);
+        std::thread::Builder::new()
+            .name("bt-wallpaper-accent".into())
+            .spawn(move || {
+                let _ = tx.send(crate::theme::wallpaper::sample_wallpaper_accent());
+                wake();
+            })
+            .ok();
+    }
 
     // Background engines
     let smtc = SmtcManager::start(Arc::clone(&wake_cb));
+    smtc.send(MediaCommand::SetPreferPlaying(
+        settings.prefer_playing_media_session,
+    ));
+    if !settings.pinned_session_id.trim().is_empty() {
+        smtc.send(MediaCommand::SelectSession(
+            settings.pinned_session_id.clone(),
+        ));
+    }
     let audio = AudioEngine::start(Arc::clone(&wake_cb));
     let visualizer = AudioVisualizer::start(Arc::clone(&viz_cb));
     visualizer.configure(
@@ -331,8 +356,10 @@ pub fn run_interactive(open_settings_on_start: bool) {
         loc,
         monitors,
         docks,
+        top_bars: Vec::new(),
         islands,
         _appbars: appbars,
+        top_appbars: Vec::new(),
         own_tray,
         preview,
         media_flyout,
@@ -421,6 +448,19 @@ pub fn run_interactive(open_settings_on_start: bool) {
         script_poll_in_flight: false,
         upd_tx,
         upd_rx,
+        install_upd_tx,
+        install_upd_rx,
+        pending_release: None,
+        upd_check_in_flight: false,
+        upd_check_silent: false,
+        custom_widget_outputs: std::collections::HashMap::new(),
+        last_custom_polls: std::collections::HashMap::new(),
+        stream_mgr,
+        stream_rx,
+        wallpaper_accent: None,
+        accent_tx,
+        accent_rx,
+        last_wireless_levels: std::collections::HashMap::new(),
     });
 
     state.configure_hot_corners();
@@ -467,8 +507,10 @@ struct AppController {
     loc: Localization,
     monitors: Vec<MonitorInfoData>,
     docks: Vec<DockWindow>,
+    top_bars: Vec<DockWindow>,
     islands: Vec<DynamicIslandWindow>,
     _appbars: Vec<AppBarRegistration>,
+    top_appbars: Vec<AppBarRegistration>,
     own_tray: Option<OwnTrayIcon>,
     preview: Option<PreviewWindow>,
     media_flyout: Option<MediaFlyoutWindow>,
@@ -563,6 +605,19 @@ struct AppController {
     script_poll_in_flight: bool,
     upd_tx: mpsc::Sender<Result<crate::platform::updater::ReleaseInfo, String>>,
     upd_rx: Receiver<Result<crate::platform::updater::ReleaseInfo, String>>,
+    install_upd_tx: mpsc::Sender<Result<std::path::PathBuf, String>>,
+    install_upd_rx: Receiver<Result<std::path::PathBuf, String>>,
+    pending_release: Option<crate::platform::updater::ReleaseInfo>,
+    upd_check_in_flight: bool,
+    upd_check_silent: bool,
+    custom_widget_outputs: std::collections::HashMap<String, crate::widgets::CustomScriptOutput>,
+    last_custom_polls: std::collections::HashMap<String, Instant>,
+    stream_mgr: crate::widgets::ScriptStreamManager,
+    stream_rx: Receiver<(String, crate::widgets::CustomScriptOutput)>,
+    wallpaper_accent: Option<crate::theme::ColorRgba>,
+    accent_tx: mpsc::Sender<Option<crate::theme::ColorRgba>>,
+    accent_rx: Receiver<Option<crate::theme::ColorRgba>>,
+    last_wireless_levels: std::collections::HashMap<String, u8>,
 }
 
 impl AppController {
@@ -610,21 +665,71 @@ impl AppController {
             }
             dirty = true;
         }
+        while let Ok((cid, out)) = self.stream_rx.try_recv() {
+            self.custom_widget_outputs.insert(cid, out);
+            dirty = true;
+        }
+        while let Ok(acc) = self.accent_rx.try_recv() {
+            self.wallpaper_accent = acc;
+            self.tokens =
+                ThemeManager::tokens_for_with_accent(&self.settings, self.wallpaper_accent);
+            dirty = true;
+        }
         while let Ok(res) = self.upd_rx.try_recv() {
+            self.upd_check_in_flight = false;
+            let silent = self.upd_check_silent;
+            self.upd_check_silent = false;
             let current = env!("CARGO_PKG_VERSION");
             let msg = match res {
                 Ok(rel) => {
+                    let epoch = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    self.settings.last_update_check_epoch = epoch;
+                    let _ = SettingsStore::save(&self.settings);
+
                     if crate::platform::updater::is_newer_version(current, &rel.version) {
-                        crate::platform::shell::open_url(&rel.html_url);
-                        format!("Update available: v{} (current v{})", rel.version, current)
+                        let ver = rel.version.clone();
+                        let url = rel.html_url.clone();
+                        self.pending_release = Some(rel);
+                        for isl in &mut self.islands {
+                            isl.show_osd(&format!("Update v{ver} ready"), 1.0);
+                        }
+                        if !silent {
+                            crate::platform::shell::open_url(&url);
+                        }
+                        Some(format!("Update available: v{ver} (current v{current})"))
                     } else {
-                        format!("Up to date (v{})", current)
+                        (!silent).then(|| format!("Up to date (v{current})"))
                     }
                 }
-                Err(e) => format!("Update check failed: {e}"),
+                Err(e) => (!silent).then(|| format!("Update check failed: {e}")),
             };
-            if let Some(ref mut sw) = self.settings_win {
-                sw.set_update_status(&msg);
+            if let (Some(ref msg), Some(ref mut sw)) = (msg, &mut self.settings_win) {
+                sw.set_update_status(msg);
+            }
+        }
+        while let Ok(res) = self.install_upd_rx.try_recv() {
+            match res {
+                Ok(staged) => {
+                    if let Ok(cur_exe) = std::env::current_exe() {
+                        if crate::platform::updater::spawn_apply_update(&staged, &cur_exe).is_ok() {
+                            unsafe {
+                                PostQuitMessage(0);
+                            }
+                            return;
+                        }
+                    }
+                    if let Some(ref mut sw) = self.settings_win {
+                        sw.set_update_status("Failed launching staged updater");
+                    }
+                }
+                Err(e) => {
+                    if let Some(ref mut sw) = self.settings_win {
+                        sw.set_update_status(&format!("Update install failed: {e}"));
+                    }
+                }
             }
         }
         while let Ok(cmd) = self.smart_rx.try_recv() {
@@ -1169,12 +1274,36 @@ impl AppController {
                     PostQuitMessage(0);
                 },
                 SettingsUiAction::CheckForUpdates => {
-                    let tx = self.upd_tx.clone();
+                    if !self.upd_check_in_flight {
+                        self.upd_check_in_flight = true;
+                        self.upd_check_silent = false;
+                        let tx = self.upd_tx.clone();
+                        let wake = Arc::clone(&self.wake_cb);
+                        std::thread::Builder::new()
+                            .name("bt-update-check".into())
+                            .spawn(move || {
+                                let res = crate::platform::updater::check_latest_release();
+                                let _ = tx.send(res);
+                                wake();
+                            })
+                            .ok();
+                    }
+                }
+                SettingsUiAction::InstallUpdate => {
+                    let cached = self.pending_release.clone();
+                    let tx = self.install_upd_tx.clone();
                     let wake = Arc::clone(&self.wake_cb);
                     std::thread::Builder::new()
-                        .name("bt-update-check".into())
+                        .name("bt-update-install".into())
                         .spawn(move || {
-                            let res = crate::platform::updater::check_latest_release();
+                            let res = match cached {
+                                Some(r) => crate::platform::updater::download_and_stage_update(&r),
+                                None => {
+                                    crate::platform::updater::check_latest_release().and_then(|r| {
+                                        crate::platform::updater::download_and_stage_update(&r)
+                                    })
+                                }
+                            };
                             let _ = tx.send(res);
                             wake();
                         })
@@ -1381,6 +1510,20 @@ impl AppController {
                 interval_secs: self.settings.custom_script_interval_secs.max(5) as u64,
                 output: self.custom_script_output.clone(),
             },
+            id if id.starts_with("custom:") => {
+                let cfg = self.settings.custom_widgets.iter().find(|c| c.id == id)?;
+                let output = self
+                    .custom_widget_outputs
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_default();
+                PopoverContent::CustomScript {
+                    label: cfg.title.clone(),
+                    command: cfg.command.clone(),
+                    interval_secs: cfg.interval_secs.max(1) as u64,
+                    output,
+                }
+            }
             _ => return None,
         })
     }
@@ -1540,8 +1683,26 @@ impl AppController {
                 return;
             }
             "media" => {
-                if val == "activate" && self.activate_media_app() {
-                    return;
+                match val {
+                    "activate" if self.activate_media_app() => return,
+                    "next_session" => {
+                        self.smtc.send(MediaCommand::CycleSession(true));
+                        return;
+                    }
+                    "unpin_session" => {
+                        self.settings.pinned_session_id.clear();
+                        let _ = SettingsStore::save(&self.settings);
+                        self.smtc.send(MediaCommand::ClearPinnedSession);
+                        return;
+                    }
+                    "toggle_prefer_playing" => {
+                        let next = !self.settings.prefer_playing_media_session;
+                        self.settings.prefer_playing_media_session = next;
+                        let _ = SettingsStore::save(&self.settings);
+                        self.smtc.send(MediaCommand::SetPreferPlaying(next));
+                        return;
+                    }
+                    _ => {}
                 }
                 if let Some(ref mut mf) = self.media_flyout {
                     if mf.current_rect().is_some() {
@@ -1723,12 +1884,33 @@ impl AppController {
         let was_replaced = self.settings.replace_native_taskbar;
         let was_sched = self.settings.scheduled_task_autostart;
         let was_all_mon = self.settings.show_on_all_monitors;
+        let was_top_bar = self.settings.top_bar.enabled;
+        let was_edge = self.settings.edge;
+        let was_accent_src = self.settings.accent_source;
         let cmd_changed = self.settings.custom_script_command != new_s.custom_script_command;
         self.settings = new_s;
         if cmd_changed && !self.settings.custom_script_command.trim().is_empty() {
             self.last_script_poll = Instant::now() - Duration::from_secs(3600);
         }
-        self.tokens = ThemeManager::tokens_for(&self.settings);
+        self.stream_mgr.sync_configs(&self.settings.custom_widgets);
+        self.smtc.send(MediaCommand::SetPreferPlaying(
+            self.settings.prefer_playing_media_session,
+        ));
+        if self.settings.accent_source != was_accent_src
+            && self.settings.accent_source == crate::config::AccentColorSource::WallpaperDominant
+            && self.wallpaper_accent.is_none()
+        {
+            let tx = self.accent_tx.clone();
+            let wake = Arc::clone(&self.wake_cb);
+            std::thread::Builder::new()
+                .name("bt-wallpaper-accent".into())
+                .spawn(move || {
+                    let _ = tx.send(crate::theme::wallpaper::sample_wallpaper_accent());
+                    wake();
+                })
+                .ok();
+        }
+        self.tokens = ThemeManager::tokens_for_with_accent(&self.settings, self.wallpaper_accent);
         self.loc.set_language(&self.settings.language);
         set_startup_enabled(self.settings.start_with_windows);
         if self.settings.scheduled_task_autostart != was_sched {
@@ -1748,6 +1930,8 @@ impl AppController {
         }
         if self.settings.show_on_all_monitors != was_all_mon
             || self.settings.replace_native_taskbar != was_replaced
+            || self.settings.top_bar.enabled != was_top_bar
+            || self.settings.edge != was_edge
         {
             self.sync_monitors_and_docks();
         }
@@ -1989,7 +2173,26 @@ impl AppController {
                 self.islands.push(isl);
             }
         }
+        let want_top =
+            self.settings.top_bar.enabled && self.settings.edge != crate::config::DockEdge::Top;
+        let top_desired = if want_top { desired } else { 0 };
+        if self.top_bars.len() > top_desired {
+            self.top_bars.truncate(top_desired);
+        }
+        for idx in self.top_bars.len()..top_desired {
+            if let Some(tb) = DockWindow::new_with_role(
+                self.monitors[idx].clone(),
+                idx == 0,
+                &self.settings,
+                &self.tokens,
+                self.dock_tx.clone(),
+                BarRole::TopStatusBar,
+            ) {
+                self.top_bars.push(tb);
+            }
+        }
         self._appbars.clear();
+        self.top_appbars.clear();
         if self.settings.replace_native_taskbar {
             for d in &self.docks {
                 let ab = AppBarRegistration::new(d.hwnd);
@@ -2000,6 +2203,16 @@ impl AppController {
                     self.settings.auto_hide == crate::config::AutoHideMode::Disabled,
                 );
                 self._appbars.push(ab);
+            }
+            for tb in &self.top_bars {
+                let ab = AppBarRegistration::new(tb.hwnd);
+                ab.update(
+                    crate::config::DockEdge::Top,
+                    tb.bar_screen_rect(),
+                    tb.monitor_bounds(),
+                    true,
+                );
+                self.top_appbars.push(ab);
             }
         }
     }
@@ -2276,9 +2489,49 @@ impl AppController {
                     .settings
                     .widgets
                     .iter()
-                    .any(|w| w == "BluetoothBattery")
+                    .any(|w| w == "BluetoothBattery" || w == "QuickSettings")
+                    || self.settings.show_quick_settings_button
                 {
-                    self.wireless = WirelessBatteryAggregator::poll(&self.settings);
+                    let next_w = WirelessBatteryAggregator::poll(&self.settings);
+                    for dev in &next_w {
+                        let prev = self.last_wireless_levels.get(&dev.id).copied();
+                        let newly_connected = prev.is_none();
+                        let newly_low = dev.is_low
+                            && prev.is_some_and(|p| {
+                                p > self.settings.wireless_battery_low_threshold as u8
+                            });
+                        if newly_connected || newly_low {
+                            let notice = format!("{} · {}%", dev.name, dev.percent);
+                            for isl in &mut self.islands {
+                                isl.show_osd(&notice, dev.percent as f32 / 100.0);
+                            }
+                        }
+                        self.last_wireless_levels
+                            .insert(dev.id.clone(), dev.percent);
+                    }
+                    self.wireless = next_w;
+                }
+            }
+
+            // Poll multi-instance ScriptMode::Poll custom widgets according to each widget's interval
+            for cw in self.settings.custom_widgets.clone() {
+                if cw.mode == crate::config::ScriptMode::Poll
+                    && !cw.command.trim().is_empty()
+                    && self
+                        .settings
+                        .widgets
+                        .iter()
+                        .chain(self.settings.top_bar.widgets.iter())
+                        .any(|w| w == &cw.id)
+                {
+                    let due = self.last_custom_polls.get(&cw.id).is_none_or(|t| {
+                        t.elapsed() >= Duration::from_secs(cw.interval_secs.max(2) as u64 * mult)
+                    });
+                    if due {
+                        self.last_custom_polls.insert(cw.id.clone(), Instant::now());
+                        let out = crate::widgets::run_custom_widget_command(&cw);
+                        self.custom_widget_outputs.insert(cw.id.clone(), out);
+                    }
                 }
             }
 
@@ -2327,6 +2580,27 @@ impl AppController {
                     )
             {
                 self.trigger_custom_script_poll();
+            }
+
+            if self.settings.auto_check_updates && !self.upd_check_in_flight {
+                let now_epoch = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                if now_epoch.saturating_sub(self.settings.last_update_check_epoch) >= 86_400 {
+                    self.upd_check_in_flight = true;
+                    self.upd_check_silent = true;
+                    let tx = self.upd_tx.clone();
+                    let wake = Arc::clone(&self.wake_cb);
+                    std::thread::Builder::new()
+                        .name("bt-auto-update-check".into())
+                        .spawn(move || {
+                            let res = crate::platform::updater::check_latest_release();
+                            let _ = tx.send(res);
+                            wake();
+                        })
+                        .ok();
+                }
             }
 
             if self.last_tray_poll.elapsed() >= Duration::from_secs(3 * mult) {
@@ -2531,6 +2805,17 @@ impl AppController {
         self.visualizer.set_active(viz_needed);
         let viz_snap = self.visualizer.snapshot();
         let fs_active = is_fullscreen_app_running(std::process::id());
+        let global_dyn = crate::platform::windows::evaluate_dynamic_surface_state_ex(
+            &self.tracked_windows,
+            0,
+            self.hw_snap.energy_saver_active,
+            fs_active,
+            &fg_app_name,
+        );
+        self.autohide.force_hide = self
+            .tokens
+            .resolve_dock_surface_full(&self.settings, global_dyn, &fg_app_name, &fg_title)
+            .force_hide;
         let autohide_hidden = self.update_autohide_inputs(fs_active);
 
         let t_pre = t_start.elapsed();
@@ -2564,6 +2849,7 @@ impl AppController {
             clipboard_preview: &self.clipboard_preview,
             audio_sessions: &audio_snap.app_sessions,
             custom_script: &self.custom_script_output,
+            custom_widget_outputs: &self.custom_widget_outputs,
         };
 
         let desktop_fg = unsafe {
@@ -2623,10 +2909,12 @@ impl AppController {
                     )
                     .0 as usize
                 };
-                let dyn_state = evaluate_dynamic_surface_state(
+                let dyn_state = crate::platform::windows::evaluate_dynamic_surface_state_ex(
                     &self.tracked_windows,
                     mon_handle,
                     self.hw_snap.energy_saver_active,
+                    fs_active,
+                    &fg_app_name,
                 );
                 dock.set_pinned_tray_items(self.pinned_tray_items.clone());
                 dock.update_state(
@@ -2658,6 +2946,35 @@ impl AppController {
                 d.bar_screen_rect(),
                 d.monitor_bounds(),
                 reserve,
+            );
+        }
+        for (i, tb) in self.top_bars.iter_mut().enumerate() {
+            if let Some(mon) = self.monitors.get(i) {
+                let dyn_state = crate::platform::windows::evaluate_dynamic_surface_state_ex(
+                    &self.tracked_windows,
+                    0,
+                    self.hw_snap.energy_saver_active,
+                    fs_active,
+                    &fg_app_name,
+                );
+                tb.set_pinned_tray_items(self.pinned_tray_items.clone());
+                tb.update_state(
+                    mon.clone(),
+                    &self.settings,
+                    &self.tokens,
+                    &[],
+                    &data_ctx,
+                    fs_active,
+                    dyn_state,
+                );
+            }
+        }
+        for (ab, tb) in self.top_appbars.iter().zip(self.top_bars.iter()) {
+            ab.update(
+                crate::config::DockEdge::Top,
+                tb.bar_screen_rect(),
+                tb.monitor_bounds(),
+                !fs_active,
             );
         }
         self.media_anchor = self
@@ -2766,6 +3083,20 @@ unsafe extern "system" fn ctrl_wnd_proc(
                 TaskbarReplacementSession::enforce_hidden();
             }
             app.refresh_all(false);
+            LRESULT(0)
+        }
+        0x001A /* WM_SETTINGCHANGE */ => {
+            if app.settings.accent_source == crate::config::AccentColorSource::WallpaperDominant {
+                let tx = app.accent_tx.clone();
+                let wake = Arc::clone(&app.wake_cb);
+                std::thread::Builder::new()
+                    .name("bt-wallpaper-accent".into())
+                    .spawn(move || {
+                        let _ = tx.send(crate::theme::wallpaper::sample_wallpaper_accent());
+                        wake();
+                    })
+                    .ok();
+            }
             LRESULT(0)
         }
         other if other != 0 && other == SHELL_HOOK_MSG.load(Ordering::SeqCst) => {

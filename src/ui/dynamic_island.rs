@@ -336,9 +336,15 @@ fn island_size(st: &IslandState) -> (f32, f32) {
 fn reposition_island(st: &mut IslandState) {
     let (w, h) = island_size(st);
     let sc = st.scale.max(1.0);
+    let top_bar_offset =
+        if st.settings.top_bar.enabled && st.settings.edge != crate::config::DockEdge::Top {
+            st.settings.top_bar.height_px + 6.0
+        } else {
+            0.0
+        };
     let rect = RectF::new(
         (st.mon_bounds.x + (st.mon_bounds.width - w * sc) * 0.5).round(),
-        st.mon_bounds.y + 6.0 * sc,
+        st.mon_bounds.y + (6.0 + top_bar_offset) * sc,
         (w * sc).round(),
         (h * sc).round(),
     );
@@ -449,6 +455,17 @@ unsafe extern "system" fn wnd_proc(
             );
             ensure_anim_timer(st);
             let _ = InvalidateRect(hwnd, None, false);
+            LRESULT(0)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL => {
+            if st.media_active {
+                let delta = ((wparam.0 >> 16) as i16) as f32 / 120.0;
+                if delta.abs() > 0.01 {
+                    let _ = st
+                        .action_tx
+                        .send(DockAction::Media(MediaCommand::CycleSession(delta < 0.0)));
+                }
+            }
             LRESULT(0)
         }
         WM_PAINT => {

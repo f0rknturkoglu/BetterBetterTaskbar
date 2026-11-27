@@ -4,7 +4,8 @@ pub mod focus;
 pub mod stacks;
 
 pub use custom_script::{
-    ai_widget_prompt, parse_custom_script_output, run_custom_script_command, CustomScriptOutput,
+    ai_widget_prompt, parse_custom_script_output, run_custom_script_command,
+    run_custom_widget_command, CustomScriptOutput, ScriptStreamManager,
 };
 
 use crate::config::{AppSettings, WidgetDensityMode};
@@ -549,6 +550,7 @@ pub struct WidgetDataContext<'a> {
     pub clipboard_preview: &'a str,
     pub audio_sessions: &'a [AudioSessionInfo],
     pub custom_script: &'a CustomScriptOutput,
+    pub custom_widget_outputs: &'a std::collections::HashMap<String, CustomScriptOutput>,
 }
 
 /// One labelled value inside a multi-column dock tile (e.g. CPU / RAM / GPU meters).
@@ -1305,6 +1307,40 @@ pub fn format_widget_tile(id: &str, ctx: &WidgetDataContext<'_>) -> WidgetRender
             }
         }
         other => {
+            if let Some(cfg) = ctx.settings.custom_widgets.iter().find(|c| c.id == other) {
+                let out = ctx.custom_widget_outputs.get(other);
+                let primary = out
+                    .map(|o| o.primary.trim())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| {
+                        if cfg.title.trim().is_empty() {
+                            "Script"
+                        } else {
+                            cfg.title.trim()
+                        }
+                    });
+                let secondary = if compact {
+                    String::new()
+                } else {
+                    out.map(|o| o.secondary.trim())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| {
+                            if cfg.command.trim().is_empty() {
+                                "Configure"
+                            } else {
+                                cfg.title.trim()
+                            }
+                        })
+                        .to_string()
+                };
+                return WidgetRenderText {
+                    id: other.to_string(),
+                    primary: trunc_chars(primary, 20),
+                    secondary: trunc_chars(&secondary, 18),
+                    progress_frac: out.and_then(|o| o.progress),
+                    desired_width: cfg.max_width.clamp(64.0, 240.0),
+                };
+            }
             if let Some(q) = ctx
                 .ai_quotas
                 .iter()

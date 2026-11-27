@@ -166,11 +166,32 @@ impl ThemeManager {
         out
     }
 
-    /// Tokens for the user's settings: theme + pack + their interface font choice.
+    /// Tokens for the user's settings: theme + pack + interface font + optional accent override.
     pub fn tokens_for(settings: &crate::config::AppSettings) -> ThemeTokens {
+        Self::tokens_for_with_accent(settings, None)
+    }
+
+    pub fn tokens_for_with_accent(
+        settings: &crate::config::AppSettings,
+        wallpaper_accent: Option<ColorRgba>,
+    ) -> ThemeTokens {
         let mut t = Self::load_tokens(settings.theme, settings.theme_pack.as_deref());
         if !settings.ui_font.trim().is_empty() {
             t.interface_font = settings.ui_font.trim().to_string();
+        }
+        let chosen_accent = match settings.accent_source {
+            crate::config::AccentColorSource::ThemeDefault => None,
+            crate::config::AccentColorSource::WindowsDwm => {
+                crate::theme::tokens::get_windows_accent_color()
+            }
+            crate::config::AccentColorSource::WallpaperDominant => {
+                wallpaper_accent.or_else(crate::theme::tokens::get_windows_accent_color)
+            }
+        };
+        if let Some(acc) = chosen_accent {
+            t.accent = acc;
+            t.running_dot = acc;
+            t.sheen_color = acc.with_alpha(0.28);
         }
         if ThemeTokens::is_transparent_mode(settings) {
             t.widget_card.a = (t.widget_card.a * 0.42).min(0.22);

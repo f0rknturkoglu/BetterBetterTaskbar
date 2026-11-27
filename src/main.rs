@@ -58,6 +58,21 @@ fn main() {
         return;
     }
 
+    if let Some(idx) = args.iter().position(|a| a == "--apply-update") {
+        if let (Some(staged), Some(target), Some(pid_str)) =
+            (args.get(idx + 1), args.get(idx + 2), args.get(idx + 3))
+        {
+            if let Ok(parent_pid) = pid_str.parse::<u32>() {
+                let _ = bettertaskbar::platform::updater::run_apply_update(
+                    std::path::Path::new(staged),
+                    std::path::Path::new(target),
+                    parent_pid,
+                );
+            }
+        }
+        return;
+    }
+
     if args.iter().any(|a| a == "--restore") {
         restore_native_taskbars();
         return;
