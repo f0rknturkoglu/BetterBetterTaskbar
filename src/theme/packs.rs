@@ -172,6 +172,11 @@ impl ThemeManager {
         if !settings.ui_font.trim().is_empty() {
             t.interface_font = settings.ui_font.trim().to_string();
         }
+        if ThemeTokens::is_transparent_mode(settings) {
+            t.widget_card.a = (t.widget_card.a * 0.42).min(0.22);
+            t.widget_card_hover.a = (t.widget_card_hover.a * 0.60).min(0.36);
+            t.sheen_color.a = (t.sheen_color.a * 0.45).min(0.20);
+        }
         t
     }
 

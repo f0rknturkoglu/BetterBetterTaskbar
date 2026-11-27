@@ -282,7 +282,7 @@
   "SetTitle_dock_opacity": "Dock Surface Opacity",
   "SetSub_dock_opacity": "0% - 100% alpha",
   "SetTitle_menu_bg": "Menu & Flyout Surface Material",
-  "SetSub_menu_bg": "Glass / Solid / None",
+  "SetSub_menu_bg": "Glass / Solid / Transparent (Clear)",
   "SetTitle_magnify": "Fisheye Magnification",
   "SetSub_magnify": "Spring-physics macOS-style hover zoom",
   "SetTitle_mag_speed": "Magnification Spring Speed",

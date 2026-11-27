@@ -372,8 +372,18 @@ pub(super) fn build_rows_for_state(st: &SettingsState) -> Vec<SettingRow> {
             ),
             SettingRow::cycle(
                 loc.get_or("SetTitle_menu_bg", "Menu & Flyout Surface Material"),
-                loc.get_or("SetSub_menu_bg", "Glass / Solid / None"),
-                format!("{:?}", s.menu_surface.background),
+                loc.get_or("SetSub_menu_bg", "Glass / Solid / Transparent (Clear)"),
+                match s.menu_surface.background {
+                    crate::config::SurfaceBackground::Glass => {
+                        loc.get_or("SurfaceGlass", "Glass").to_string()
+                    }
+                    crate::config::SurfaceBackground::Solid => {
+                        loc.get_or("SurfaceSolid", "Solid").to_string()
+                    }
+                    crate::config::SurfaceBackground::None => loc
+                        .get_or("SurfaceClear", "Transparent (Clear)")
+                        .to_string(),
+                },
                 "menu_bg",
             ),
             SettingRow::toggle(

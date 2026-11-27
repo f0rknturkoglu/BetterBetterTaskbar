@@ -282,7 +282,7 @@
   "SetTitle_dock_opacity": "Dock Yüzey Opaklığı",
   "SetSub_dock_opacity": "%0 - %100 saydamlık",
   "SetTitle_menu_bg": "Menü ve Açılır Pencere Yüzeyi",
-  "SetSub_menu_bg": "Cam / Katı / Yok",
+  "SetSub_menu_bg": "Cam / Katı / Tamamen Şeffaf",
   "SetTitle_magnify": "Balıkgözü Büyütme",
   "SetSub_magnify": "Yay fizikli macOS tarzı üzerine gelme büyümesi",
   "SetTitle_mag_speed": "Büyütme Yay Hızı",

@@ -51,10 +51,43 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
         g.bar_rect.height,
     );
 
-    let (mut top, mut bot, border, bt, vis) = st
+    let (mut top, mut bot, mut border, mut bt, vis) = st
         .tokens
         .resolve_surface_colors(&st.settings, SurfaceKind::Dock);
-    if st.settings.dynamic_surface_enabled {
+    let mut hint_vis = false;
+    if !vis {
+        // In Transparent (Clear) mode keep the desktop completely bare, but show a
+        // delicate frosted rim when an overlapping or maximized window sits behind it.
+        match st.dynamic_state {
+            DynamicSurfaceState::Desktop => {}
+            DynamicSurfaceState::NormalWindow => {
+                top = ColorRgba {
+                    a: 0.14,
+                    ..st.tokens.dock_material_top
+                };
+                bot = ColorRgba {
+                    a: 0.18,
+                    ..st.tokens.dock_material_bottom
+                };
+                border = st.tokens.border_rim.with_alpha(0.50);
+                bt = 0.85;
+                hint_vis = true;
+            }
+            DynamicSurfaceState::MaximizedWindow | DynamicSurfaceState::BatterySaver => {
+                top = ColorRgba {
+                    a: 0.24,
+                    ..st.tokens.dock_material_top
+                };
+                bot = ColorRgba {
+                    a: 0.28,
+                    ..st.tokens.dock_material_bottom
+                };
+                border = st.tokens.border_rim.with_alpha(0.65);
+                bt = 1.0;
+                hint_vis = true;
+            }
+        }
+    } else if st.settings.dynamic_surface_enabled {
         match st.dynamic_state {
             DynamicSurfaceState::Desktop => {
                 let scale = (st.settings.dynamic_desktop_opacity as f32 / 0.82).clamp(0.15, 1.0);
@@ -147,17 +180,13 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
     }
 
     for &pill in &pill_rects {
-        if vis {
-            draw_glass_surface(
-                &rt,
-                pill,
-                radius,
-                top,
-                bot,
-                border,
-                bt,
-                Some(st.tokens.sheen_color),
-            );
+        if vis || hint_vis {
+            let sheen = if hint_vis {
+                Some(st.tokens.sheen_color.with_alpha(0.35))
+            } else {
+                Some(st.tokens.sheen_color)
+            };
+            draw_glass_surface(&rt, pill, radius, top, bot, border, bt, sheen);
         }
         if false && st.settings.hover_spotlight_enabled {
             if let Some((px, py)) = st.pointer_pos {

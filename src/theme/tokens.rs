@@ -152,6 +152,11 @@ impl ThemeTokens {
         }
     }
 
+    pub fn is_transparent_mode(settings: &AppSettings) -> bool {
+        settings.dock_surface.background == SurfaceBackground::None
+            || settings.menu_surface.background == SurfaceBackground::None
+    }
+
     /// Applies per-surface material mode (Glass / Solid / None) and user opacity/border overrides.
     pub fn resolve_surface_colors(
         &self,
@@ -174,6 +179,24 @@ impl ThemeTokens {
             .as_deref()
             .and_then(ColorRgba::from_hex)
             .unwrap_or(self.border_rim);
+
+        if matches!(kind, SurfaceKind::Menu | SurfaceKind::Widget)
+            && Self::is_transparent_mode(settings)
+        {
+            return (
+                ColorRgba {
+                    a: 0.14,
+                    ..base_top
+                },
+                ColorRgba {
+                    a: 0.09,
+                    ..base_bottom
+                },
+                border.with_alpha((border.a * 0.65).clamp(0.18, 0.42)),
+                (style.border_thickness as f32).clamp(0.75, 1.5),
+                true,
+            );
+        }
 
         match style.background {
             SurfaceBackground::None => (

@@ -474,13 +474,16 @@ unsafe fn paint_island(st: &mut IslandState) {
     rt.BeginDraw();
     rt.Clear(Some(&d2d_color(ColorRgba::new(0.0, 0.0, 0.0, 0.0))));
 
-    let bg = st
+    let mut bg = st
         .settings
         .dynamic_island_background_color
         .as_deref()
         .and_then(ColorRgba::from_hex)
         .unwrap_or(st.tokens.dynamic_island_material)
         .with_alpha(st.settings.dynamic_island_opacity as f32);
+    if crate::theme::ThemeTokens::is_transparent_mode(&st.settings) {
+        bg.a = (bg.a * 0.36).min(0.28);
+    }
     let rim = if st.hovered {
         st.tokens.accent.with_alpha(0.65)
     } else {

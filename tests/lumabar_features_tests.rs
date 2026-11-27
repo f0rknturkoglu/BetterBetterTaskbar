@@ -677,3 +677,35 @@ fn clear_surface_mode_resolves_fully_transparent_and_localized() {
     let loc = Localization::new("tr-TR");
     assert_eq!(loc.get("SurfaceClear"), "Tamamen Şeffaf (TranslucentTB)");
 }
+
+#[test]
+fn transparent_mode_makes_widget_popups_sheer_glass() {
+    use bettertaskbar::config::{SurfaceBackground, SurfaceKind};
+    let mut s = AppSettings::default();
+    s.dock_surface.background = SurfaceBackground::None;
+    let tokens = ThemeManager::tokens_for(&s);
+    assert!(tokens.widget_card.a <= 0.22);
+
+    let (top, bot, _, bt, vis) = tokens.resolve_surface_colors(&s, SurfaceKind::Menu);
+    assert!(vis);
+    assert!(top.a > 0.0 && top.a <= 0.20);
+    assert!(bot.a > 0.0 && bot.a <= 0.15);
+    assert!(bt > 0.0);
+}
+
+#[test]
+fn autohide_slide_rect_moves_smoothly_off_edge() {
+    use bettertaskbar::layout::{DockMetrics, RectF};
+    use bettertaskbar::ui::dock_window::autohide_slid_rect;
+    let s = AppSettings::default();
+    let g = DockMetrics::compute_geometry(&s, RectF::new(0.0, 0.0, 1920.0, 1080.0), 900.0);
+    let r0 = autohide_slid_rect(&g, DockEdge::Bottom, 0.0);
+    let r_mid = autohide_slid_rect(&g, DockEdge::Bottom, 0.5);
+    let r1 = autohide_slid_rect(&g, DockEdge::Bottom, 1.0);
+    assert_eq!(r0, g.window_rect);
+    assert!(r_mid.y > r0.y);
+    assert!(r1.y > r_mid.y);
+    assert!(g.bar_rect.y + (r1.y - r0.y) > 1080.0);
+    let r_top = autohide_slid_rect(&g, DockEdge::Top, 1.0);
+    assert!(r_top.y < g.window_rect.y);
+}

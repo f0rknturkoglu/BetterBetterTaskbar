@@ -275,6 +275,9 @@ pub(super) struct DockState {
     pub(super) last_anim_tick: Instant,
     pub(super) animating: bool,
     pub(super) hidden_by_autohide: bool,
+    /// Smooth slide progress (`0.0` = visible on edge, `1.0` = slid completely off edge).
+    pub(super) hide_progress: f32,
+    pub(super) hide_target: f32,
 
     // Border resize & middle-pan drag state
     pub(super) resizing_edge: Option<(bool, f32, f32)>, // (is_left_edge, start_screen_x, start_width)
@@ -469,6 +472,8 @@ impl DockWindow {
             last_anim_tick: Instant::now(),
             animating: false,
             hidden_by_autohide: false,
+            hide_progress: 0.0,
+            hide_target: 0.0,
             resizing_edge: None,
             panning_start: None,
             hovered_slot_key: None,
@@ -646,7 +651,11 @@ impl DockWindow {
 
         rebuild_slots(&mut self.state, running_apps, data);
 
-        if autohide_hidden {
+        self.state.hide_target = if autohide_hidden { 1.0 } else { 0.0 };
+        if !settings.animations_enabled {
+            self.state.hide_progress = self.state.hide_target;
+        }
+        if autohide_hidden && self.state.hide_progress >= 0.995 {
             hide_window(self.hwnd);
             self.state.last_shown_rect = None;
             return;
@@ -663,12 +672,21 @@ impl DockWindow {
         layout_slots(&mut self.state);
         begin_slot_transitions(&mut self.state, &before, was_vertical);
 
-        let wr = self.state.geometry.window_rect;
-        if (wr.width - old_w).abs() > 0.5 || (wr.height - old_h).abs() > 0.5 {
+        if (self.state.hide_progress - self.state.hide_target).abs() > 0.005 {
+            start_anim_timer(self.hwnd, &mut self.state);
+        }
+
+        let unslid = self.state.geometry.window_rect;
+        if (unslid.width - old_w).abs() > 0.5 || (unslid.height - old_h).abs() > 0.5 {
             if let Some(ref mut t) = self.state.target {
-                t.resize(wr.width.max(1.0) as u32, wr.height.max(1.0) as u32);
+                t.resize(unslid.width.max(1.0) as u32, unslid.height.max(1.0) as u32);
             }
         }
+        let wr = autohide_slid_rect(
+            &self.state.geometry,
+            settings.edge,
+            self.state.hide_progress,
+        );
         // SetWindowPos (with a z-order change) is comparatively expensive for DWM; only
         // issue it when the rect moved, the window was hidden, or once a second to keep
         // the dock above other topmost windows.
@@ -1379,6 +1397,25 @@ fn commit_drag(st: &mut DockState) {
 
 /// Extra space between the app strip and the widget strip: a pill gap in Split layout,
 /// room for a hairline divider otherwise.
+/// Computes the dock window rect interpolated along its screen edge for smooth
+/// auto-hide slide animations (`progress = 0.0` visible, `1.0` slid off-screen).
+pub fn autohide_slid_rect(g: &DockGeometry, edge: DockEdge, progress: f32) -> RectF {
+    let p = progress.clamp(0.0, 1.0);
+    if p <= 0.0001 {
+        return g.window_rect;
+    }
+    let slide = g.bar_thickness + g.bottom_gap.max(g.top_gap) + 12.0;
+    let d = slide * p;
+    let mut r = g.window_rect;
+    match edge {
+        DockEdge::Bottom => r.y += d,
+        DockEdge::Top => r.y -= d,
+        DockEdge::Left => r.x -= d,
+        DockEdge::Right => r.x += d,
+    }
+    r
+}
+
 pub(super) fn section_gap(settings: &AppSettings, is_vertical: bool, has_both: bool) -> f32 {
     if is_vertical || !has_both {
         0.0
@@ -1573,6 +1610,26 @@ unsafe extern "system" fn wnd_proc(
                 }
             }
             layout_slots(st);
+            if (st.hide_progress - st.hide_target).abs() > 0.006 {
+                let step = (1.0 - (-(dt * 14.0)).exp()) as f32;
+                st.hide_progress += (st.hide_target - st.hide_progress) * step;
+                if (st.hide_progress - st.hide_target).abs() <= 0.006 {
+                    st.hide_progress = st.hide_target;
+                } else {
+                    any_active = true;
+                }
+                if st.hide_target >= 0.995 && st.hide_progress >= 0.995 {
+                    hide_window(hwnd);
+                    st.last_shown_rect = None;
+                } else {
+                    let slid = autohide_slid_rect(&st.geometry, st.settings.edge, st.hide_progress);
+                    show_window_topmost(hwnd, slid.scaled(st.scale), false);
+                    st.last_shown_rect = Some(slid);
+                }
+            } else if st.hide_target >= 0.995 && st.hide_progress >= 0.995 {
+                hide_window(hwnd);
+                st.last_shown_rect = None;
+            }
             let _ = InvalidateRect(hwnd, None, false);
 
             if !any_active {
