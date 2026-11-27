@@ -140,8 +140,12 @@ h1 em { color: var(--sienna); }
 .stage-hint { margin-top: 18px; color: rgba(255, 255, 255, 0.85); }
 @media (hover: none) { .stage-hint { display: none; } }
 @media (max-width: 700px) {
-  .stage-tools { top: 16px; right: 14px; }
-  .stage-copy { max-width: calc(100% - 40px); top: 62px; }
+  .stage-tools { top: 12px; left: 12px; right: 12px; flex-wrap: wrap; justify-content: center; gap: 6px; }
+  .stage-tools .seg { height: 30px; }
+  .stage-tools .seg button, .stage-tools .seg-btn { font-size: 0.74rem; padding: 0 10px; }
+  .stage-copy { left: 18px; max-width: calc(100% - 36px); top: 96px; }
+  #step-title { font-size: 2rem; margin-bottom: 10px; }
+  #step-text { font-size: 0.95rem; }
   .annot { display: none; }
 }
 
@@ -243,12 +247,6 @@ h1 em { color: var(--sienna); }
 @media (max-width: 900px) { .crops { grid-template-columns: minmax(0, 1fr); } }
 .crop { min-width: 0; }
 
-.settings-row { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 56px; align-items: center; margin-top: 110px; }
-.settings-shot img { border-radius: 12px; box-shadow: 0 40px 80px -40px rgba(21, 19, 15, 0.55), 0 0 0 1px rgba(21, 19, 15, 0.12); }
-.settings-copy h3 { font-family: var(--serif); font-size: clamp(2rem, 3.4vw, 3rem); line-height: 1; margin-bottom: 18px; }
-.settings-copy h3 em { color: var(--sienna); }
-.settings-copy p { color: var(--ink-2); }
-@media (max-width: 900px) { .settings-row { grid-template-columns: 1fr; gap: 28px; } }
 
 /* ------------------------------------------------------------------ glass lab (dark) */
 .sec-dark {
@@ -546,3 +544,56 @@ td i.p { color: var(--ink-2); -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns
 .desktop-shot { margin: 40px 0 8px; }
 .desktop-shot > img { width: 100%; height: auto; border-radius: 14px; box-shadow: 0 0 0 1px rgba(21, 19, 15, 0.12), 0 30px 60px -30px rgba(21, 19, 15, 0.45); }
 .desktop-shot figcaption { color: var(--ink-3); margin-top: 12px; }
+
+/* ------------------------------------------------------------------ phones */
+html, body { overflow-x: clip; }
+@media (hover: none), (max-width: 700px) {
+  .loupe { display: none; }
+}
+
+/* full-screen native-pixel viewer (touch) */
+.pix-view { position: fixed; inset: 0; z-index: 100; display: none; background: rgba(14, 13, 11, 0.94); }
+.pix-view.on { display: block; }
+.pix-scroll { position: absolute; inset: 0; overflow: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+.pix-scroll img { display: block; max-width: none; width: auto; height: auto; margin: 72px 16px; border-radius: 6px; image-rendering: auto; }
+.pix-close { position: absolute; top: 12px; right: 12px; width: 44px; height: 44px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.25); background: rgba(255, 255, 255, 0.1); color: #fff; font-size: 1.6rem; line-height: 1; cursor: pointer; }
+.pix-hint { position: absolute; left: 16px; bottom: max(14px, env(safe-area-inset-bottom)); color: rgba(255, 255, 255, 0.7); font-size: 0.72rem; pointer-events: none; }
+html.pix-lock, html.pix-lock body { overflow: hidden; }
+@media (hover: none), (max-width: 700px) {
+  .shot::after { content: "Tap for 1 : 1"; position: absolute; right: 8px; top: 8px; padding: 3px 7px; border-radius: 6px; background: rgba(21, 19, 15, 0.72); color: #fff; font: 400 0.64rem var(--mono); pointer-events: none; }
+  .crop .crop-win + .loupe + figcaption, .crop figcaption { margin-top: 8px; }
+}
+
+.touch-only { display: none; }
+@media (hover: none), (max-width: 700px) { .hover-only { display: none; } .touch-only { display: inline; } }
+
+/* lab on phones: the glass stays in view while the sliders scroll under it */
+.slider output { grid-row: 1; grid-column: 2; }
+@media (max-width: 700px) {
+  .lab { gap: 14px; }
+  .lab-canvas-wrap { position: sticky; top: 72px; z-index: 3; aspect-ratio: 1 / 1; box-shadow: 0 18px 40px -18px rgba(0, 0, 0, 0.8); }
+  .lab-panel { gap: 12px; padding: 16px; }
+  .presets { grid-template-columns: repeat(4, 1fr); }
+  .presets button { font-size: 0.72rem; }
+}
+@media (max-width: 700px) {
+  .dg-l { font-size: 15.5px; }
+  .optics { margin-top: 64px; gap: 36px; }
+  .optics-list li { font-size: 0.92rem; }
+}
+@media (max-width: 700px) {
+  .render-row { grid-template-columns: 1fr; gap: 18px; }
+  .app-renders { margin-top: 64px; }
+}
+/* compare + notes on phones */
+.swipe-hint { display: none; }
+@media (max-width: 700px) {
+  .swipe-hint { display: block; color: var(--ink-3); font-size: 0.72rem; margin: -28px 0 12px; }
+  table { min-width: 760px; font-size: 0.86rem; }
+  th, td { padding: 12px 10px; }
+  tbody th, thead th:first-child { position: sticky; left: 0; z-index: 1; background: var(--paper); box-shadow: 1px 0 0 var(--rule); width: 112px; }
+  .widgets-note { padding: 20px; }
+  .hero { padding-top: 112px; }
+  .specs dd { font-size: 0.88rem; }
+  .sec-head { margin-bottom: 32px; }
+}

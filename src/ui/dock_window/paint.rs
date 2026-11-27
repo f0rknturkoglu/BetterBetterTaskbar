@@ -2846,18 +2846,6 @@ unsafe fn render_liquid_glass_pills(
             pill.width * s,
             pill.height * s,
         );
-        let cursor = st.pointer_pos.and_then(|(px, py)| {
-            if pill.contains(px, py) {
-                // Quantised so tiny pointer jitter does not re-render.
-                let q = 2.0;
-                Some((
-                    ((origin.0 + px * s) / q).round() * q,
-                    ((origin.1 + py * s) / q).round() * q,
-                ))
-            } else {
-                None
-            }
-        });
         let params = GlassParams {
             rect,
             radius: radius * s,
@@ -2868,7 +2856,7 @@ unsafe fn render_liquid_glass_pills(
             // macOS's glass boosts colour slightly (1.05 on the player, 1.15 on buttons).
             saturation: 1.12,
             tint,
-            cursor,
+            cursor: None,
             // macOS's measured luminance tone keeps glyphs legible (hue kept, no veil).
             adapt: if dark {
                 GlassAdapt::Dark(1.0)

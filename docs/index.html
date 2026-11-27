@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=23">
+  <link rel="stylesheet" href="style.css?v=24">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -96,7 +96,7 @@
       <header class="sec-head">
         <p class="num mono">02</p>
         <h2>Real pixels, <em>not renders.</em></h2>
-        <p class="sec-lede">Lossless captures of the running app at 136&nbsp;% scaling, over its owner's own wallpaper. Hover any image for a loupe; click to change magnification.</p>
+        <p class="sec-lede">Lossless captures of the running app at 136&nbsp;% scaling, over its owner's own wallpaper. <span class="hover-only">Hover any image for a loupe; click to change magnification.</span><span class="touch-only">Tap any image to see it at 1&nbsp;:&nbsp;1; swipe the dock strip sideways.</span></p>
       </header>
 
       <div class="viewer" id="viewer">
@@ -149,17 +149,6 @@
           <span class="loupe" aria-hidden="true"><img class="loupe-img" alt=""><span class="loupe-z mono"></span></span>
           <figcaption class="mono">1 : 1 — clock, quick settings, tray</figcaption>
         </figure>
-      </div>
-
-      <div class="settings-row">
-        <figure class="shot zoomable settings-shot" data-reveal>
-          <img src="assets/screens/settings.png" alt="BBTaskbar Settings window" width="1284" height="893" loading="lazy">
-          <span class="loupe" aria-hidden="true"><img class="loupe-img" alt=""><span class="loupe-z mono"></span></span>
-        </figure>
-        <div class="settings-copy" data-reveal>
-          <h3>A settings app, <em>not a JSON file.</em></h3>
-          <p>Searchable, Fluent-style pages for every option — including refraction, dispersion and frost sliders for the glass — with profiles and full backups. Localized in 14 languages.</p>
-        </div>
       </div>
     </section>
 
@@ -218,7 +207,7 @@
             <text x="292" y="36" class="dg-l">face · straight through</text>
             <text x="318" y="86" class="dg-l">edge highlight</text>
             <text x="20" y="176" class="dg-l">hairline</text>
-            <text x="318" y="198" class="dg-l">shift = A(1 − √((2−t)t))</text>
+            <text x="540" y="238" class="dg-l" text-anchor="end">shift = A(1 − √((2−t)t))</text>
           </svg>
         </figure>
         <ol class="optics-list">
@@ -239,7 +228,7 @@
           <figure class="shot zoomable" data-reveal><img src="assets/glass/app-frosted.png" alt="Rendered by the app: frosted preset" width="1600" height="430" loading="lazy"><span class="loupe" aria-hidden="true"><img class="loupe-img" alt=""><span class="loupe-z mono"></span></span><figcaption class="mono">frosted</figcaption></figure>
           <figure class="shot zoomable" data-reveal><img src="assets/glass/app-prism.png" alt="Rendered by the app: prism preset" width="1600" height="430" loading="lazy"><span class="loupe" aria-hidden="true"><img class="loupe-img" alt=""><span class="loupe-z mono"></span></span><figcaption class="mono">prism</figcaption></figure>
         </div>
-        <p class="caption">Over the pixel forest: the rim folds the tree trunks inward, the face stays flat. The shader re-runs only when geometry, pointer or wallpaper change. When a window slides behind the bar it falls back to Direct2D glass, so you never see a stale image.</p>
+        <p class="caption">Over the pixel forest: the rim folds the tree trunks inward, the face stays flat. The shader re-runs only when geometry or wallpaper change — moving the mouse costs nothing. When a window slides behind the bar it falls back to Direct2D glass, so you never see a stale image.</p>
       </div>
     </section>
 
@@ -317,6 +306,7 @@
         <h2>How it <em>compares.</em></h2>
         <p class="sec-lede">Most alternatives restyle the Windows taskbar, or rebuild it on a managed or web runtime. BBTaskbar replaces it natively.</p>
       </header>
+      <p class="swipe-hint mono" aria-hidden="true">Swipe the table sideways →</p>
       <div class="table-wrap" data-reveal>
         <table>
           <thead>
@@ -378,6 +368,6 @@
     </nav>
   </footer>
 
-  <script type="module" src="js/main.js?v=22"></script>
+  <script type="module" src="js/main.js?v=23"></script>
 </body>
 </html>

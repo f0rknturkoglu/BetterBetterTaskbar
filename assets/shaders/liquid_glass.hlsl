@@ -37,8 +37,8 @@ cbuffer LiquidGlassParams : register(b0)
     float  u_dispersion;   // 0..1
     float  u_frost;        // 0..1
     float  u_specular;     // 0..1
-    float2 u_cursor;       // pointer in output px
-    float  u_cursor_on;    // 1 when the pointer is over the bar
+    float2 u_cursor;       // unused (layout kept; no pointer glow)
+    float  u_cursor_on;    // unused
     float  u_saturation;   // colour gain (1 = luminance tone only)
     float4 u_tint;         // rgb + mix amount
     float  u_adapt;        // 0 = off, 1 = dark UI tone, 2 = light UI tone
@@ -194,15 +194,6 @@ float4 ps_main(VSOut input) : SV_TARGET
 
     // Highlight along the top and bottom edges, towards 2x white, keeping the hue.
     float hl = highlightAt(d) * pow(abs(n.y), 3.5) * u_specular;
-    // Pointer: the face lifts gently around it, and the rim highlight brightens.
-    if (u_cursor_on > 0.5)
-    {
-        float sigma = max(u_box_half.y, 16.0) * 1.4;
-        float2 dc = frag - u_cursor;
-        float glow = exp(-dot(dc, dc) / (2.0 * sigma * sigma));
-        col += glow * 0.055 * u_specular;
-        hl += glow * highlightAt(d) * 0.9 * u_specular;
-    }
     float lh = max(dot(col, LUMA), 1e-3);
     col *= 1.0 + min(hl * (2.0 - lh) / lh, 6.0);
 

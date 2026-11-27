@@ -13,7 +13,7 @@
 //!    magnification across the face), area-samples the squeezed rim, applies macOS's
 //!    luminance tone and darken halo, reads the page just beyond the edge and adds the
 //!    top/bottom highlight and the dark hairline outside the round ends.
-//! 3. The texture is read back (only when an input changed: geometry, pointer,
+//! 3. The texture is read back (only when an input changed: geometry,
 //!    wallpaper, parameters) and drawn by Direct2D as a premultiplied bitmap.
 //!
 //! Sampling the wallpaper (instead of a screen capture) keeps the effect free of

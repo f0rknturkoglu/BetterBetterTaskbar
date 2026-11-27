@@ -5,6 +5,10 @@ All notable changes to BBTaskbar are documented here. The format follows
 
 ## [Unreleased]
 
+### Removed
+- The liquid glass no longer brightens where the mouse pointer is; moving the mouse over the bar no longer
+  re-renders the glass.
+
 ## [0.1.0] - 2026-11-27
 
 First public release.

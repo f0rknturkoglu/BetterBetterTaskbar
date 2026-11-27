@@ -111,8 +111,9 @@ export class Flyouts {
     const host = this.host.getBoundingClientRect();
     const a = anchor.getBoundingClientRect();
     const dockRect = this.dock.root.getBoundingClientRect();
-    const k = this.getScale();
     const el = this.el;
+    // Never wider than the stage (phones): shrink the flyout to fit.
+    const k = Math.min(this.getScale(), (host.width - 16) / Math.max(el.offsetWidth, 1));
     el.style.transform = `scale(${k})`;
     const w = el.offsetWidth * k, h = el.offsetHeight * k;
     let x = opts.at ? opts.at.x - host.left : a.left + a.width / 2 - host.left - w / 2;

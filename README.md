@@ -86,7 +86,7 @@ macOS 26's own Liquid Glass ([emribilemir/liquid-glass-research](https://github.
 - **Accurate backdrop** — the wallpaper for the bar's monitor is resolved through `IDesktopWallpaper`
   (per-monitor images, fill / fit / stretch / center / tile / span, background colour) and decoded once on a worker thread.
   Wallpaper and slideshow changes are picked up automatically.
-- **Cheap** — the shader only re-runs when geometry, pointer, parameters or wallpaper change; it pauses in battery saver
+- **Cheap** — the shader only re-runs when geometry, parameters or wallpaper change (moving the mouse costs nothing); it pauses in battery saver
   and while auto-hidden. When a real window sits behind the bar it falls back to Direct2D glass, so it never shows a stale image.
   Screenshots and recordings keep working because nothing captures the screen.
 

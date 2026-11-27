@@ -31,8 +31,6 @@ uniform float u_saturation;
 uniform vec4  u_tint;
 uniform float u_adapt;      // 0 off, 1 dark UI, 2 light UI
 uniform float u_adaptTarget;
-uniform vec2  u_cursor;     // device px
-uniform float u_cursorOn;
 
 uniform float u_mode;       // 0 = procedural lake, 1 = pixel-art atlas
 uniform sampler2D u_atlas;  // 320 x (180 * 6) layer atlas
@@ -258,13 +256,6 @@ void main() {
   // Highlight along the top and bottom edges only, towards 2x white, hue kept.
   float dd = d / max(u_dpr * 0.5, 0.5);
   float hl = highlightAt(dd) * pow(abs(n.y), 3.5) * u_specular;
-  if (u_cursorOn > 0.5) {
-    float sigma = max(half_.y, 16.0 * u_dpr) * 1.4;
-    vec2 dc = frag - u_cursor;
-    float glow = exp(-dot(dc, dc) / (2.0 * sigma * sigma));
-    col += glow * 0.055 * u_specular;
-    hl += glow * highlightAt(dd) * 0.9 * u_specular;
-  }
   float lh = max(dot(col, LUMA), 1e-3);
   col *= 1.0 + min(hl * (2.0 - lh) / lh, 6.0);
   col = clamp(col, 0.0, 1.0);
@@ -291,7 +282,6 @@ export class GlassScene {
     this.params = { ...PRESETS.default, saturation: 1.12, tint: [1, 1, 1, 0.0], adapt: 1, adaptTarget: 1 };
     this.pan = [0, 0]; // wallpaper drag offset, CSS px
     this.glass = null; // {x,y,w,h,radius} in CSS px relative to the canvas
-    this.cursor = null;
     this.sunY = 0.5;
     this.ridgeOff = [0, 0, 0, 0];
     this.lakeOff = 0;
@@ -432,9 +422,6 @@ export class GlassScene {
       gl.uniform4f(u.u_tint, ...p.tint);
       gl.uniform1f(u.u_adapt, p.adapt);
       gl.uniform1f(u.u_adaptTarget, p.adaptTarget);
-      const c = this.cursor;
-      gl.uniform1f(u.u_cursorOn, c ? 1 : 0);
-      gl.uniform2f(u.u_cursor, c ? c.x * dpr : -1e4, c ? c.y * dpr : -1e4);
     }
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }

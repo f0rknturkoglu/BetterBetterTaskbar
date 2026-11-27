@@ -1,6 +1,6 @@
-import { GlassScene, PRESETS } from "./glass.js?v=21";
+import { GlassScene, PRESETS } from "./glass.js?v=22";
 import { ReplicaDock, THEMES, RADIUS, dockModel } from "./dock.js?v=13";
-import { Flyouts, HINTS } from "./flyouts.js?v=21";
+import { Flyouts, HINTS } from "./flyouts.js?v=22";
 
 const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 const $ = (s, r = document) => r.querySelector(s);
@@ -56,6 +56,10 @@ let theme = "light";
 let glassOn = true;
 let fit = 1;
 let step = -1;
+let pan = 0;
+let panTarget = 0;
+let panRaf = 0;
+let dockReady = false;
 let rafPending = false;
 let progress = 0;
 let bg = "forest";
@@ -65,7 +69,7 @@ const CLICK_KIND = { weather: "weather", bt: "bt", audio: "audio", powertoys: "p
 
 const dock = new ReplicaDock(dockEl, {
   theme,
-  onChange: () => syncGlass(),
+  onChange: () => { placeDock(); syncGlass(); },
   onSlotClick: (s, el) => {
     if (CLICK_KIND[s.key]) return flyouts.toggle(CLICK_KIND[s.key], el, { key: s.key });
     const hint = HINTS[s.key];
@@ -102,7 +106,6 @@ const dock = new ReplicaDock(dockEl, {
       ],
       onPick: (id) => {
         if (id === "Night Light") flyouts.state.night = !flyouts.state.night;
-        if (id === "BBTaskbar Settings") $(".settings-row").scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "center" });
       },
     });
   },
@@ -110,13 +113,52 @@ const dock = new ReplicaDock(dockEl, {
 const flyouts = new Flyouts(stage, dock, { getScale: () => clamp(fit, 0.72, 1.15) });
 scene.set(THEMES[theme].glass);
 
+dockReady = true;
 const fullWidth = dockModel().reduce((w, s) => w + s.len + 4, 0) - 4 + 20;
+
+// On a phone the whole dock would shrink to ~35 % and become unreadable. Instead it stays
+// at a readable scale and pans to whatever the current step is about; the last step
+// zooms out to show the whole bar.
+const FOCUS = [null, "clock", "weather", "audio", "bt", "powertoys", null];
+const isNarrow = () => stage.clientWidth < 640;
+
+function fitFor(w) {
+  const whole = clamp((w - 28) / (fullWidth * 1.08), 0.36, 1.25);
+  if (!isNarrow() || step === STEPS.length - 1) return whole;
+  return Math.max(whole, clamp(w / 520, 0.6, 0.78));
+}
+
+function computePan() {
+  const key = FOCUS[Math.max(step, 0)];
+  const w = stage.clientWidth;
+  const over = Math.max(0, (dock.width * fit - (w - 24)) / 2);
+  if (!isNarrow() || !key || over <= 0) return 0;
+  const r = dock.slotRect(key);
+  if (!r) return 0;
+  return clamp(-(r.x + r.w / 2 - dock.width / 2) * fit, -over, over);
+}
+
+function placeDock(snap = false) {
+  if (!dockReady) return;
+  panTarget = computePan();
+  if (snap || reduce) pan = panTarget;
+  dockWrap.style.transform = `translateX(${pan.toFixed(2)}px) scale(${fit.toFixed(4)})`;
+  if (Math.abs(panTarget - pan) > 0.3 && !panRaf) {
+    const tick = () => {
+      pan += (panTarget - pan) * 0.16;
+      if (Math.abs(panTarget - pan) < 0.3) pan = panTarget;
+      dockWrap.style.transform = `translateX(${pan.toFixed(2)}px) scale(${fit.toFixed(4)})`;
+      syncGlass();
+      panRaf = pan === panTarget ? 0 : requestAnimationFrame(tick);
+    };
+    panRaf = requestAnimationFrame(tick);
+  }
+}
 
 function layoutStage() {
   scene.resize();
-  const w = stage.clientWidth;
-  fit = clamp((w - 28) / (fullWidth * 1.08), 0.36, 1.25);
-  dockWrap.style.transform = `scale(${fit.toFixed(4)})`;
+  fit = fitFor(stage.clientWidth);
+  placeDock(true);
   syncGlass();
 }
 
@@ -147,6 +189,7 @@ function setStep(i) {
   const first = step === -1;
   step = i;
   dock.setStep(Math.min(i, 5));
+  if (isNarrow()) { fit = fitFor(stage.clientWidth); placeDock(); syncGlass(); }
   $("#step-num").textContent = String(i + 1).padStart(2, "0");
   const t = $("#step-title"), x = $("#step-text");
   const swap = () => { t.textContent = STEPS[i][0]; x.textContent = STEPS[i][1]; t.classList.remove("fade-out"); x.classList.remove("fade-out"); };
@@ -174,17 +217,6 @@ function onStageScroll() {
   if (r.bottom < window.innerHeight * 0.5 || r.top > window.innerHeight * 0.5) flyouts.close();
 }
 
-stage.addEventListener("pointermove", (e) => {
-  const c = canvas.getBoundingClientRect();
-  const d = dockEl.getBoundingClientRect();
-  const inside = e.clientX > d.left - 30 && e.clientX < d.right + 30 && e.clientY > d.top - 40 && e.clientY < d.bottom + 10;
-  const next = inside ? { x: e.clientX - c.left, y: e.clientY - c.top } : null;
-  if (!next && !scene.cursor) return;
-  scene.cursor = next;
-  scene.dirty = true;
-  requestRender();
-});
-stage.addEventListener("pointerleave", () => { scene.cursor = null; scene.dirty = true; requestRender(); });
 
 /** Drag the wallpaper under the glass; it springs back when released. */
 function wallpaperDrag(target, el, request, accept) {
@@ -330,6 +362,46 @@ function setupLoupe(fig) {
 }
 $$(".zoomable").forEach(setupLoupe);
 
+/* Phones and tablets: no hover, so a tap opens the capture full screen at its native
+   pixel size, scrollable in both directions (pinch to zoom further). */
+const coarse = () => window.matchMedia("(hover: none), (max-width: 700px)").matches;
+const viewerBox = document.createElement("div");
+viewerBox.className = "pix-view";
+viewerBox.setAttribute("role", "dialog");
+viewerBox.setAttribute("aria-modal", "true");
+viewerBox.setAttribute("aria-label", "Screenshot at native size");
+viewerBox.innerHTML = `<div class="pix-scroll"><img alt=""></div><p class="pix-hint mono">1 : 1 native pixels · drag to look around</p><button class="pix-close" aria-label="Close">×</button>`;
+document.body.append(viewerBox);
+const pixImg = $("img", viewerBox);
+const pixScroll = $(".pix-scroll", viewerBox);
+function openPix(img, focusX = 0.5) {
+  pixImg.src = img.currentSrc || img.src;
+  pixImg.alt = img.alt;
+  viewerBox.classList.add("on");
+  document.documentElement.classList.add("pix-lock");
+  const center = () => {
+    pixScroll.scrollLeft = Math.max(0, pixImg.offsetWidth * focusX - pixScroll.clientWidth / 2);
+    pixScroll.scrollTop = Math.max(0, (pixImg.offsetHeight - pixScroll.clientHeight) / 2);
+  };
+  pixImg.onload = center;
+  (pixImg.decode ? pixImg.decode().catch(() => {}) : Promise.resolve()).then(() => requestAnimationFrame(center));
+  $(".pix-close", viewerBox).focus({ preventScroll: true });
+}
+function closePix() {
+  viewerBox.classList.remove("on");
+  document.documentElement.classList.remove("pix-lock");
+}
+$(".pix-close", viewerBox).addEventListener("click", closePix);
+viewerBox.addEventListener("click", (e) => { if (e.target === viewerBox || e.target === pixScroll) closePix(); });
+window.addEventListener("keydown", (e) => { if (e.key === "Escape" && viewerBox.classList.contains("on")) closePix(); });
+$$(".zoomable").forEach((fig) => fig.addEventListener("click", (e) => {
+  if (!coarse()) return;
+  e.stopImmediatePropagation();
+  const img = $("img:not(.loupe-img)", fig);
+  const r = img.getBoundingClientRect();
+  openPix(img, clamp((e.clientX - r.left) / Math.max(r.width, 1), 0, 1));
+}, true));
+
 /* ------------------------------------------------------------------ pixels viewer */
 const VIEWS = {
   matrix: (t, g) => [`assets/screens/dock-${g === "on" ? "liquid" : "clear"}-${t}.png`,
@@ -427,14 +499,10 @@ labWrap.addEventListener("pointermove", (e) => {
     cap.cy = clamp((e.clientY - r.top) / r.height - drag.dy, 0.05, 0.97);
     placeCapsule();
   }
-  lab.cursor = { x: e.clientX - r.left, y: e.clientY - r.top };
-  lab.dirty = true;
-  requestLab();
 });
 const endDrag = () => { drag = null; labWrap.classList.remove("dragging"); };
 labWrap.addEventListener("pointerup", endDrag);
 labWrap.addEventListener("pointercancel", endDrag);
-labWrap.addEventListener("pointerleave", () => { lab.cursor = null; lab.dirty = true; requestLab(); });
 
 $$("[data-labbg]").forEach((b) => b.addEventListener("click", () => {
   $$("[data-labbg]").forEach((x) => x.setAttribute("aria-checked", String(x === b)));
