@@ -222,7 +222,24 @@ function applyParallax(target, p) {
   target.dirty = true;
 }
 
+// The page opens on the wallpaper: the title sits on it until the first scroll.
+const stageHero = $("#stage-hero");
+const stageCopy = $(".stage-copy");
+const HERO_END = 0.045;
+function syncHero() {
+  const on = stageProgress() < HERO_END;
+  stageHero.classList.toggle("out", !on);
+  stageCopy.classList.toggle("out", on);
+  stage.classList.toggle("hero-off", !on);
+}
+$("#hero-cue").addEventListener("click", () => {
+  const top = stageSec.getBoundingClientRect().top + window.scrollY;
+  const run = Math.max(stageSec.offsetHeight - window.innerHeight, 1);
+  window.scrollTo({ top: top + run * 0.075, behavior: reduce ? "auto" : "smooth" });
+});
+
 function onStageScroll() {
+  syncHero();
   progress = reduce ? 1 : stageProgress();
   setStep(Math.min(STEPS.length - 1, Math.floor(progress * STEPS.length * 0.9999)));
   applyParallax(scene, progress);
@@ -278,7 +295,8 @@ function wallpaperDrag(target, el, request, accept) {
   el.addEventListener("pointerup", release);
   el.addEventListener("pointercancel", release);
 }
-const onStageWallpaper = (e) => !e.target.closest?.(".stage-next") && (e.target === canvas || e.target === stage || e.target.closest?.(".stage-copy"));
+const onStageWallpaper = (e) => !e.target.closest?.(".stage-next, .stage-hero a, .stage-hero button")
+  && (e.target === canvas || e.target === stage || e.target.closest?.(".stage-copy, .stage-hero, .stage-scrim"));
 wallpaperDrag(scene, stage, requestRender, onStageWallpaper);
 
 function setBackground(target, wrap, name) {
