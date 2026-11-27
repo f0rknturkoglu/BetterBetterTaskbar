@@ -237,7 +237,8 @@ impl RenderContext {
 
 /// DPI scale of a window (1.0 = 96 DPI).
 pub fn window_scale(hwnd: HWND) -> f32 {
-    let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) };
+    let dpi = crate::platform::monitors::dpi_override()
+        .unwrap_or_else(|| unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) });
     if dpi == 0 {
         1.0
     } else {

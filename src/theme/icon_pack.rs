@@ -140,7 +140,7 @@ impl IconMatcher {
             .cloned()
     }
 
-    /// Matches in OpenTaskbar priority order: AUMID -> Package name -> Full path -> File name -> Stem -> implicit <stem>.png
+    /// Matches in priority order: AUMID -> Package name -> Full path -> File name -> Stem -> implicit <stem>.png
     pub fn resolve_app(&self, aumid: Option<&str>, exe_path: Option<&str>) -> Option<PathBuf> {
         if self.preserve_original_icons {
             return None;

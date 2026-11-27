@@ -140,7 +140,32 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
         pill_rects.push(local_bar);
     }
 
-    for &pill in &pill_rects {
+    // GPU liquid glass (HLSL refraction of the wallpaper behind the bar). Rendered per
+    // pill only when an input changes; the Direct2D glass below is the fallback.
+    let gpu_glass = if use_liquid_glass && vis && !st.liquid_glass_occluded {
+        render_liquid_glass_pills(st, &pill_rects, radius)
+    } else {
+        None
+    };
+    if gpu_glass.is_none() {
+        st.liquid_glass_cache.clear();
+    }
+
+    for (pill_idx, &pill) in pill_rects.iter().enumerate() {
+        if let Some(ref glass) = gpu_glass {
+            // The shader output is the whole surface: no tint layer and no dark ground
+            // shadow underneath, so the glass never dims what is behind it.
+            if let Some((bmp, dest)) = glass.get(pill_idx).and_then(|g| g.clone()) {
+                rt.DrawBitmap(
+                    &bmp,
+                    Some(&dest),
+                    1.0,
+                    windows::Win32::Graphics::Direct2D::D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                    None,
+                );
+            }
+            continue;
+        }
         if vis || hint_vis {
             let sheen = if use_liquid_glass {
                 Some(ColorRgba::new(0.88, 0.94, 1.0, 0.34))
@@ -219,7 +244,9 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
     }
 
     // Hairline divider between the app strip and the widget strip (single-pill layouts).
-    if st.settings.layout != DockLayout::Split && !g.is_vertical {
+    // (The top status bar lays its items out in zones instead; no app strip there.)
+    if st.settings.layout != DockLayout::Split && !g.is_vertical && st.role != BarRole::TopStatusBar
+    {
         if let Some(i) = slots.iter().position(|s| is_right_pill(&s.kind)) {
             if i > 0 {
                 let prev = slots[i - 1].rect;
@@ -279,7 +306,55 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
         // growth advance in visible 1px steps instead of a smooth curve.
         let icon_sz = g.icon_size * slot.scale as f32;
 
+        let top_bar = st.role == BarRole::TopStatusBar;
         match &slot.kind {
+            SlotKind::Start if top_bar => {
+                draw_icon_slot(
+                    &rt,
+                    st,
+                    slot.rect,
+                    15.0,
+                    0.0,
+                    GlyphKind::Start,
+                    st.tokens.accent,
+                    is_hovered,
+                );
+            }
+            SlotKind::AppTitle { title } => {
+                if is_hovered {
+                    fill_compact_hover(&rt, st, slot.rect);
+                }
+                draw_text(
+                    &mut st.ctx,
+                    &rt,
+                    title,
+                    RectF::new(
+                        slot.rect.x + 8.0,
+                        slot.rect.y,
+                        slot.rect.width - 12.0,
+                        slot.rect.height,
+                    ),
+                    &font,
+                    TOP_TITLE_SIZE,
+                    TextWeight::Bold,
+                    TextAlign::Leading,
+                    st.tokens.text_primary,
+                );
+            }
+            SlotKind::Widget {
+                id,
+                primary,
+                secondary,
+                progress,
+                glyph,
+                columns,
+                ..
+            } if top_bar => {
+                paint_widget_compact(
+                    st, &rt, slot.rect, is_hovered, id, primary, secondary, *progress, *glyph,
+                    columns,
+                );
+            }
             SlotKind::Start => {
                 draw_icon_slot(
                     &rt,
@@ -1089,6 +1164,15 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                     let mut left = card.x + W_PAD;
                     let cy = card.y + card.height * 0.5;
                     let fg = st.tokens.text_primary;
+                    // Icon-only tiles (Notifications, Do Not Disturb, ...) centre the icon
+                    // in the card instead of leaving it in the leading slot.
+                    let solo = display_primary(id, primary, true).is_empty()
+                        && secondary.trim().is_empty();
+                    let lead_cx = if solo {
+                        card.x + card.width * 0.5
+                    } else {
+                        left + LEAD_SIZE * 0.5
+                    };
                     match (progress, glyph) {
                         (Some(frac), g) => {
                             let ring_r = LEAD_SIZE * 0.5 - 1.5;
@@ -1135,12 +1219,7 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                                             .map(|p| p.to_string_lossy().into_owned())
                                     })
                                     .clone();
-                                let r = RectF::new(
-                                    left + (LEAD_SIZE - 20.0) * 0.5,
-                                    cy - 10.0,
-                                    20.0,
-                                    20.0,
-                                );
+                                let r = RectF::new(lead_cx - 10.0, cy - 10.0, 20.0, 20.0);
                                 exe.is_some_and(|e| draw_exe_icon(st, &rt, dc.as_ref(), &e, r))
                             } else {
                                 false
@@ -1149,12 +1228,7 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                                 draw_glyph(
                                     &st.ctx.d2d_factory,
                                     &rt,
-                                    RectF::new(
-                                        left + (LEAD_SIZE - gs) * 0.5,
-                                        cy - gs * 0.5,
-                                        gs,
-                                        gs,
-                                    ),
+                                    RectF::new(lead_cx - gs * 0.5, cy - gs * 0.5, gs, gs),
                                     *gk,
                                     fg,
                                 );
@@ -1289,6 +1363,7 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                             None
                         }
                     }
+                    SlotKind::AppTitle { .. } => None,
                     SlotKind::Widget { id, .. } => {
                         let compact = st
                             .settings
@@ -1567,6 +1642,261 @@ fn widget_font_scale(size: DockSize) -> f32 {
         DockSize::Compact => 1.0,
         DockSize::Medium => 1.05,
         DockSize::Large => 1.12,
+    }
+}
+
+// ---------------------------------------------------------------- top status bar (compact)
+
+const C_PAD: f32 = 8.0;
+const C_LEAD: f32 = 14.0;
+const C_LEAD_GAP: f32 = 6.0;
+const C_PRIMARY: f32 = 12.0;
+const C_SECONDARY: f32 = 11.0;
+const C_COL_GAP: f32 = 10.0;
+
+fn compact_secondary(id: &str, secondary: &str) -> bool {
+    !secondary.is_empty() && secondary.chars().count() <= 22 && id != "Clock"
+}
+
+/// Single-line width for the top status bar: lead, primary and (short) secondary text.
+pub(super) fn measure_widget_compact(
+    st: &mut DockState,
+    tile: &crate::widgets::WidgetRenderText,
+    glyph: Option<GlyphKind>,
+    columns: &[WidgetColumn],
+) -> f32 {
+    let font = st.tokens.interface_font.clone();
+    let ctx = &mut st.ctx;
+    if tile.id == "Clock" {
+        let text = compact_clock_text(&tile.primary, &tile.secondary);
+        return (ctx.measure_text(
+            &digit_template(&text),
+            &font,
+            C_PRIMARY,
+            TextWeight::SemiBold,
+        ) + C_PAD * 2.0
+            + 6.0)
+            .ceil();
+    }
+    let lead = if glyph.is_some() || tile.progress_frac.is_some() {
+        C_LEAD + C_LEAD_GAP
+    } else {
+        0.0
+    };
+    let body = if !columns.is_empty() {
+        let mut w = 0.0;
+        for (i, c) in columns.iter().enumerate() {
+            if i > 0 {
+                w += C_COL_GAP;
+            }
+            w += ctx.measure_text(&c.label, &font, C_SECONDARY, TextWeight::SemiBold) + 4.0;
+            w += ctx
+                .measure_text(&c.value, &font, C_PRIMARY, TextWeight::SemiBold)
+                .max(ctx.measure_text(&c.template, &font, C_PRIMARY, TextWeight::SemiBold));
+        }
+        w
+    } else {
+        let p = display_primary(&tile.id, &tile.primary, glyph.is_some());
+        let mut w = ctx.measure_text(&digit_template(&p), &font, C_PRIMARY, TextWeight::SemiBold);
+        if p.ends_with('%') {
+            w = w.max(ctx.measure_text("100%", &font, C_PRIMARY, TextWeight::SemiBold));
+        }
+        if compact_secondary(&tile.id, &tile.secondary) {
+            w += 6.0
+                + ctx.measure_text(
+                    &digit_template(&tile.secondary),
+                    &font,
+                    C_SECONDARY,
+                    TextWeight::Normal,
+                );
+        }
+        w
+    };
+    (C_PAD * 2.0 + lead + body.min(260.0)).ceil().max(30.0)
+}
+
+fn compact_clock_text(time: &str, date: &str) -> String {
+    if date.is_empty() {
+        time.to_string()
+    } else {
+        format!("{date}   {time}")
+    }
+}
+
+unsafe fn fill_compact_hover(
+    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    st: &DockState,
+    r: RectF,
+) {
+    if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(st.tokens.widget_card_hover), None) {
+        let rr = D2D1_ROUNDED_RECT {
+            rect: d2d_rect(r.x, r.y, r.width, r.height),
+            radiusX: 7.0,
+            radiusY: 7.0,
+        };
+        rt.FillRoundedRectangle(&rr, &br);
+    }
+}
+
+/// Menu-bar style widget: no card, a soft capsule on hover, everything on one line.
+#[allow(clippy::too_many_arguments)]
+unsafe fn paint_widget_compact(
+    st: &mut DockState,
+    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    r: RectF,
+    hovered: bool,
+    id: &str,
+    primary: &str,
+    secondary: &str,
+    progress: Option<f32>,
+    glyph: Option<GlyphKind>,
+    columns: &[WidgetColumn],
+) {
+    if hovered {
+        fill_compact_hover(rt, st, r);
+    }
+    let font = st.tokens.interface_font.clone();
+    let fg = st.tokens.text_primary;
+    let fg2 = st.tokens.text_secondary;
+    let cy = r.y + r.height * 0.5;
+    if id == "Clock" {
+        let text = compact_clock_text(primary, secondary);
+        draw_text(
+            &mut st.ctx,
+            rt,
+            &text,
+            r,
+            &font,
+            C_PRIMARY,
+            TextWeight::SemiBold,
+            TextAlign::Center,
+            fg,
+        );
+        return;
+    }
+    let mut x = r.x + C_PAD;
+    match (progress, glyph) {
+        (Some(frac), _) => {
+            let col = if id == "BluetoothBattery" {
+                crate::widgets::wireless_ring_color(&st.tokens, (frac * 100.0).round() as u8, false)
+            } else {
+                load_color(&st.tokens, frac, id)
+            };
+            draw_ring_meter(
+                &st.ctx.d2d_factory,
+                rt,
+                x + C_LEAD * 0.5,
+                cy,
+                C_LEAD * 0.5 - 1.0,
+                1.8,
+                frac,
+                fg2.with_alpha(0.25),
+                col,
+            );
+            x += C_LEAD + C_LEAD_GAP;
+        }
+        (None, Some(gk)) => {
+            let solo = columns.is_empty()
+                && display_primary(id, primary, true).is_empty()
+                && secondary.trim().is_empty();
+            let gx = if solo {
+                r.x + (r.width - C_LEAD) * 0.5
+            } else {
+                x
+            };
+            draw_glyph(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(gx, cy - C_LEAD * 0.5, C_LEAD, C_LEAD),
+                gk,
+                fg,
+            );
+            x += C_LEAD + C_LEAD_GAP;
+        }
+        (None, None) => {}
+    }
+    let right = r.right() - C_PAD;
+    if !columns.is_empty() {
+        for (i, c) in columns.iter().enumerate() {
+            if i > 0 {
+                x += C_COL_GAP;
+            }
+            let lw = st
+                .ctx
+                .measure_text(&c.label, &font, C_SECONDARY, TextWeight::SemiBold);
+            draw_text(
+                &mut st.ctx,
+                rt,
+                &c.label,
+                RectF::new(x, r.y, lw + 1.0, r.height),
+                &font,
+                C_SECONDARY,
+                TextWeight::SemiBold,
+                TextAlign::Leading,
+                fg2,
+            );
+            x += lw + 4.0;
+            let vw = st
+                .ctx
+                .measure_text(&c.value, &font, C_PRIMARY, TextWeight::SemiBold)
+                .max(
+                    st.ctx
+                        .measure_text(&c.template, &font, C_PRIMARY, TextWeight::SemiBold),
+                );
+            let col = c
+                .frac
+                .map(|f| load_color(&st.tokens, f, id))
+                .filter(|_| c.frac.is_some_and(|f| f >= 0.85))
+                .unwrap_or(fg);
+            draw_text(
+                &mut st.ctx,
+                rt,
+                &c.value,
+                RectF::new(x, r.y, (vw + 1.0).min(right - x), r.height),
+                &font,
+                C_PRIMARY,
+                TextWeight::SemiBold,
+                TextAlign::Leading,
+                col,
+            );
+            x += vw;
+        }
+        return;
+    }
+    let p = display_primary(id, primary, glyph.is_some());
+    let mut pw = st
+        .ctx
+        .measure_text(&p, &font, C_PRIMARY, TextWeight::SemiBold);
+    if p.ends_with('%') {
+        pw = pw.max(
+            st.ctx
+                .measure_text("100%", &font, C_PRIMARY, TextWeight::SemiBold),
+        );
+    }
+    draw_text(
+        &mut st.ctx,
+        rt,
+        &p,
+        RectF::new(x, r.y, (pw + 1.0).min(right - x), r.height),
+        &font,
+        C_PRIMARY,
+        TextWeight::SemiBold,
+        TextAlign::Leading,
+        fg,
+    );
+    x += pw + 6.0;
+    if compact_secondary(id, secondary) && x < right {
+        draw_text(
+            &mut st.ctx,
+            rt,
+            secondary,
+            RectF::new(x, r.y, right - x, r.height),
+            &font,
+            C_SECONDARY,
+            TextWeight::Normal,
+            TextAlign::Leading,
+            fg2,
+        );
     }
 }
 
@@ -2464,4 +2794,137 @@ unsafe fn paint_widget_vertical(
             fg,
         );
     }
+}
+
+type GlassBitmap = Option<(
+    windows::Win32::Graphics::Direct2D::ID2D1Bitmap,
+    windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F,
+)>;
+
+/// Renders (or reuses) the HLSL liquid glass for every pill and returns the uploaded
+/// bitmaps with their destination rects in local DIPs. `None` = use Direct2D glass.
+unsafe fn render_liquid_glass_pills(
+    st: &mut DockState,
+    pills: &[RectF],
+    radius: f32,
+) -> Option<Vec<GlassBitmap>> {
+    use crate::render::liquid_glass::{GlassAdapt, GlassParams, LiquidGlassEngine};
+    let s = st.scale.max(0.5);
+    let wr = st.geometry.window_rect;
+    let origin = ((wr.x * s).round(), (wr.y * s).round());
+    let lg: &mut LiquidGlassEngine = st.liquid_glass.as_mut()?;
+    if !lg.is_active() {
+        return None;
+    }
+    let generation = lg.backdrop_generation();
+    if generation == 0 {
+        return None;
+    }
+    let refraction = st.settings.liquid_glass_refraction;
+    let dispersion = st.settings.liquid_glass_dispersion;
+    let frost = st.settings.liquid_glass_frost;
+    let dark = st.tokens.is_dark;
+    // "Dock Surface Opacity" only adds a whisper of luminous white on top of macOS's
+    // luminance tone: liquid glass never gets a dark veil.
+    let amount = st.settings.dock_surface.opacity.clamp(0.0, 1.0) as f32;
+    let tint = [
+        1.0,
+        1.0,
+        1.0,
+        if dark {
+            0.03 * amount
+        } else {
+            0.02 + 0.06 * amount
+        },
+    ];
+    st.liquid_glass_cache.truncate(pills.len());
+    let mut out = Vec::with_capacity(pills.len());
+    for (i, pill) in pills.iter().enumerate() {
+        let rect = (
+            origin.0 + pill.x * s,
+            origin.1 + pill.y * s,
+            pill.width * s,
+            pill.height * s,
+        );
+        let cursor = st.pointer_pos.and_then(|(px, py)| {
+            if pill.contains(px, py) {
+                // Quantised so tiny pointer jitter does not re-render.
+                let q = 2.0;
+                Some((
+                    ((origin.0 + px * s) / q).round() * q,
+                    ((origin.1 + py * s) / q).round() * q,
+                ))
+            } else {
+                None
+            }
+        });
+        let params = GlassParams {
+            rect,
+            radius: radius * s,
+            refraction,
+            dispersion,
+            frost,
+            specular: 1.0,
+            // macOS's glass boosts colour slightly (1.05 on the player, 1.15 on buttons).
+            saturation: 1.12,
+            tint,
+            cursor,
+            // macOS's measured luminance tone keeps glyphs legible (hue kept, no veil).
+            adapt: if dark {
+                GlassAdapt::Dark(1.0)
+            } else {
+                GlassAdapt::Light(1.0)
+            },
+        };
+        let fresh = st
+            .liquid_glass_cache
+            .get(i)
+            .is_some_and(|c| c.params == params && c.generation == generation);
+        if !fresh {
+            let img = lg.render(&params)?;
+            let entry = super::LiquidGlassCacheEntry {
+                params,
+                generation,
+                image: img,
+                uploaded: false,
+            };
+            if i < st.liquid_glass_cache.len() {
+                st.liquid_glass_cache[i] = entry;
+            } else {
+                st.liquid_glass_cache.push(entry);
+            }
+        }
+        let entry = &mut st.liquid_glass_cache[i];
+        let target = st.target.as_mut()?;
+        let key = format!("liquid-glass:{i}");
+        let img = &entry.image;
+        let mut bmp = target.get_cached_bitmap(&key);
+        if !entry.uploaded || bmp.is_none() {
+            let same_size = bmp.as_ref().is_some_and(|b| {
+                let sz = b.GetPixelSize();
+                sz.width == img.w && sz.height == img.h
+            });
+            if same_size {
+                let b = bmp.as_ref()?;
+                if b.CopyFromMemory(None, img.bgra.as_ptr() as *const _, img.w * 4)
+                    .is_err()
+                {
+                    target.invalidate_bitmap(&key);
+                    bmp = target.upload_bgra_bitmap(&key, img.w, img.h, &img.bgra);
+                }
+            } else {
+                target.invalidate_bitmap(&key);
+                bmp = target.upload_bgra_bitmap(&key, img.w, img.h, &img.bgra);
+            }
+            entry.uploaded = true;
+        }
+        let dest = d2d_rect(
+            (img.x as f32 - origin.0) / s,
+            (img.y as f32 - origin.1) / s,
+            img.w as f32 / s,
+            img.h as f32 / s,
+        );
+        out.push(bmp.map(|b| (b, dest)));
+    }
+    Some(out)
 }

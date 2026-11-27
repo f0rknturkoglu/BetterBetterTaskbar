@@ -1,0 +1,40 @@
+name: Bug report
+description: Something does not work or looks wrong
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead? Screenshots help a lot.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: BBTaskbar version
+      description: Output of `bettertaskbar.exe --version`
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: Windows 11 24H2 (26100.2033)
+    validations:
+      required: true
+  - type: textarea
+    id: health
+    attributes:
+      label: Health report
+      description: Output of `bettertaskbar.exe --health`, monitor setup / scaling, and the dock surface you use.
+      render: text
+  - type: textarea
+    id: log
+    attributes:
+      label: Log excerpt
+      description: The last lines of `%LOCALAPPDATA%\BetterTaskbar\log.txt` around the problem.
+      render: text
+  - type: markdown
+    attributes:
+      value: If the Windows taskbar disappeared, run **Restore Windows Taskbar** from the Start menu or `bettertaskbar.exe --restore`.

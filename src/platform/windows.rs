@@ -649,6 +649,54 @@ pub fn does_any_window_overlap_rect(
     false
 }
 
+/// True when the visible frame of any non-minimized window on the current virtual
+/// desktop intersects `target_rect_phys`. Uses the DWM frame bounds (not the window
+/// rect, which includes invisible resize borders that overlap a reserved AppBar).
+pub fn does_any_window_cover_rect(
+    windows: &[TrackedWindow],
+    target_rect_phys: crate::layout::RectF,
+) -> bool {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+
+    for w in windows {
+        if w.is_minimized || !w.on_current_desktop {
+            continue;
+        }
+        let hwnd = HWND(w.hwnd_raw as *mut core::ffi::c_void);
+        let mut rc = RECT::default();
+        unsafe {
+            if !IsWindowVisible(hwnd).as_bool() {
+                continue;
+            }
+            if DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_EXTENDED_FRAME_BOUNDS,
+                &mut rc as *mut RECT as *mut core::ffi::c_void,
+                std::mem::size_of::<RECT>() as u32,
+            )
+            .is_err()
+            {
+                continue;
+            }
+        }
+        if rc.right <= rc.left || rc.bottom <= rc.top {
+            continue;
+        }
+        let win = crate::layout::RectF::new(
+            rc.left as f32,
+            rc.top as f32,
+            (rc.right - rc.left) as f32,
+            (rc.bottom - rc.top) as f32,
+        );
+        if crate::layout::autohide::rects_overlap(win, target_rect_phys) {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn evaluate_dynamic_surface_state_ex(
     windows: &[TrackedWindow],
     monitor_handle: usize,

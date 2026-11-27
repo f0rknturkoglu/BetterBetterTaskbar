@@ -1,4 +1,4 @@
-# BBTaskbar CLI / Script Widget Templates (Waybar / YASB Model)
+# BBTaskbar CLI / Script Widget Templates
 
 Every script prints a single compact UTF-8 JSON object per update (poll mode) or one JSON object per line (`mode: "Stream"`):
 

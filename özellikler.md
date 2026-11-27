@@ -47,10 +47,10 @@ Hızlı test komutları:
 
 ## 2. Dock Görünüm, Liquid Glass & Adaptif Yüzeyler
 
-- [x] **Ekran Kenarları (`DockEdge`):** `Bottom`, `Top` (LumaBar tarzı üst kenar + aşağı doğru fisheye açılımı), `Left`, `Right`.
+- [x] **Ekran Kenarları (`DockEdge`):** `Bottom`, `Top` (üst kenar + aşağı doğru fisheye açılımı), `Left`, `Right`.
 - [x] **Dock Düzen Modları (`DockLayout`):**
   - [x] `Floating` (tek yüzen cam kapsül)
-  - [x] `Split` (RoundedTB tarzı: Sol uygulama kapsülü + Sağ widget/sistem kapsülü ayrı)
+  - [x] `Split` (Sol uygulama kapsülü + Sağ widget/sistem kapsülü ayrı)
   - [x] `FullWidth` (tam genişlik taskbar modu)
 - [ ] **Dinamik Adaptif Yüzey Opaklığı (`dynamic_surface_enabled`):**
   - [ ] Masaüstü boşken (`Desktop`) dock daha şeffaf cam oluyor.
@@ -285,18 +285,3 @@ Hızlı test komutları:
 Elle denenecek maddeler ayrı dosyada: **`elle-test.md`**.
 
 ---
-
-## 10. Rakip Karşılaştırması — OpenTaskbar v0.3.4 (26 Kasım, aynı makine, boşta, müzik yok, 30 sn ölçüm)
-
-| | BetterTaskbar (widget yok) | BetterTaskbar (~10 widget) | OpenTaskbar v0.3.4 (widget yok) |
-|---|---|---|---|
-| Boşta CPU (bir çekirdeğin) | %1.25 | %0.99 | %0.99 |
-| Private bellek | 41 MB | 44.5 MB | 58 MB |
-| Working set | 88 MB | 91.5 MB | 47 MB |
-| Thread / handle | 20 / 736 | 20 / 743 | 21 / 1082 |
-| Dağıtım boyutu | 3.7 MB | 3.7 MB | 172.8 MB (self-contained .NET) |
-
-- Boşta CPU ölçüm gürültüsü içinde eşit.
-- Private bellekte ~%25 daha az, handle sayısında ~%30 daha az, dağıtım boyutunda ~46 kat daha küçüğüz.
-- Working set'te OpenTaskbar daha düşük: bizde fazladan NVIDIA `nvml.dll` (16.5 MB, GPU sıcaklığı) ve D3D11 cihazı yükleniyor.
-- Ölçülemeyenler: OpenTaskbar'ın hover akıcılığı ve müzik çalarkenki CPU'su (bizde %6.9).

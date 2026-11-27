@@ -35,7 +35,7 @@ impl ColorRgba {
         }
     }
 
-    /// Parses `#RRGGBB` or `#RRGGBBAA` (standard CSS / TranslucentTB order) into normalized RGBA.
+    /// Parses `#RRGGBB` or `#RRGGBBAA` (standard CSS order) into normalized RGBA.
     pub fn from_hex_rgba(hex: &str) -> Option<Self> {
         let h = hex.trim().trim_start_matches('#');
         let parse_byte = |s: &str| u8::from_str_radix(s, 16).ok();
@@ -255,7 +255,7 @@ impl ThemeTokens {
     }
 
     /// Full resolution for the dock surface supporting Per-App `#RRGGBBAA` + title glob rules,
-    /// State Matrix profiles, TranslucentTB Clear window-overlap hint, and force-hide triggers.
+    /// State Matrix profiles, Clear-mode window-overlap hint, and force-hide triggers.
     pub fn resolve_dock_surface_full(
         &self,
         settings: &AppSettings,

@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BBTaskbar — a native taskbar for Windows, rebuilt from the glass up</title>
+  <meta name="description" content="BBTaskbar replaces the Windows 10/11 taskbar with a native Rust + Direct2D dock, widgets, Dynamic Island and a liquid glass surface rendered by a real HLSL shader. One 5 MB executable, free and open source.">
+  <meta property="og:title" content="BBTaskbar — a taskbar, rebuilt from the glass up">
+  <meta property="og:description" content="Native Rust + Direct2D dock, widgets and flyouts for Windows with real GPU liquid glass. One 5 MB executable. No .NET, no Electron, no WebView.">
+  <meta property="og:image" content="assets/glass/app-default.png">
+  <meta property="og:type" content="website">
+  <meta name="theme-color" content="#F1EEE8">
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css?v=23">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="nav" id="nav">
+    <a class="wordmark" href="#top" aria-label="BBTaskbar, back to top">
+      <img src="assets/icon.svg" alt="" width="26" height="26">
+      <span>BBTaskbar</span>
+    </a>
+    <nav aria-label="Sections">
+      <a href="#dock">Dock</a>
+      <a href="#pixels">Pixels</a>
+      <a href="#glass">Glass</a>
+      <a href="#features">Features</a>
+      <a href="#compare">Compare</a>
+    </nav>
+    <a class="btn btn-ink btn-sm" href="#install">Download</a>
+  </header>
+
+  <main id="main">
+    <!-- ================================================================ HERO -->
+    <section class="hero" id="top">
+      <p class="kicker mono">BetterBetterTaskBar · v0.1 · Windows 10 &amp; 11 · MIT</p>
+      <h1>A taskbar, rebuilt<br><em>from the glass up.</em></h1>
+      <div class="hero-row">
+        <p class="lede">A dock, a taskbar, widgets, flyouts and a Dynamic Island — written from scratch in Rust on Direct2D. Its liquid glass is a real refraction shader, not a blur with a border.</p>
+        <div class="hero-cta">
+          <a class="btn btn-ink" href="#install">Download for Windows</a>
+          <a class="link-arrow" href="https://github.com/f0rknturkoglu/BetterBetterTaskbar">Read the source <span aria-hidden="true">→</span></a>
+        </div>
+      </div>
+      <dl class="specs mono">
+        <div><dt>Binary</dt><dd>5.3 MB, one exe</dd></div>
+        <div><dt>Frame</dt><dd>0.8 ms Direct2D</dd></div>
+        <div><dt>Runtimes</dt><dd>none</dd></div>
+        <div><dt>Idle CPU</dt><dd>≈ 0.5 %</dd></div>
+      </dl>
+      <p class="scroll-cue mono" aria-hidden="true">Scroll — the dock assembles itself <span>↓</span></p>
+    </section>
+
+    <!-- ================================================================ STAGE -->
+    <section class="stage-sec" id="dock" aria-label="Interactive dock replica">
+      <div class="stage-sticky">
+        <div class="stage" id="stage" data-bg="forest">
+          <canvas id="stage-canvas" aria-hidden="true"></canvas>
+
+          <div class="stage-copy" aria-live="polite">
+            <p class="mono step-count"><span id="step-num">01</span> / 07</p>
+            <h2 id="step-title">Start with the taskbar.</h2>
+            <p id="step-text" class="step-text">Start, Search, Task View, pinned and running apps, quick settings and the tray — one bar, drawn by Direct2D in under a millisecond.</p>
+            <p class="stage-hint mono">Hover to magnify · click any widget · right-click apps · drag the wallpaper</p>
+          </div>
+
+          <div class="stage-tools">
+            <div class="seg" role="radiogroup" aria-label="Wallpaper">
+              <button role="radio" aria-checked="true" data-bg="forest">Forest</button>
+              <button role="radio" aria-checked="false" data-bg="lake">Lake</button>
+              <button role="radio" aria-checked="false" data-bg="night">Night</button>
+            </div>
+            <div class="seg" role="radiogroup" aria-label="Dock theme">
+              <button role="radio" aria-checked="true" data-theme="light">Light</button>
+              <button role="radio" aria-checked="false" data-theme="dark">Dark</button>
+            </div>
+            <button class="seg-btn" id="glass-toggle" aria-pressed="true">Glass on</button>
+          </div>
+
+          <svg class="annot" id="annot" aria-hidden="true"></svg>
+
+          <div class="dock-wrap" id="dock-wrap">
+            <div id="dock-replica" role="img" aria-label="Replica of the BBTaskbar dock with apps, widgets and tray"></div>
+          </div>
+
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================ PIXELS -->
+    <section class="sec" id="pixels">
+      <header class="sec-head">
+        <p class="num mono">02</p>
+        <h2>Real pixels, <em>not renders.</em></h2>
+        <p class="sec-lede">Lossless captures of the running app at 136&nbsp;% scaling, over its owner's own wallpaper. Hover any image for a loupe; click to change magnification.</p>
+      </header>
+
+      <div class="viewer" id="viewer">
+        <div class="viewer-bar">
+          <div class="tabs mono" role="tablist" aria-label="Screenshot variants">
+            <button role="tab" aria-selected="true" data-view="matrix">Liquid Glass</button>
+            <button role="tab" aria-selected="false" data-view="split">Split</button>
+            <button role="tab" aria-selected="false" data-view="tokyo">Tokyo Night</button>
+            <button role="tab" aria-selected="false" data-view="catppuccin">Catppuccin</button>
+            <button role="tab" aria-selected="false" data-view="full">Full width</button>
+            <button role="tab" aria-selected="false" data-view="top">Top bar</button>
+          </div>
+          <div class="vtoggles">
+            <div class="seg seg-ink" role="radiogroup" aria-label="Theme" data-group="theme">
+              <button role="radio" aria-checked="true" data-v="light">Light</button>
+              <button role="radio" aria-checked="false" data-v="dark">Dark</button>
+            </div>
+            <div class="seg seg-ink" role="radiogroup" aria-label="Surface" data-group="glass">
+              <button role="radio" aria-checked="true" data-v="on">Glass on</button>
+              <button role="radio" aria-checked="false" data-v="off">Glass off</button>
+            </div>
+          </div>
+        </div>
+        <figure class="shot zoomable" id="viewer-shot">
+          <img id="viewer-img" src="assets/screens/dock-liquid-light.png" alt="BBTaskbar dock captured at 136 percent scaling" width="1654" height="88">
+          <span class="loupe" aria-hidden="true"><img class="loupe-img" alt=""><span class="loupe-z mono"></span></span>
+        </figure>
+        <p class="caption mono" id="viewer-cap"></p>
+      </div>
+
+      <figure class="shot zoomable desktop-shot" data-reveal>
+        <img src="assets/screens/desktop.png" alt="The whole desktop in daily use: a pixel-art forest wallpaper with the BBTaskbar dock floating at the bottom, liquid glass on" width="1920" height="1080" loading="lazy">
+        <span class="loupe" aria-hidden="true"><img class="loupe-img" alt=""><span class="loupe-z mono"></span></span>
+        <figcaption class="mono">Daily use, the whole screen at 1920 × 1080 and 100&nbsp;% scaling — the owner's real settings, liquid glass on. Desktop icons hidden; nothing else touched.</figcaption>
+      </figure>
+
+      <div class="crops">
+        <figure class="shot zoomable crop" data-reveal>
+          <div class="crop-win"><img src="assets/screens/dock-liquid-dark.png" alt="Detail: Start, Search, Task View and apps" width="1654" height="88" style="--cx:0px"></div>
+          <span class="loupe" aria-hidden="true"><img class="loupe-img" alt=""><span class="loupe-z mono"></span></span>
+          <figcaption class="mono">1 : 1 — system buttons and apps</figcaption>
+        </figure>
+        <figure class="shot zoomable crop" data-reveal>
+          <div class="crop-win"><img src="assets/screens/dock-liquid-dark.png" alt="Detail: weather, Bluetooth battery and audio widgets" width="1654" height="88" style="--cx:-584px"></div>
+          <span class="loupe" aria-hidden="true"><img class="loupe-img" alt=""><span class="loupe-z mono"></span></span>
+          <figcaption class="mono">1 : 1 — widgets</figcaption>
+        </figure>
+        <figure class="shot zoomable crop end" data-reveal>
+          <div class="crop-win"><img src="assets/screens/dock-liquid-dark.png" alt="Detail: clock, notifications, quick settings and tray" width="1654" height="88"></div>
+          <span class="loupe" aria-hidden="true"><img class="loupe-img" alt=""><span class="loupe-z mono"></span></span>
+          <figcaption class="mono">1 : 1 — clock, quick settings, tray</figcaption>
+        </figure>
+      </div>
+
+      <div class="settings-row">
+        <figure class="shot zoomable settings-shot" data-reveal>
+          <img src="assets/screens/settings.png" alt="BBTaskbar Settings window" width="1284" height="893" loading="lazy">
+          <span class="loupe" aria-hidden="true"><img class="loupe-img" alt=""><span class="loupe-z mono"></span></span>
+        </figure>
+        <div class="settings-copy" data-reveal>
+          <h3>A settings app, <em>not a JSON file.</em></h3>
+          <p>Searchable, Fluent-style pages for every option — including refraction, dispersion and frost sliders for the glass — with profiles and full backups. Localized in 14 languages.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================ GLASS LAB -->
+    <section class="sec sec-dark" id="glass">
+      <header class="sec-head">
+        <p class="num mono">03</p>
+        <h2>Liquid glass, <em>with actual optics.</em></h2>
+        <p class="sec-lede">The rim bends the wallpaper along the arc that macOS's own Liquid Glass uses, taken from published pixel-level measurements of Apple's glass. This lab runs a line-for-line WebGL port of the app's shader. Drag the capsule, or drag the wallpaper under it.</p>
+      </header>
+
+      <div class="lab">
+        <div class="lab-canvas-wrap" id="lab-wrap" data-bg="forest">
+          <canvas id="lab-canvas" role="img" aria-label="Interactive liquid glass capsule over a pixel-art forest"></canvas>
+          <span class="lab-handle mono" id="lab-handle" aria-hidden="true">drag me</span>
+        </div>
+        <div class="lab-panel">
+          <div class="presets mono" role="group" aria-label="Presets">
+            <button data-preset="default" aria-pressed="true">Default</button>
+            <button data-preset="clear" aria-pressed="false">Crystal</button>
+            <button data-preset="frosted" aria-pressed="false">Frosted</button>
+            <button data-preset="prism" aria-pressed="false">Prism</button>
+          </div>
+          <div class="seg seg-night mono" role="radiogroup" aria-label="Lab wallpaper">
+            <button role="radio" aria-checked="true" data-labbg="forest">Forest</button>
+            <button role="radio" aria-checked="false" data-labbg="lake">Lake</button>
+            <button role="radio" aria-checked="false" data-labbg="night">Night</button>
+          </div>
+          <label class="slider"><span>Refraction</span><input type="range" min="0" max="1" step="0.01" value="0.6" data-param="refraction"><output>60</output></label>
+          <label class="slider"><span>Dispersion</span><input type="range" min="0" max="1" step="0.01" value="0" data-param="dispersion"><output>0</output></label>
+          <label class="slider"><span>Frost</span><input type="range" min="0" max="1" step="0.01" value="0.15" data-param="frost"><output>15</output></label>
+          <label class="slider"><span>Highlight</span><input type="range" min="0" max="1" step="0.01" value="1" data-param="specular"><output>100</output></label>
+          <button class="ab mono" id="lab-ab" aria-pressed="false">Hold to compare without glass</button>
+          <p class="note">Refraction, Dispersion and Frost live in the app under <b>Appearance &amp; Surfaces</b>. Default is macOS's look: A&nbsp;=&nbsp;r, no dispersion.</p>
+        </div>
+      </div>
+
+      <div class="optics">
+        <figure class="diagram" data-reveal>
+          <svg viewBox="0 0 560 250" role="img" aria-labelledby="dg-t">
+            <title id="dg-t">Cross-section of the glass: the face is flat and shows the wallpaper straight through; near the rim each pixel looks inward along a circle arc, so the outermost pixels mirror content from deep inside</title>
+            <line x1="20" y1="214" x2="540" y2="214" stroke="currentColor" stroke-opacity=".3"/>
+            <text x="20" y="238" class="dg-l">wallpaper behind the bar</text>
+            <path d="M96 150 A54 54 0 0 1 150 96 L410 96 A54 54 0 0 1 464 150 Z" fill="currentColor" fill-opacity=".07" stroke="currentColor" stroke-opacity=".7"/>
+            <path d="M150 96 L410 96" stroke="currentColor" stroke-width="2.2"/>
+            <path d="M93 150 A57 57 0 0 1 104 116" fill="none" stroke="#000" stroke-opacity=".75" stroke-width="2"/>
+            <g fill="none" stroke-width="1.4">
+              <path d="M300 52 V214" stroke="#F2A65A"/>
+              <path d="M102 52 V124 L196 214" stroke="#F2A65A"/>
+              <path d="M116 52 V109 L178 214" stroke="#F2A65A" stroke-opacity=".7"/>
+              <path d="M132 52 V101 L160 214" stroke="#F2A65A" stroke-opacity=".45"/>
+              <path d="M458 52 V124 L364 214" stroke="#F2A65A"/>
+            </g>
+            <g fill="#F2A65A"><circle cx="300" cy="214" r="3"/><circle cx="196" cy="214" r="3"/><circle cx="178" cy="214" r="2.4"/><circle cx="160" cy="214" r="2"/><circle cx="364" cy="214" r="3"/></g>
+            <text x="96" y="36" class="dg-l">rim · looks inward</text>
+            <text x="292" y="36" class="dg-l">face · straight through</text>
+            <text x="318" y="86" class="dg-l">edge highlight</text>
+            <text x="20" y="176" class="dg-l">hairline</text>
+            <text x="318" y="198" class="dg-l">shift = A(1 − √((2−t)t))</text>
+          </svg>
+        </figure>
+        <ol class="optics-list">
+          <li data-reveal><b>Measured, not guessed.</b> The lens is the curve <a href="https://github.com/emribilemir/liquid-glass-research">fitted to macOS 26's own glass</a> against test patterns: shift&nbsp;=&nbsp;A(1&nbsp;−&nbsp;√((2−t)t)), t&nbsp;=&nbsp;d&nbsp;/&nbsp;H, with A&nbsp;=&nbsp;r and H&nbsp;=&nbsp;r/2.</li>
+          <li data-reveal><b>A flat face, a folding rim.</b> Nothing is magnified across the middle. Near the edge each pixel looks inward, so the outermost pixels mirror content from deep inside, a band just inside magnifies, and the glass is flat from r/2 in.</li>
+          <li data-reveal><b>Smooth, not stair-stepped.</b> Where the arc squeezes the wallpaper, four taps along the normal average each pixel's footprint — the filtering a CSS backdrop filter cannot do.</li>
+          <li data-reveal><b>macOS's tone, no grey veil.</b> Luminance follows the shape of the measured curve (macOS: black&nbsp;→&nbsp;32, white&nbsp;→&nbsp;185; capped a little lower here under white glyphs, which macOS would recolour instead; the mirror for dark ones). Colour keeps its hue with a small gain. A darken halo dims bright fine detail so glyphs stay readable.</li>
+          <li data-reveal><b>The edge reads past itself.</b> The outermost pixels pick up the wallpaper just outside the glass, blurred, as Apple's do.</li>
+          <li data-reveal><b>Light where macOS puts it.</b> A highlight along the top and bottom edges only, and a one-pixel dark hairline just outside the round ends. Dispersion and frost stay optional sliders.</li>
+        </ol>
+      </div>
+
+      <div class="app-renders">
+        <p class="mono label">Rendered by the app itself — <code>bettertaskbar.exe --liquid-glass-preview</code></p>
+        <div class="render-row">
+          <figure class="shot zoomable" data-reveal><img src="assets/glass/app-default.png" alt="Rendered by the app: default preset" width="1600" height="430" loading="lazy"><span class="loupe" aria-hidden="true"><img class="loupe-img" alt=""><span class="loupe-z mono"></span></span><figcaption class="mono">default</figcaption></figure>
+          <figure class="shot zoomable" data-reveal><img src="assets/glass/app-clear.png" alt="Rendered by the app: crystal preset" width="1600" height="430" loading="lazy"><span class="loupe" aria-hidden="true"><img class="loupe-img" alt=""><span class="loupe-z mono"></span></span><figcaption class="mono">crystal</figcaption></figure>
+          <figure class="shot zoomable" data-reveal><img src="assets/glass/app-frosted.png" alt="Rendered by the app: frosted preset" width="1600" height="430" loading="lazy"><span class="loupe" aria-hidden="true"><img class="loupe-img" alt=""><span class="loupe-z mono"></span></span><figcaption class="mono">frosted</figcaption></figure>
+          <figure class="shot zoomable" data-reveal><img src="assets/glass/app-prism.png" alt="Rendered by the app: prism preset" width="1600" height="430" loading="lazy"><span class="loupe" aria-hidden="true"><img class="loupe-img" alt=""><span class="loupe-z mono"></span></span><figcaption class="mono">prism</figcaption></figure>
+        </div>
+        <p class="caption">Over the pixel forest: the rim folds the tree trunks inward, the face stays flat. The shader re-runs only when geometry, pointer or wallpaper change. When a window slides behind the bar it falls back to Direct2D glass, so you never see a stale image.</p>
+      </div>
+    </section>
+
+    <!-- ================================================================ FEATURES -->
+    <section class="sec" id="features">
+      <header class="sec-head">
+        <p class="num mono">04</p>
+        <h2>Everything the taskbar did. <em>And the rest.</em></h2>
+      </header>
+      <ul class="feature-list">
+        <li data-reveal>
+          <svg class="fi" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="13" width="19" height="7" rx="3.5"/><rect x="5.5" y="15" width="3" height="3" rx=".8"/><rect x="10.5" y="15" width="3" height="3" rx=".8"/><rect x="15.5" y="15" width="3" height="3" rx=".8"/><path d="M7 4.5h10M9 8h6"/></svg>
+          <div><h3>Dock and real taskbar</h3><p>Floating, full-width or split, on any edge. Spring magnification, drag-to-reorder, grouping, live thumbnails, Win+1…0.</p></div>
+        </li>
+        <li data-reveal>
+          <svg class="fi" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3.5" width="14" height="5" rx="2.5"/><path d="M3 12.5h18M3 16.5h12M3 20.5h15"/></svg>
+          <div><h3>Dynamic Island</h3><p>Media, volume, battery and Bluetooth events morph into a pill. Scroll to switch sessions; playing beats paused tabs.</p></div>
+        </li>
+        <li data-reveal>
+          <svg class="fi" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path d="M8 15.5v-3M12 15.5v-7M16 15.5v-5"/></svg>
+          <div><h3>Flyouts that feel native</h3><p>Media controls with a seek bar, per-app volume mixer, lock-key OSD and Up Next — six anchor positions.</p></div>
+        </li>
+        <li data-reveal>
+          <svg class="fi" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l8.5 4.5-8.5 4.5L3.5 8z"/><path d="M3.5 12l8.5 4.5 8.5-4.5M3.5 16l8.5 4.5 8.5-4.5"/></svg>
+          <div><h3>Per-state surfaces</h3><p>Different materials for desktop, windows, maximized, fullscreen, Start and battery saver — plus per-app <code>#RRGGBBAA</code> rules.</p></div>
+        </li>
+        <li data-reveal>
+          <svg class="fi" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="3"/><circle cx="8" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="16" cy="12" r="1.2"/></svg>
+          <div><h3>The real tray</h3><p>Bridges Explorer's notification area, so Steam, Discord and VPN tray menus just work.</p></div>
+        </li>
+        <li data-reveal>
+          <svg class="fi" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="3"/><path d="M7.5 9h9M7.5 12.5h9M7.5 16h5"/></svg>
+          <div><h3>Jump lists</h3><p>Right-click any app for Pinned, Recent and Tasks, read from Windows' own stores.</p></div>
+        </li>
+        <li data-reveal>
+          <svg class="fi" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="3.5" width="19" height="17" rx="3"/><path d="M2.5 8h19M2.5 16h19"/></svg>
+          <div><h3>Dual bars, every monitor</h3><p>An optional top status bar with its own work-area reservation; a dock on each display.</p></div>
+        </li>
+        <li data-reveal>
+          <svg class="fi" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M6.5 9.5l3 2.5-3 2.5M11.5 15h5"/></svg>
+          <div><h3>Script widgets</h3><p>Anything that prints JSON — or streams JSONL — becomes a widget, sandboxed in a Job Object.</p></div>
+        </li>
+        <li data-reveal>
+          <svg class="fi" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7.5 3v5.5c0 4.5-3.2 8-7.5 9.5-4.3-1.5-7.5-5-7.5-9.5V6z"/><path d="M12 8.5v7M8.5 12h7"/></svg>
+          <div><h3>Self-healing</h3><p>A watchdog and recovery journal bring the Windows taskbar back after any crash or freeze.</p></div>
+        </li>
+        <li data-reveal>
+          <svg class="fi" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4.2h-4.2"/><path d="M12 9v4l2.5 1.5"/></svg>
+          <div><h3>Verified updates</h3><p>Per-user installer without admin rights, a WinGet manifest and SHA-256-checked in-app updates.</p></div>
+        </li>
+        <li data-reveal>
+          <svg class="fi" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v17M12 12l6-6"/></svg>
+          <div><h3>Themes and packs</h3><p>12 built-in packs, icon packs and an accent colour sampled from your wallpaper.</p></div>
+        </li>
+        <li data-reveal>
+          <svg class="fi" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 3.5 5.6 3.5 8.5s-1 5.9-3.5 8.5c-2.5-2.6-3.5-5.6-3.5-8.5s1-5.9 3.5-8.5z"/></svg>
+          <div><h3>14 languages</h3><p>Full English and Turkish UI plus twelve more locales, following Windows by default.</p></div>
+        </li>
+      </ul>
+
+      <div class="widgets-note" data-reveal>
+        <p class="tag mono">Widgets · experimental</p>
+        <p>There are 55 built-in widgets — weather, media and spectrum, CPU / RAM / GPU, network, storage, Bluetooth battery, focus timer, calendar, to-dos, notes, world clocks, crypto, AI quotas for 11 providers, PowerToys and more. They work today, but most haven't had their own design pass yet. Expect them to change between releases, and tell us what you'd like to see.</p>
+      </div>
+      <div class="widgets-note" data-reveal>
+        <p class="tag mono">Positions · honest status</p>
+        <p>Almost all of the design work went into the bottom dock and taskbar — that is what every screenshot here shows. Left, right and top positions work (work-area reservation, auto-hide, magnification), but they have had far less testing and polish, so expect rough edges in vertical layouts, flyout placement and widget sizing. The top status bar is new and has seen much less daily use than the dock.</p>
+      </div>
+    </section>
+
+    <!-- ================================================================ COMPARE -->
+    <section class="sec" id="compare">
+      <header class="sec-head">
+        <p class="num mono">05</p>
+        <h2>How it <em>compares.</em></h2>
+        <p class="sec-lede">Most alternatives restyle the Windows taskbar, or rebuild it on a managed or web runtime. BBTaskbar replaces it natively.</p>
+      </header>
+      <div class="table-wrap" data-reveal>
+        <table>
+          <thead>
+            <tr><th scope="col"><span class="sr">Feature</span></th><th scope="col" class="us">BBTaskbar</th><th scope="col">Windows 11</th><th scope="col">TranslucentTB</th><th scope="col">RoundedTB</th><th scope="col">Seelen UI</th><th scope="col">YASB</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">What it is</th><td class="us">Dock + taskbar replacement</td><td>Built-in taskbar</td><td>Transparency for the native taskbar</td><td>Rounds / splits the native taskbar</td><td>Web-based desktop shell</td><td>Status bar</td></tr>
+            <tr><th scope="row">Built with</th><td class="us">Rust + Direct2D</td><td>XAML / C++</td><td>C++</td><td>C# / .NET</td><td>Tauri + WebView2</td><td>Python + Qt</td></tr>
+            <tr><th scope="row">Own dock with magnification</th><td class="us"><i class="y"></i>Yes</td><td><i class="n"></i>No</td><td><i class="n"></i>No</td><td><i class="n"></i>No</td><td><i class="y"></i>Yes</td><td><i class="n"></i>No</td></tr>
+            <tr><th scope="row">Built-in widgets</th><td class="us"><i class="y"></i>55 + script widgets</td><td><i class="p"></i>Widgets board</td><td><i class="n"></i>No</td><td><i class="n"></i>No</td><td><i class="y"></i>Yes</td><td><i class="y"></i>Yes</td></tr>
+            <tr><th scope="row">Per-state transparency</th><td class="us"><i class="y"></i>Yes, plus per-app rules</td><td><i class="n"></i>No</td><td><i class="y"></i>Yes</td><td><i class="n"></i>No</td><td><i class="p"></i>Theme-based</td><td><i class="p"></i>Theme-based</td></tr>
+            <tr><th scope="row">GPU refraction shader</th><td class="us"><i class="y"></i>HLSL</td><td><i class="n"></i>No</td><td><i class="n"></i>No</td><td><i class="n"></i>No</td><td><i class="n"></i>No</td><td><i class="n"></i>No</td></tr>
+            <tr><th scope="row">Dynamic Island and OSD flyouts</th><td class="us"><i class="y"></i>Yes</td><td><i class="p"></i>Basic OSD</td><td><i class="n"></i>No</td><td><i class="n"></i>No</td><td>—</td><td>—</td></tr>
+            <tr><th scope="row">Extra runtime</th><td class="us"><i class="y"></i>None</td><td><i class="y"></i>None</td><td><i class="y"></i>None</td><td><i class="p"></i>.NET</td><td><i class="p"></i>WebView2</td><td><i class="p"></i>Bundled Python</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="caption">From each project's public documentation, November 2026. “—” means not a documented feature. Out of date? <a href="https://github.com/f0rknturkoglu/BetterBetterTaskbar/issues">Open an issue</a>.</p>
+    </section>
+
+    <!-- ================================================================ INSTALL -->
+    <section class="sec" id="install">
+      <header class="sec-head">
+        <p class="num mono">06</p>
+        <h2>Install in a minute. <em>Leave in one click.</em></h2>
+      </header>
+      <div class="install">
+        <article data-reveal>
+          <h3>Installer</h3>
+          <p>Per-user, no admin prompt. Adds Start-menu shortcuts for Settings and “Restore Windows Taskbar”. Uninstalling restores everything.</p>
+          <a class="btn btn-ink" href="https://github.com/f0rknturkoglu/BetterBetterTaskbar/releases/latest/download/BBTaskbar-Setup-x64.exe">BBTaskbar-Setup-x64.exe</a>
+        </article>
+        <article data-reveal>
+          <h3>Portable</h3>
+          <p>One <code>bettertaskbar.exe</code> in a zip. Settings live in <code>%LOCALAPPDATA%\BetterTaskbar</code>.</p>
+          <a class="btn btn-line" href="https://github.com/f0rknturkoglu/BetterBetterTaskbar/releases/latest/download/BBTaskbar-portable-win64.zip">Portable .zip</a>
+        </article>
+        <article data-reveal>
+          <h3>WinGet</h3>
+          <p>Once the manifest is accepted into the community repository:</p>
+          <div class="cmd"><code id="winget-cmd">winget install f0rknturkoglu.BBTaskbar</code><button class="copy mono" data-copy="winget-cmd">Copy</button></div>
+        </article>
+      </div>
+      <p class="caption">Builds aren't code-signed yet, so SmartScreen may ask once. Every release ships <code>SHA256SUMS.txt</code>.</p>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <div class="foot-brand">
+      <img src="assets/icon.svg" alt="" width="22" height="22">
+      <span>BBTaskbar</span>
+      <span class="muted">MIT · made with Rust and Direct2D</span>
+    </div>
+    <nav aria-label="Footer">
+      <a href="https://github.com/f0rknturkoglu/BetterBetterTaskbar">Source</a>
+      <a href="https://github.com/f0rknturkoglu/BetterBetterTaskbar/releases">Releases</a>
+      <a href="https://github.com/f0rknturkoglu/BetterBetterTaskbar/blob/main/CHANGELOG.md">Changelog</a>
+      <a href="https://github.com/f0rknturkoglu/BetterBetterTaskbar/issues">Issues</a>
+    </nav>
+  </footer>
+
+  <script type="module" src="js/main.js?v=22"></script>
+</body>
+</html>

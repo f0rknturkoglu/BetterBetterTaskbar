@@ -644,7 +644,7 @@ impl Default for AntigravityGroupsFlags {
     }
 }
 
-/// FluentFlyout 6-anchor screen placement
+/// Six-anchor screen placement for OSD flyouts
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum FlyoutPosition {
     #[default]
@@ -781,7 +781,7 @@ impl Default for DockProfile {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AppSettings {
-    // --- OpenTaskbar Core & Appearance ---
+    // --- Core & Appearance ---
     pub position: DockPosition,
     pub pin_order: Vec<String>,
     pub theme: AppTheme,
@@ -899,7 +899,7 @@ pub struct AppSettings {
     pub dynamic_island_opacity: f64,
     pub dynamic_island_auto_hide: bool,
 
-    // --- FluentFlyout Media OSD ---
+    // --- Media OSD ---
     pub media_flyout_enabled: bool,
     pub compact_layout: bool,
     pub flyout_selected_monitor: usize,
@@ -921,12 +921,12 @@ pub struct AppSettings {
     pub disable_if_fullscreen: bool,
     pub acrylic_blur_opacity: u8,
 
-    // --- FluentFlyout Next Up OSD ---
+    // --- Next Up OSD ---
     pub next_up_enabled: bool,
     pub next_up_duration_ms: u32,
     pub next_up_acrylic_enabled: bool,
 
-    // --- FluentFlyout Lock Keys OSD ---
+    // --- Lock Keys OSD ---
     pub lock_keys_enabled: bool,
     pub lock_keys_caps_enabled: bool,
     pub lock_keys_num_enabled: bool,
@@ -938,7 +938,7 @@ pub struct AppSettings {
     pub lock_keys_monitor_pref: LockKeysMonitorPref,
     pub lock_keys_acrylic_enabled: bool,
 
-    // --- FluentFlyout Volume & Per-App Mixer OSD ---
+    // --- Volume & Per-App Mixer OSD ---
     pub volume_control_enabled: bool,
     pub volume_flyout_shortcut_enabled: bool,
     pub volume_control_above_media_flyout: bool,
@@ -947,7 +947,7 @@ pub struct AppSettings {
     pub volume_mixer_highlight_active_apps: bool,
     pub volume_mixer_acrylic_enabled: bool,
 
-    // --- FluentFlyout Taskbar Media Widget & Audio Visualizer ---
+    // --- Taskbar Media Widget & Audio Visualizer ---
     pub taskbar_widget_enabled: bool,
     pub taskbar_widget_auto_hide: bool,
     pub taskbar_widget_hide_completely: bool,
@@ -987,7 +987,7 @@ pub struct AppSettings {
     pub start_with_windows: bool,
     pub replace_native_taskbar: bool,
 
-    // --- LumaBar Parity & Cross-Widget Automations ---
+    // --- Status-Bar Widgets & Cross-Widget Automations ---
     pub open_indicator_style: OpenIndicatorStyle,
     pub magnification_speed: MagnificationSpeed,
     pub clock_style: ClockStyle,
@@ -1040,6 +1040,8 @@ pub struct AppSettings {
     pub surface_state_matrix: SurfaceStateMatrix,
     pub liquid_glass_refraction: f32,
     pub liquid_glass_dispersion: f32,
+    /// Frosted blur mixed into the glass body (0 = crystal clear, 1 = fully frosted).
+    pub liquid_glass_frost: f32,
     pub top_bar: TopBarConfig,
     pub accent_source: AccentColorSource,
     pub genie_minimize_enabled: bool,
@@ -1313,8 +1315,9 @@ impl Default for AppSettings {
             custom_widgets: Vec::new(),
             prefer_playing_media_session: true,
             surface_state_matrix: SurfaceStateMatrix::default(),
-            liquid_glass_refraction: 0.35,
-            liquid_glass_dispersion: 0.25,
+            liquid_glass_refraction: 0.6,
+            liquid_glass_dispersion: 0.0,
+            liquid_glass_frost: 0.15,
             top_bar: TopBarConfig::default(),
             accent_source: AccentColorSource::ThemeDefault,
             genie_minimize_enabled: true,
@@ -1384,8 +1387,22 @@ impl AppSettings {
         self.dynamic_maximized_opacity = self.dynamic_maximized_opacity.clamp(0.15, 1.0);
         self.custom_script_interval_secs = self.custom_script_interval_secs.clamp(5, 3600);
         self.clear_window_hint_opacity = self.clear_window_hint_opacity.clamp(0.0, 0.80);
+        // v0.1 shipped these without any UI (and a pre-release build used 0.6 / 0.5 /
+        // 0.25), so those exact values can only mean "untouched": move them to the
+        // macOS-fitted shader's defaults (A = r, no dispersion, a touch of frost).
+        let untouched_v01 = (self.liquid_glass_refraction - 0.35).abs() < 1e-6
+            && (self.liquid_glass_dispersion - 0.25).abs() < 1e-6;
+        let untouched_pre = (self.liquid_glass_refraction - 0.6).abs() < 1e-6
+            && (self.liquid_glass_dispersion - 0.5).abs() < 1e-6
+            && (self.liquid_glass_frost - 0.25).abs() < 1e-6;
+        if untouched_v01 || untouched_pre {
+            self.liquid_glass_refraction = 0.6;
+            self.liquid_glass_dispersion = 0.0;
+            self.liquid_glass_frost = 0.15;
+        }
         self.liquid_glass_refraction = self.liquid_glass_refraction.clamp(0.0, 1.0);
         self.liquid_glass_dispersion = self.liquid_glass_dispersion.clamp(0.0, 1.0);
+        self.liquid_glass_frost = self.liquid_glass_frost.clamp(0.0, 1.0);
         self.top_bar.height_px = self.top_bar.height_px.clamp(26.0, 44.0);
         self.top_bar.surface.opacity = self.top_bar.surface.opacity.clamp(0.0, 1.0);
         for cw in &mut self.custom_widgets {

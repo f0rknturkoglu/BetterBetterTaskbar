@@ -62,7 +62,7 @@ impl Drop for LiveThumbnail {
     }
 }
 
-/// Optional Muelle/MyDockFinder-style 200ms Genie minimize animation using a live
+/// Optional 200ms Genie-style minimize animation using a live
 /// click-through DWM thumbnail overlay that shrinks from the window rect into the dock slot.
 pub fn animate_genie_minimize(source_hwnd_raw: usize, target_slot_screen_rect: RectF) {
     if source_hwnd_raw == 0 || target_slot_screen_rect.width < 4.0 {

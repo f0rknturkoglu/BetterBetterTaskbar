@@ -415,7 +415,7 @@
   "SetSub_win_nums": "Activate or launch apps 1-10 using Win + Number",
   "SetTitle_todo_hk": "Alt+T Quick To-Do Shortcut",
   "SetSub_todo_hk": "Opens Smart Launcher ready to capture a task",
-  "SetSub_about": "PowerToys + OpenTaskbar + FluentFlyout + LumaBar parity · Zero .NET",
+  "SetSub_about": "Native Rust · Direct2D · PowerToys integration · Zero .NET",
   "SetBtn_open_data": "Data Dir",
   "SetTitle_quit_app": "Restore Native Windows Taskbar & Quit",
   "SetSub_quit_app": "Safely restores Shell_TrayWnd and exits",

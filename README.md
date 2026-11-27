@@ -1,103 +1,209 @@
 <p align="center">
-  <img src="assets/brand/bbtaskbar.svg" alt="BetterBetterTaskBar (BBTaskbar) Icon" width="128" height="128" />
+  <img src="assets/brand/bbtaskbar.svg" alt="BBTaskbar icon" width="112" height="112" />
 </p>
 
-# BetterBetterTaskBar (BBTaskbar)
+<h1 align="center">BetterBetterTaskBar (BBTaskbar)</h1>
 
-**A native Rust + Win32 + Direct2D taskbar, dock, Dynamic Island, Fluent flyout & productivity suite for Windows 11.**  
-Zero .NET · Zero Electron · Zero WebView · Hardware-accelerated Direct2D + DirectWrite + DWM Acrylic/Mica + Opt-in Refractive Liquid Glass · Full Turkish & English Settings UI · Microsoft PowerToys Integration.
+<p align="center">
+  <b>The taskbar Windows should have shipped.</b><br>
+  A dock, taskbar, Dynamic Island, media &amp; volume flyouts and a widget bar for Windows 10 / 11 —
+  written from scratch in Rust on Direct2D, with a real GPU liquid glass shader.
+</p>
 
-- **Repository:** https://github.com/f0rknturkoglu/BetterBetterTaskbar
+<p align="center">
+  <a href="https://f0rknturkoglu.github.io/BetterBetterTaskbar/"><b>Website</b></a> ·
+  <a href="https://github.com/f0rknturkoglu/BetterBetterTaskbar/releases/latest"><b>Download</b></a> ·
+  <a href="CHANGELOG.md">Changelog</a> ·
+  <a href="https://github.com/f0rknturkoglu/BetterBetterTaskbar/issues">Issues</a>
+</p>
 
----
+<p align="center">
+  <img src="docs/assets/screens/dock-liquid-light.png" alt="BBTaskbar dock with the Liquid Glass surface, apps and widgets (captured at 136 % scaling)" />
+</p>
 
-## Core Architecture & Verified Metrics
-
-Measured with `cargo build --release` (`BetterBetterTaskBar (BBTaskbar) v0.1.0`):
-- **Working Set RAM:** `29.33 MB` (`--perf-bench`, `d2d=true`)
-- **Direct2D Avg Frame Time:** `500.1 µs` across 200 frames (`--perf-bench`)
-- **Unit & Integration Tests:** `57 / 57` passing (`cargo test`), `0` Clippy warnings (`cargo clippy --all-targets -- -D warnings`)
-- **Built-in Widget Catalog:** `55` native tiles (`--health`) + unlimited multi-instance CLI/script JSON & JSONL widgets
-
----
-
-## Key Features
-
-- **Distribution, Packaging & Verified Auto-Updater (P0.1)**
-  - Certificate-free per-user **Inno Setup** installer ([`packaging/inno/bbtaskbar.iss`](packaging/inno/bbtaskbar.iss)) with `--restore` cleanup on uninstall.
-  - Portable ZIP packaging, **WinGet** manifests ([`packaging/winget/`](packaging/winget/)), and automated GitHub Actions release pipeline ([`.github/workflows/release.yml`](.github/workflows/release.yml)) with `SHA256SUMS.txt`.
-  - Background release checker + SHA-256 verified atomic `--apply-update` flow (`--check-update`).
-
-- **Native Explorer System Tray Bridge & OLE Jump Lists (P0.2)**
-  - Non-invasive `ToolbarWindow32` `TRAYDATA` bridge forwarding native right-click callback menus to apps such as Steam, Discord, and VPN clients (`Shift + Right-Click` opens BBTaskbar's quick action menu).
-  - Full Windows OLE `StgOpenStorage` `DestList` + `CustomDestinations` Jump List reader showing **Pinned**, **Recent**, and **Tasks** on dock icon right-click.
-
-- **Multi-Instance CLI / Script JSON & Streaming Widget Engine (P1.1)**
-  - Run multiple independent `custom:*` PowerShell / CLI / JSONL streaming widgets managed safely inside Win32 Job Objects (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`).
-  - Supports JSON v2 (`primary`/`text`, `secondary`, `progress`, `tooltip`, `state`, `color`) plus ready-to-use templates in [`examples/widgets/`](examples/widgets/).
-
-- **Smart Media Session Pinning & OSD Controls (P1.2)**
-  - `prefer_playing_media_session` prevents paused browser tabs from overriding active music players (`Playing` prioritized cleanly; mouse wheel on Dynamic Island cycles sessions; right-click pins/unpins).
-
-- **TranslucentTB State Matrix & Per-App `#RRGGBBAA` Rules (P1.3)**
-  - Per-state matrix across **Desktop**, **Normal Window**, **Maximized Window**, **Fullscreen Game**, **Start Menu Open**, and **Battery Saver**.
-  - Per-app wildcard title matching (`exe|*glob*`), `#RRGGBBAA` tint overrides, and `:hide` force-hide rules.
-
-- **Opt-In Refractive Liquid Glass Shader (P2.1)**
-  - Hardware Direct3D/HLSL SDF edge-refraction effect ([`assets/shaders/liquid_glass.hlsl`](assets/shaders/liquid_glass.hlsl), [`src/render/liquid_glass.rs`](src/render/liquid_glass.rs)) lazily initialized only when `LiquidGlass` material is active, with automatic Direct2D glass fallback.
-
-- **Independent Dual Bars on Same Monitor (P2.2)**
-  - Optional independent **Top Status Bar** (`TopStatusBar` + bottom dock with separate `AppBarRegistration` work-area reservations and automatic `DynamicIsland` top clearance).
-
-- **Hardware & Polish Suite (P3)**
-  - Wallpaper & Windows DWM dominant accent color sampling ([`src/theme/wallpaper.rs`](src/theme/wallpaper.rs)).
-  - Multi-monitor DDC/CI external display brightness (`EnumDisplayMonitors`) with laptop WMI fallback.
-  - Bluetooth peripheral battery % badges in Quick Settings + Dynamic Island low/connect OSD alerts.
-  - Optional tapered macOS-style Genie minimize transition (`animate_genie_minimize`).
-
-- **Self-Healing Dock, Localization & Developer Tools**
-  - Safely hides Windows `Shell_TrayWnd` / `Shell_SecondaryTrayWnd` with emergency crash/freeze recovery journal and `--restore`.
-  - Complete English (`en-US`) & Turkish (`tr-TR`) UI localization, 12 built-in themes, WASAPI FFT audio spectrum, 11 AI quota monitors, and PowerToys Hub (`=math`, `>cmd`, Fan/Run/ColorPicker shortcuts).
+- **One 5 MB executable.** No .NET, no Electron, no WebView, no background services.
+- **~0.8 ms** average Direct2D frame, ~0.5 % idle CPU, ~30–45 MB private memory with widgets.
+- **Safe by design:** a watchdog and recovery journal always bring the Windows taskbar back.
 
 ---
 
-## Install & Build
+## Screenshots
 
-### WinGet / Per-User Installer
-Once a tagged GitHub Release is published (`vX.Y.Z`), install without UAC admin elevation via the Inno Setup user installer (`BBTaskbarSetup-x64.exe`) or WinGet (`winget install f0rknturkoglu.BBTaskbar`).
+All captures are lossless, taken from the running app. The website has a loupe for pixel peeping.
 
-### Build, Test & Diagnostics
+![The whole desktop in daily use](docs/assets/screens/desktop.png)
+<sub>Daily use: the whole 1920 × 1080 screen at 100 % scaling, real settings, liquid glass on (desktop icons hidden)</sub>
+
+The dock close-ups below are rendered at 136 % scaling.
+
+![Liquid Glass, dark UI](docs/assets/screens/dock-liquid-dark.png)
+<sub>Liquid Glass · dark UI — adaptive legibility keeps white text readable without a grey veil</sub>
+
+![Glass off, light UI](docs/assets/screens/dock-clear-light.png)
+<sub>Glass off (Clear) · light UI</sub>
+
+![Split layout](docs/assets/screens/dock-split-liquid.png)
+<sub>Split layout — apps and widgets in separate liquid capsules</sub>
+
+![Tokyo Night](docs/assets/screens/dock-glass-tokyo-night.png)
+<sub>Tokyo Night theme pack</sub>
+
+![Full-width taskbar layout](docs/assets/screens/dock-fullwidth-glass.png)
+<sub>Full-width taskbar layout</sub>
+
+![Optional top status bar](docs/assets/screens/topbar-dark.png)
+<sub>Optional top status bar — app name left, date centred, compact widgets right</sub>
+
+<p align="center"><img src="docs/assets/screens/settings.png" alt="Settings window" width="760" /></p>
+
+---
+
+## Liquid Glass
+
+<p align="center">
+  <img src="docs/assets/glass/app-default.png" alt="Liquid glass capsule over a pixel-art forest, rendered by the app's own shader" />
+</p>
+
+Select **Appearance & Surfaces → Dock surface → Liquid Glass (GPU)**. The bar is rendered by an HLSL pixel shader
+([`assets/shaders/liquid_glass.hlsl`](assets/shaders/liquid_glass.hlsl)) on a private Direct3D 11 device
+([`src/render/liquid_glass.rs`](src/render/liquid_glass.rs)). Its optics follow published pixel-level measurements of
+macOS 26's own Liquid Glass ([emribilemir/liquid-glass-research](https://github.com/emribilemir/liquid-glass-research)):
+
+- **Arc lens, flat face** — nothing is magnified across the middle. Within `r/2` of the edge each pixel looks *inward*
+  along a circle arc, `shift = A·(1 − √((2−t)·t))`, `t = d/H`, with `A = r` and `H = r/2` (r = half the bar's height),
+  the curve fitted to Apple's glass. The outermost pixels mirror content from deep inside; no light comes from outside.
+- **Smooth rim** — where the arc squeezes the wallpaper, four taps along the normal average each pixel's footprint, so
+  the fold stays smooth instead of stair-stepping.
+- **macOS's tone, no grey veil** — luminance follows the shape of the measured curve (macOS: black → 32,
+  white → 185; capped at 155 here under white glyphs, which macOS would recolour instead; the mirrored lift under dark
+  glyphs) while colour keeps its hue with a small gain. A darken halo (`min(page, blur)`
+  at 70 %) dims bright fine detail so text stays readable.
+- **Edge read, highlight, hairline** — the outermost pixels pick up the wallpaper just outside the glass; a highlight
+  runs along the top and bottom edges only (`|n_y|^3.5`); a one-pixel dark hairline sits just outside the round ends
+  (`|n_x|^3`).
+- **Optional** — Frost (0 = macOS's focused, nearly clear look; 1 = the diffuse background-window look) and
+  Dispersion (macOS shows none; confined to the rim here).
+- **Accurate backdrop** — the wallpaper for the bar's monitor is resolved through `IDesktopWallpaper`
+  (per-monitor images, fill / fit / stretch / center / tile / span, background colour) and decoded once on a worker thread.
+  Wallpaper and slideshow changes are picked up automatically.
+- **Cheap** — the shader only re-runs when geometry, pointer, parameters or wallpaper change; it pauses in battery saver
+  and while auto-hidden. When a real window sits behind the bar it falls back to Direct2D glass, so it never shows a stale image.
+  Screenshots and recordings keep working because nothing captures the screen.
+
+Tune it under **Appearance & Surfaces** (Refraction, Dispersion and Frost sliders) or in `settings.json`
+(`liquid_glass_refraction`, `liquid_glass_dispersion`, `liquid_glass_frost`, 0–1). Render the exact shader over any
+image without touching your desktop:
 
 ```powershell
-# Format check & strict lint
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-
-# Run all 57 tests
-cargo test
-
-# Build release executable
-cargo build --release
-
-# Launch BBTaskbar
-.\target\release\bettertaskbar.exe
-
-# Open Settings directly
-.\target\release\bettertaskbar.exe --settings
-
-# Emergency / manual native Windows taskbar restore
-.\target\release\bettertaskbar.exe --restore
-
-# Version, health, update check & performance verification
-.\target\release\bettertaskbar.exe --version
-.\target\release\bettertaskbar.exe --health
-.\target\release\bettertaskbar.exe --smoke-test
-.\target\release\bettertaskbar.exe --perf-bench
-.\target\release\bettertaskbar.exe --check-update
+bettertaskbar.exe --liquid-glass-preview glass.png --backdrop wallpaper.jpg --frost 0.15 --refraction 0.6 --theme dark
 ```
 
+The website's Liquid Glass lab runs a line-for-line WebGL port of the same shader.
+
 ---
+
+## Features
+
+- **Dock & taskbar** — floating, full-width or split layouts on any edge; spring magnification; drag-to-reorder with FLIP
+  animations; window grouping, live thumbnails, middle-click new instance, wheel to cycle windows, Win+1…0.
+- **Dynamic Island** — media, volume, battery and Bluetooth events morph into a pill; scroll to switch media sessions,
+  right-click to pin one. Playing sessions win over paused browser tabs.
+- **Flyouts** — media controls with seek bar, per-app volume mixer, lock-key OSD and an Up Next card, six anchor positions.
+- **Per-state surfaces** — separate looks for desktop, normal window, maximized, fullscreen game, Start open and battery
+  saver, plus per-app `exe|*title glob*` rules with `#RRGGBBAA` tints or `:hide`.
+- **Real tray & jump lists** — bridges Explorer's notification area so app tray menus (Steam, Discord, VPN clients) just work;
+  right-click any app for Pinned / Recent / Tasks jump lists read from Windows' own OLE stores.
+- **Dual bars & multi-monitor** — optional menu-bar style top status bar (foreground app name, centred date and
+  time, compact one-line widgets, quick settings, tray) with its own work-area reservation; dock on every monitor.
+- **Script widgets** — any PowerShell / CLI that prints JSON (or streams JSONL) becomes a widget, sandboxed in a Job Object.
+  Templates in [`examples/widgets/`](examples/widgets/).
+- **Themes** — 12 built-in packs, icon packs, wallpaper-sampled accent colour, Solid / Glass / Clear / Liquid Glass surfaces.
+- **PowerToys integration** — quick launcher with `=math`, `>cmd`, Run, Color Picker and FancyZones shortcuts.
+- **Settings app** — searchable settings for every option, profiles and full backups; 14 languages.
+- **Self-healing** — crash/freeze watchdog, recovery journal, `--restore` shortcut in the Start menu.
+- **Verified updates** — per-user installer (no admin), WinGet manifest, in-app updater with SHA-256 verification.
+
+### Honest status: what is polished and what is not
+
+- **Bottom dock / taskbar** is where nearly all the design work went. That is what the screenshots show.
+- **Left, right and top dock positions** work (AppBar reservation, auto-hide, magnification) but have had far less
+  testing and design attention: expect rough edges in vertical layouts, flyout placement and widget sizing.
+- **The top status bar** is new; its menu-bar layout is designed, but it has seen much less daily use than the dock.
+
+### Widgets are experimental
+
+There are 55 built-in widget tiles — clock, weather, media & spectrum, CPU / RAM / GPU rings, network, storage, Bluetooth
+battery, focus timer, calendar (`.ics`), to-dos, notes, world clocks, crypto & currency, AI quota rings for 11 providers,
+PowerToys hub and more. They work, but most have **not had an individual design pass yet**; expect visual changes between
+releases. Bug reports and design feedback are very welcome.
+
+---
+
+## How it compares
+
+| | **BBTaskbar** | Windows 11 taskbar | TranslucentTB | RoundedTB | Seelen UI | YASB |
+|---|---|---|---|---|---|---|
+| What it is | **Dock + taskbar replacement** | Built-in | Transparency for the native taskbar | Rounds / splits the native taskbar | Web-based desktop shell | Status bar |
+| Built with | **Rust + Direct2D** | XAML / C++ | C++ | C# / .NET | Tauri + WebView2 | Python + Qt |
+| Own dock with magnification | ✅ | ❌ | ❌ | ❌ | ✅ | ❌ |
+| Built-in widgets | ✅ 55 + script widgets | ◐ Widgets board | ❌ | ❌ | ✅ | ✅ |
+| Per-state transparency | ✅ + per-app rules | ❌ | ✅ | ❌ | ◐ theme-based | ◐ theme-based |
+| GPU refraction shader | ✅ HLSL | ❌ | ❌ | ❌ | ❌ | ❌ |
+| Dynamic Island + OSD flyouts | ✅ | ◐ basic OSD | ❌ | ❌ | — | — |
+| Extra runtime required | **None** | None | None | .NET | WebView2 | Bundled Python |
+
+<sub>Compiled from each project's public documentation, November 2026. “—” = not a documented feature. Spot something out of date? Please open an issue.</sub>
+
+---
+
+## Install
+
+| Option | |
+|---|---|
+| **Installer** | [`BBTaskbar-Setup-x64.exe`](https://github.com/f0rknturkoglu/BetterBetterTaskbar/releases/latest/download/BBTaskbar-Setup-x64.exe) — per-user, no admin prompt; adds Start menu shortcuts for Settings and “Restore Windows Taskbar”. |
+| **Portable** | [`BBTaskbar-portable-win64.zip`](https://github.com/f0rknturkoglu/BetterBetterTaskbar/releases/latest/download/BBTaskbar-portable-win64.zip) — a single `bettertaskbar.exe`. |
+| **WinGet** | `winget install f0rknturkoglu.BBTaskbar` (once the manifest is accepted into `winget-pkgs`). |
+
+Builds are not code-signed yet, so SmartScreen may ask for confirmation; every release ships a `SHA256SUMS.txt`.
+Settings live in `%LOCALAPPDATA%\BetterTaskbar`. Uninstalling restores the Windows taskbar.
+
+### Command line
+
+```powershell
+bettertaskbar.exe --settings        # open Settings (also forwards to a running instance)
+bettertaskbar.exe --restart         # restart the running instance cleanly
+bettertaskbar.exe --restore         # bring the Windows taskbar back (emergency)
+bettertaskbar.exe --quit            # stop the running instance
+bettertaskbar.exe --health          # one-line health report
+bettertaskbar.exe --perf-bench      # memory + Direct2D frame-time benchmark
+bettertaskbar.exe --check-update    # query the latest GitHub release
+bettertaskbar.exe --click-slot widget:Weather [--right]   # automation: click a dock / top-bar slot
+bettertaskbar.exe --liquid-glass-preview out.png [--backdrop img] [--frost 0..1] [--refraction 0..1] [--theme dark|light]
+```
+
+For documentation screenshots, `BBTASKBAR_SCALE_OVERRIDE=1.4` makes every BBTaskbar surface render as if the display
+ran at 140 % scaling, so a 100 % monitor can produce genuinely high-resolution captures.
+
+---
+
+## Build from source
+
+Requires Rust stable (MSVC toolchain) on Windows 10 / 11.
+
+```powershell
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo build --release
+.\target\release\bettertaskbar.exe
+```
+
+Releases are produced by [`.github/workflows/release.yml`](.github/workflows/release.yml) when a `vX.Y.Z` tag that
+matches `Cargo.toml` is pushed: it runs the checks, builds the binary, portable zip and Inno Setup installer, writes
+`SHA256SUMS.txt`, generates WinGet manifests with the real installer hash and publishes the GitHub Release.
+
+The website lives in [`docs/`](docs/) and is served by GitHub Pages (Settings → Pages → Deploy from branch `main`, folder `/docs`).
 
 ## License
 
-MIT License.
+[MIT](LICENSE)

@@ -10,6 +10,21 @@ pub struct MonitorInfoData {
     pub dpi: u32,
 }
 
+/// Optional DPI override for documentation screenshots: `BBTASKBAR_SCALE_OVERRIDE=1.4`
+/// makes every BBTaskbar surface render as if the monitors ran at 140% scaling, so a
+/// 100% display can produce genuinely high-resolution captures. Unset = real DPI.
+pub fn dpi_override() -> Option<u32> {
+    static OVERRIDE: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *OVERRIDE.get_or_init(|| {
+        let v: f32 = std::env::var("BBTASKBAR_SCALE_OVERRIDE")
+            .ok()?
+            .trim()
+            .parse()
+            .ok()?;
+        (1.0..=3.0).contains(&v).then(|| (v * 96.0).round() as u32)
+    })
+}
+
 impl MonitorInfoData {
     pub fn scale_factor(&self) -> f32 {
         (self.dpi as f32 / 96.0).max(1.0)
@@ -51,6 +66,9 @@ pub fn enumerate_monitors() -> Vec<MonitorInfoData> {
                 let mut dpi_x = 96u32;
                 let mut dpi_y = 96u32;
                 let _ = GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
+                if let Some(d) = dpi_override() {
+                    dpi_x = d;
+                }
                 let name_end = info
                     .szDevice
                     .iter()

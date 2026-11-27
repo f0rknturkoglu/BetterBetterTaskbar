@@ -391,6 +391,33 @@ pub(super) fn build_rows_for_state(st: &SettingsState) -> Vec<SettingRow> {
                 format!("{:.0}%", s.dock_surface.opacity * 100.0),
                 "dock_opacity",
             ),
+            SettingRow::slider(
+                loc.get_or("SetTitle_lg_refraction", "Liquid Glass Refraction"),
+                loc.get_or(
+                    "SetSub_lg_refraction",
+                    "How strongly the rim bends the wallpaper behind the bar",
+                ),
+                s.liquid_glass_refraction,
+                format!("{:.0}%", s.liquid_glass_refraction * 100.0),
+                "lg_refraction",
+            ),
+            SettingRow::slider(
+                loc.get_or("SetTitle_lg_dispersion", "Liquid Glass Dispersion"),
+                loc.get_or(
+                    "SetSub_lg_dispersion",
+                    "Prismatic colour fringes on the refracting rim",
+                ),
+                s.liquid_glass_dispersion,
+                format!("{:.0}%", s.liquid_glass_dispersion * 100.0),
+                "lg_dispersion",
+            ),
+            SettingRow::slider(
+                loc.get_or("SetTitle_lg_frost", "Liquid Glass Frost"),
+                loc.get_or("SetSub_lg_frost", "Crystal clear (0%) to frosted (100%)"),
+                s.liquid_glass_frost,
+                format!("{:.0}%", s.liquid_glass_frost * 100.0),
+                "lg_frost",
+            ),
             SettingRow::cycle(
                 loc.get_or("SetTitle_menu_bg", "Menu & Flyout Surface Material"),
                 loc.get_or("SetSub_menu_bg", "Glass / Solid / Transparent (Clear)"),
@@ -1203,7 +1230,7 @@ pub(super) fn build_rows_for_state(st: &SettingsState) -> Vec<SettingRow> {
                 ),
                 loc.get_or(
                     "SetSub_about",
-                    "PowerToys + OpenTaskbar + FluentFlyout + LumaBar parity · Zero .NET",
+                    "Native Rust · Direct2D · PowerToys integration · Zero .NET",
                 ),
                 loc.get_or("SetBtn_open_data", "Data Dir"),
                 "open_data",

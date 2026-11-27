@@ -398,7 +398,7 @@ fn apply_token_map(tokens: &mut ThemeTokens, map: &serde_json::Map<String, Value
     }
 }
 
-/// Strips `//` line comments and trailing commas for OpenTaskbar `pack.json` compatibility.
+/// Strips `//` line comments and trailing commas so hand-written `pack.json` files load.
 pub fn strip_json_comments(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut in_str = false;

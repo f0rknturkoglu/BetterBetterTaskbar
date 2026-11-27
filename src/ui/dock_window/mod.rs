@@ -16,7 +16,7 @@ use crate::platform::windows::{
     activate_or_toggle_window, cycle_app_window, launch_app, RunningAppGroup,
 };
 use crate::render::animation::SpringScalar;
-use crate::render::engine::{IconCache, RenderContext, WindowTarget};
+use crate::render::engine::{IconCache, RenderContext, TextWeight, WindowTarget};
 use crate::render::primitives::GlyphKind;
 use crate::theme::{IconMatcher, ThemeTokens};
 use crate::ui::window_base::{
@@ -55,8 +55,8 @@ mod menu;
 mod paint;
 use menu::{handle_right_click, show_power_popup_menu};
 use paint::{
-    measure_widget_width, media_control_rects, paint_dock, sticky_width, vertical_widget_len,
-    widget_card_rect, widget_glyph,
+    measure_widget_compact, measure_widget_width, media_control_rects, paint_dock, sticky_width,
+    vertical_widget_len, widget_card_rect, widget_glyph,
 };
 /// Posted by the vsync pump once per DWM composition while an animation runs.
 const WM_APP_VSYNC: u32 = 0x8000 + 40;
@@ -246,6 +246,10 @@ pub(super) enum SlotKind {
         media_playing: bool,
         viz_active: bool,
     },
+    /// Top status bar only: the foreground app's name, menu-bar style.
+    AppTitle {
+        title: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -359,6 +363,18 @@ pub(super) struct DockState {
     pub(super) active_window_title: String,
     /// Optional opt-in D3D11/HLSL Refractive Liquid Glass engine (None unless LiquidGlass is selected).
     pub(super) liquid_glass: Option<crate::render::liquid_glass::LiquidGlassEngine>,
+    /// A real window sits behind the bar, so the wallpaper-based refraction would be
+    /// wrong: paint the Direct2D glass instead until it moves away.
+    pub(super) liquid_glass_occluded: bool,
+    /// Last rendered glass per pill: (inputs, wallpaper generation, image).
+    pub(super) liquid_glass_cache: Vec<LiquidGlassCacheEntry>,
+}
+
+pub(super) struct LiquidGlassCacheEntry {
+    pub(super) params: crate::render::liquid_glass::GlassParams,
+    pub(super) generation: u64,
+    pub(super) image: crate::render::liquid_glass::GlassImage,
+    pub(super) uploaded: bool,
 }
 
 /// A slot that left the dock and is still animating out.
@@ -444,6 +460,26 @@ pub struct DockWindow {
     state: Box<DockState>,
 }
 
+/// Font size of the foreground-app title in the top status bar.
+pub(super) const TOP_TITLE_SIZE: f32 = 12.5;
+
+/// "Code.exe" -> "Code", "msedge.exe" -> "Msedge"; empty -> "Desktop".
+pub(super) fn top_bar_app_title(app: &str) -> String {
+    let base = app.trim();
+    let base = base
+        .strip_suffix(".exe")
+        .or_else(|| base.strip_suffix(".EXE"))
+        .unwrap_or(base);
+    if base.is_empty() || base.eq_ignore_ascii_case("explorer") {
+        return "Desktop".to_string();
+    }
+    let mut c = base.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => "Desktop".to_string(),
+    }
+}
+
 fn effective_top_bar_settings(settings: &AppSettings) -> AppSettings {
     let mut s = settings.clone();
     s.edge = DockEdge::Top;
@@ -458,7 +494,8 @@ fn effective_top_bar_settings(settings: &AppSettings) -> AppSettings {
     s.show_desktop_button = false;
     s.show_search_button = false;
     s.show_task_view_button = false;
-    s.start_placement = StartButtonPlacement::Hidden;
+    s.start_placement = StartButtonPlacement::Start;
+    s.magnification_enabled = false;
     s
 }
 
@@ -571,6 +608,8 @@ impl DockWindow {
             active_exe_name: String::new(),
             active_window_title: String::new(),
             liquid_glass: None,
+            liquid_glass_occluded: false,
+            liquid_glass_cache: Vec::new(),
         });
         let ptr = (&mut *state as *mut DockState) as isize;
         let hwnd = create_popup_window(DOCK_CLASS, "BBTaskbar Dock", phys, true, true, ptr)?;
@@ -660,13 +699,38 @@ impl DockWindow {
                 self.state.liquid_glass =
                     crate::render::liquid_glass::LiquidGlassEngine::try_new(self.hwnd);
             }
+            if self.state.liquid_glass.as_ref().is_some_and(|lg| lg.lost) {
+                // Device removed (driver update, GPU reset): rebuild on the next update.
+                self.state.liquid_glass = None;
+                self.state.liquid_glass_cache.clear();
+            }
             if let Some(ref mut lg) = self.state.liquid_glass {
                 lg.set_paused(
                     dynamic_state == DynamicSurfaceState::BatterySaver || autohide_hidden,
                 );
+                let s = self.state.monitor.scale_factor();
+                let mb = self.state.monitor.bounds;
+                let wr = self.state.geometry.window_rect.scaled(s);
+                lg.request_backdrop(
+                    (
+                        mb.x.round() as i32,
+                        mb.y.round() as i32,
+                        mb.right().round() as i32,
+                        mb.bottom().round() as i32,
+                    ),
+                    (
+                        wr.x.round() as i32,
+                        wr.y.round() as i32,
+                        wr.right().round() as i32,
+                        wr.bottom().round() as i32,
+                    ),
+                    self.state.geometry.is_vertical,
+                    s,
+                );
             }
         } else {
             self.state.liquid_glass = None;
+            self.state.liquid_glass_cache.clear();
         }
 
         // This runs up to ~30x/s while music plays (visualizer wake-ups), so keep it
@@ -817,6 +881,34 @@ impl DockWindow {
         }
     }
 
+    /// Whether a window currently sits behind the bar (Liquid Glass falls back to the
+    /// Direct2D glass while it does).
+    pub fn set_backdrop_occluded(&mut self, occluded: bool) {
+        if self.state.liquid_glass_occluded != occluded {
+            self.state.liquid_glass_occluded = occluded;
+            unsafe {
+                let _ = InvalidateRect(self.hwnd, None, false);
+            }
+        }
+    }
+
+    /// Window handle and client-area centre (physical px) of the slot with `key`;
+    /// used by `--click-slot` to drive the real click path for automation.
+    pub fn slot_click_target(&self, key: &str) -> Option<(HWND, i32, i32)> {
+        let s = self.state.slots.iter().find(|s| s.key == key)?;
+        let k = self.state.scale;
+        Some((
+            self.hwnd,
+            ((s.rect.x + s.rect.width * 0.5) * k).round() as i32,
+            ((s.rect.y + s.rect.height * 0.5) * k).round() as i32,
+        ))
+    }
+
+    /// Keys of all slots currently on the bar.
+    pub fn slot_keys(&self) -> Vec<String> {
+        self.state.slots.iter().map(|s| s.key.clone()).collect()
+    }
+
     pub fn bar_screen_rect(&self) -> RectF {
         self.state.geometry.bar_rect.scaled(self.state.scale)
     }
@@ -890,6 +982,21 @@ pub(super) fn rebuild_slots(
             key: "start".into(),
             kind: SlotKind::Start,
             base_len: icon_slot,
+            rect: RectF::default(),
+            scale: 1.0,
+        });
+    }
+    if st.role == BarRole::TopStatusBar {
+        let title = top_bar_app_title(data.active_window_app);
+        let font = st.tokens.interface_font.clone();
+        let w = st
+            .ctx
+            .measure_text(&title, &font, TOP_TITLE_SIZE, TextWeight::Bold)
+            .min(240.0);
+        slots.push(DockSlot {
+            key: "apptitle".into(),
+            kind: SlotKind::AppTitle { title },
+            base_len: (w + 16.0).ceil(),
             rect: RectF::default(),
             scale: 1.0,
         });
@@ -1093,7 +1200,9 @@ pub(super) fn rebuild_slots(
                 viz_active,
             ));
             let vertical = matches!(st.settings.edge, DockEdge::Left | DockEdge::Right);
-            let measured = if vertical {
+            let measured = if st.role == BarRole::TopStatusBar {
+                measure_widget_compact(st, &w_render, glyph, &columns)
+            } else if vertical {
                 let card_w = DockMetrics::compute_bar_thickness(
                     &st.settings,
                     st.monitor.dip_bounds().height,
@@ -1116,7 +1225,11 @@ pub(super) fn rebuild_slots(
                     .widget_sizes
                     .get(wid.as_str())
                     .is_some_and(|v| v == "small");
-            let measured = if small { card_h + 8.0 } else { measured };
+            let measured = if small && st.role != BarRole::TopStatusBar {
+                card_h + 8.0
+            } else {
+                measured
+            };
             slots.push(DockSlot {
                 key: format!("widget:{wid}"),
                 kind: SlotKind::Widget {
@@ -1327,6 +1440,9 @@ pub(super) fn divider_pos(st: &DockState) -> Option<f32> {
 }
 
 pub(super) fn over_divider(st: &DockState, px: f32, py: f32) -> bool {
+    if st.role == BarRole::TopStatusBar {
+        return false;
+    }
     let Some(dx) = divider_pos(st) else {
         return false;
     };
@@ -1552,11 +1668,12 @@ pub(super) fn layout_slots(st: &mut DockState) {
 
     let pointer_axis = st.pointer_pos.map(|(px, py)| if is_vert { py } else { px });
 
-    let max_scale = if st.settings.magnification_enabled && !is_vert {
-        1.38
-    } else {
-        1.0
-    };
+    let max_scale =
+        if st.settings.magnification_enabled && !is_vert && st.role != BarRole::TopStatusBar {
+            1.38
+        } else {
+            1.0
+        };
 
     // First pass nominal centers to compute target fisheye scales
     let container_len = if is_vert {
@@ -1625,6 +1742,66 @@ pub(super) fn layout_slots(st: &mut DockState) {
             slot.rect = RectF::new(pos, bar_local_y + 4.0, w, g.bar_rect.height - 8.0);
         }
         pos += w + gap;
+    }
+
+    if st.role == BarRole::TopStatusBar && !is_vert {
+        layout_top_bar_zones(st, bar_local_x, bar_local_y);
+    }
+}
+
+/// Menu-bar layout for the top status bar: Start + app title on the left, the clock
+/// centred, everything else packed to the right edge.
+fn layout_top_bar_zones(st: &mut DockState, bar_x: f32, bar_y: f32) {
+    let g = st.geometry.clone();
+    let inset = 3.0;
+    let h = (g.bar_rect.height - inset * 2.0).max(16.0);
+    let y = bar_y + inset;
+    let pad = 8.0;
+    let gap = 2.0;
+    let is_left = |k: &SlotKind| matches!(k, SlotKind::Start | SlotKind::AppTitle { .. });
+    let is_center = |k: &SlotKind| matches!(k, SlotKind::Widget { id, .. } if id == "Clock");
+
+    let mut x = bar_x + pad;
+    let mut left_end = x;
+    for s in st.slots.iter_mut().filter(|s| is_left(&s.kind)) {
+        let w = match s.kind {
+            SlotKind::Start => h + 6.0,
+            _ => s.base_len,
+        };
+        s.scale = 1.0;
+        s.rect = RectF::new(x, y, w, h);
+        x += w + gap;
+        left_end = x;
+    }
+
+    let mut rx = bar_x + g.bar_rect.width - pad;
+    let mut right_start = rx;
+    for s in st
+        .slots
+        .iter_mut()
+        .rev()
+        .filter(|s| !is_left(&s.kind) && !is_center(&s.kind))
+    {
+        let w = match s.kind {
+            SlotKind::QuickSettingsCluster { .. } => 70.0,
+            SlotKind::Tray | SlotKind::ShowDesktop => h,
+            _ => s.base_len,
+        };
+        rx -= w;
+        s.scale = 1.0;
+        s.rect = RectF::new(rx, y, w, h);
+        rx -= gap;
+        right_start = rx;
+    }
+
+    let centre = bar_x + g.bar_rect.width * 0.5;
+    for s in st.slots.iter_mut().filter(|s| is_center(&s.kind)) {
+        let w = s.base_len;
+        // Keep the clock centred unless the side groups would collide with it.
+        let cx =
+            (centre - w * 0.5).clamp(left_end + 8.0, (right_start - 8.0 - w).max(left_end + 8.0));
+        s.scale = 1.0;
+        s.rect = RectF::new(cx, y, w, h);
     }
 }
 
@@ -2491,6 +2668,7 @@ fn handle_left_click(st: &mut DockState, px: f32, py: f32) {
             }
             launch_app(&exe_path);
         }
+        SlotKind::AppTitle { .. } => open_task_view(),
         SlotKind::Widget {
             id, media_active, ..
         } => {

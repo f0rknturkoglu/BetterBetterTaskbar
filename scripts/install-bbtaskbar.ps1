@@ -22,9 +22,9 @@ $SourceExe = $LocalDist
 if ($DownloadLatest) {
     Write-Host "Checking GitHub Releases for latest BBTaskbar..." -ForegroundColor Cyan
     $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/f0rknturkoglu/BetterBetterTaskbar/releases/latest" -Headers @{ "User-Agent" = "BBTaskbar-Installer" }
-    $asset = $rel.assets | Where-Object { $_.name -like "*.exe" } | Select-Object -First 1
+    $asset = $rel.assets | Where-Object { $_.name -eq "bettertaskbar.exe" } | Select-Object -First 1
     if (-not $asset) {
-        throw "No .exe asset found in release $($rel.tag_name)."
+        throw "No bettertaskbar.exe asset found in release $($rel.tag_name)."
     }
     $TmpExe = Join-Path $env:TEMP "bbtaskbar-download.exe"
     Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $TmpExe

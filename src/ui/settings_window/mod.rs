@@ -776,6 +776,21 @@ fn apply_row_click(st: &mut SettingsState, id: &str, click_frac: Option<f32>) {
                 s.dock_surface.opacity = f as f64;
             }
         }
+        "lg_refraction" => {
+            if let Some(f) = click_frac {
+                s.liquid_glass_refraction = f.clamp(0.0, 1.0);
+            }
+        }
+        "lg_dispersion" => {
+            if let Some(f) = click_frac {
+                s.liquid_glass_dispersion = f.clamp(0.0, 1.0);
+            }
+        }
+        "lg_frost" => {
+            if let Some(f) = click_frac {
+                s.liquid_glass_frost = f.clamp(0.0, 1.0);
+            }
+        }
         "clear_hint_op" => {
             if let Some(f) = click_frac {
                 s.clear_window_hint_opacity = (f as f64) * 0.60;

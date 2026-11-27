@@ -39,6 +39,69 @@ fn main() {
         return;
     }
 
+    if let Some(idx) = args.iter().position(|a| a == "--liquid-glass-preview") {
+        attach_parent_console();
+        let out = args
+            .get(idx + 1)
+            .cloned()
+            .unwrap_or_else(|| "liquid-glass-preview.png".into());
+        let mut opt = bettertaskbar::render::liquid_glass::PreviewOptions::default();
+        let val = |name: &str| -> Option<String> {
+            args.iter()
+                .position(|a| a == name)
+                .and_then(|i| args.get(i + 1).cloned())
+        };
+        let pair = |v: String| -> Option<(u32, u32)> {
+            let (a, b) = v.split_once('x')?;
+            Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+        };
+        if let Some(b) = val("--backdrop") {
+            opt.backdrop = Some(b.into());
+        }
+        if let Some(c) = val("--canvas").and_then(pair) {
+            opt.canvas = c;
+        }
+        if let Some(b) = val("--bar").and_then(pair) {
+            opt.bar = b;
+        }
+        if let Some(r) = val("--radius").and_then(|v| v.parse().ok()) {
+            opt.radius = r;
+        }
+        if let Some(r) = val("--refraction").and_then(|v| v.parse().ok()) {
+            opt.refraction = r;
+        }
+        if let Some(d) = val("--dispersion").and_then(|v| v.parse().ok()) {
+            opt.dispersion = d;
+        }
+        if let Some(f) = val("--frost").and_then(|v| v.parse().ok()) {
+            opt.frost = f;
+        }
+        match val("--theme").as_deref() {
+            Some("dark") => opt.adapt = bettertaskbar::render::liquid_glass::GlassAdapt::Dark(1.0),
+            Some("light") => {
+                opt.adapt = bettertaskbar::render::liquid_glass::GlassAdapt::Light(1.0)
+            }
+            _ => {}
+        }
+        if let Some(c) = val("--cursor").and_then(|v| {
+            let (a, b) = v.split_once(',')?;
+            Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+        }) {
+            opt.cursor = Some(c);
+        }
+        match bettertaskbar::render::liquid_glass::render_preview_png(
+            std::path::Path::new(&out),
+            &opt,
+        ) {
+            Ok(()) => println!("LIQUID_GLASS_PREVIEW: ok -> {out}"),
+            Err(e) => {
+                println!("LIQUID_GLASS_PREVIEW_ERROR: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
     if args.iter().any(|a| a == "--check-update") {
         attach_parent_console();
         let current = env!("CARGO_PKG_VERSION");
@@ -137,6 +200,51 @@ fn main() {
         return;
     }
 
+    if let Some(idx) = args.iter().position(|a| a == "--click-slot") {
+        // Automation: click a dock / top-bar slot (e.g. "widget:Weather", "tray",
+        // "quicksettings") in the running instance. `--right` sends a right click.
+        attach_parent_console();
+        let Some(key) = args.get(idx + 1).cloned() else {
+            println!("usage: --click-slot <key> [--right]");
+            return;
+        };
+        let right = args.iter().any(|a| a == "--right");
+        unsafe {
+            use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+            use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_COPYDATA};
+            let cls = HSTRING::from("BetterTaskbar_Controller");
+            let Ok(h) = FindWindowExW(HWND_MESSAGE, None, &cls, None) else {
+                println!("CLICK_SLOT: BBTaskbar is not running");
+                return;
+            };
+            let data = COPYDATASTRUCT {
+                dwData: if right {
+                    bettertaskbar::app::SLOT_CLICK_RIGHT
+                } else {
+                    bettertaskbar::app::SLOT_CLICK_LEFT
+                },
+                cbData: key.len() as u32,
+                lpData: key.as_ptr() as *mut core::ffi::c_void,
+            };
+            let r = SendMessageW(
+                h,
+                WM_COPYDATA,
+                WPARAM(0),
+                LPARAM(&data as *const _ as isize),
+            );
+            println!(
+                "CLICK_SLOT: {} -> {}",
+                key,
+                if r.0 != 0 {
+                    "ok"
+                } else {
+                    "not found (see log.txt)"
+                }
+            );
+        }
+        return;
+    }
+
     if args.iter().any(|a| a == "--quit") {
         // Clean shutdown of a running instance (restores the native taskbar), without
         // starting a new one. Used by scripts and automated UI tests.
@@ -157,7 +265,19 @@ fn main() {
             if let Ok(existing) = FindWindowExW(HWND_MESSAGE, None, &cls, None) {
                 if !existing.0.is_null() {
                     let _ = PostMessageW(existing, WM_CLOSE, WPARAM(0), LPARAM(0));
-                    std::thread::sleep(std::time::Duration::from_millis(800));
+                    // Wait for the old instance to finish restoring the native taskbar
+                    // and release its single-instance lock; starting earlier makes this
+                    // process exit as a duplicate and leaves no bar running.
+                    let deadline = Instant::now() + std::time::Duration::from_secs(8);
+                    while Instant::now() < deadline {
+                        std::thread::sleep(std::time::Duration::from_millis(150));
+                        let still = FindWindowExW(HWND_MESSAGE, None, &cls, None)
+                            .is_ok_and(|h| !h.0.is_null());
+                        if !still {
+                            break;
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(400));
                 }
             }
         }

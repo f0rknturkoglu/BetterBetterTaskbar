@@ -43,7 +43,15 @@ pub struct WirelessBatteryAggregator;
 impl WirelessBatteryAggregator {
     pub fn poll(settings: &AppSettings) -> Vec<WirelessDeviceBattery> {
         let mut raw = Vec::new();
-        raw.extend(poll_pnp_bluetooth_batteries());
+        // Windows keeps a paired device's battery node "present" after it disconnects and
+        // keeps answering with the last level it saw, so yesterday's headphones would
+        // show as connected forever. Drop nodes whose paired device is not connected.
+        let paired = crate::hardware::bluetooth_devices::list_paired();
+        raw.extend(
+            poll_pnp_bluetooth_batteries()
+                .into_iter()
+                .filter(|d| battery_node_is_connected(&d.name, &paired)),
+        );
         raw.extend(poll_xinput_batteries());
 
         let mut dedup: BTreeMap<String, WirelessDeviceBattery> = BTreeMap::new();
@@ -72,6 +80,30 @@ impl WirelessBatteryAggregator {
             .filter(|d| seen.insert(d.name.to_lowercase()))
             .collect()
     }
+}
+
+/// Whether a battery node named `name` (already cleaned) belongs to a connected device.
+/// Nodes that match no classic paired device (BLE peripherals) are kept: their node
+/// disappears by itself when they disconnect.
+pub fn battery_node_is_connected(
+    name: &str,
+    paired: &[crate::hardware::bluetooth_devices::BtDevice],
+) -> bool {
+    let key = name.trim().to_lowercase();
+    let mut matched = false;
+    for dev in paired {
+        let dn = dev.name.trim().to_lowercase();
+        if dn.is_empty() {
+            continue;
+        }
+        if dn == key || key.starts_with(&dn) || dn.starts_with(&key) {
+            if dev.connected {
+                return true;
+            }
+            matched = true;
+        }
+    }
+    !matched
 }
 
 /// Windows names Bluetooth battery nodes after the *profile* ("soundcore Q30

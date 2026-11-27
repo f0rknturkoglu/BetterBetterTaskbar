@@ -20,6 +20,8 @@ pub const WM_APP_STATE_UPDATED: u32 = 0x8000 + 1;
 pub const WM_APP_TRAY_CALLBACK: u32 = 0x8000 + 2;
 /// A new audio-visualizer frame is ready (repaint only; no full state refresh).
 pub const WM_APP_VIZ_FRAME: u32 = 0x8000 + 3;
+/// Sent by a second `--settings` launch to the running instance's controller window.
+pub const WM_APP_OPEN_SETTINGS: u32 = 0x8000 + 4;
 
 pub fn register_class(class_name: &str, wnd_proc: WNDPROC) {
     unsafe {
@@ -393,6 +395,9 @@ pub fn scale_at_point(x: f32, y: f32) -> f32 {
             MONITOR_DEFAULTTONEAREST,
         );
         let (mut dx, mut dy) = (96u32, 96u32);
+        if let Some(d) = crate::platform::monitors::dpi_override() {
+            return d as f32 / 96.0;
+        }
         if GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy).is_ok() && dx > 0 {
             dx as f32 / 96.0
         } else {

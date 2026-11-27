@@ -25,6 +25,20 @@ pub struct BtDevice {
     class_of_device: u32,
 }
 
+impl BtDevice {
+    /// A device record for tests and previews.
+    pub fn named(name: &str, connected: bool) -> Self {
+        Self {
+            name: name.to_string(),
+            address: 0,
+            connected,
+            kind: infer_device_kind(name),
+            is_audio: true,
+            class_of_device: 0,
+        }
+    }
+}
+
 const BLUETOOTH_SERVICE_DISABLE: u32 = 0;
 const BLUETOOTH_SERVICE_ENABLE: u32 = 1;
 

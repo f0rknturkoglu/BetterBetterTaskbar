@@ -75,6 +75,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const CONTROLLER_CLASS: &str = "BetterTaskbar_Controller";
+/// `COPYDATASTRUCT::dwData` tags for `--click-slot`.
+pub const SLOT_CLICK_LEFT: usize = 0xBB01;
+pub const SLOT_CLICK_RIGHT: usize = 0xBB02;
 const TIMER_1HZ: usize = 100;
 const TIMER_AUTOHIDE: usize = 101;
 static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
@@ -90,6 +93,25 @@ pub fn run_interactive(open_settings_on_start: bool) {
             == windows::Win32::Foundation::ERROR_ALREADY_EXISTS
         {
             log::info("Another BetterTaskbar instance is already running; exiting");
+            if open_settings_on_start {
+                // Start-menu "BBTaskbar Settings" shortcut while the bar is running.
+                let cls = HSTRING::from("BetterTaskbar_Controller");
+                if let Ok(existing) = windows::Win32::UI::WindowsAndMessaging::FindWindowExW(
+                    windows::Win32::UI::WindowsAndMessaging::HWND_MESSAGE,
+                    None,
+                    &cls,
+                    None,
+                ) {
+                    if !existing.0.is_null() {
+                        let _ = PostMessageW(
+                            existing,
+                            crate::ui::window_base::WM_APP_OPEN_SETTINGS,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                }
+            }
             return;
         }
     }
@@ -463,6 +485,11 @@ pub fn run_interactive(open_settings_on_start: bool) {
         last_wireless_levels: std::collections::HashMap::new(),
     });
 
+    // Builds the optional top status bar (and its AppBar reservation) when it is enabled
+    // at startup; afterwards it only runs again when the relevant settings change.
+    if state.settings.top_bar.enabled {
+        state.sync_monitors_and_docks();
+    }
     state.configure_hot_corners();
     state.sync_autohide_timer();
     state.refresh_all(true);
@@ -758,6 +785,12 @@ impl AppController {
                     dirty = true;
                 }
                 DockAction::OpenWidgetPopover { id, anchor } => {
+                    // Opening the headphones card (or Quick Settings) re-reads battery
+                    // levels and connection state right away instead of waiting for
+                    // the next poll.
+                    if id == "BluetoothBattery" || id == "QuickSettings" {
+                        self.refresh_wireless();
+                    }
                     let content = self.popover_content(&id);
                     if let (Some(ref mut pop), Some(content)) = (&mut self.widget_popover, content)
                     {
@@ -1444,6 +1477,31 @@ impl AppController {
             }
         }
         self.pinned_tray_items = pinned;
+    }
+
+    /// Re-reads wireless battery levels (and which devices are still connected),
+    /// announcing newly connected devices and low batteries in the Dynamic Island.
+    fn refresh_wireless(&mut self) {
+        self.last_wireless_poll = Instant::now();
+        let next_w = WirelessBatteryAggregator::poll(&self.settings);
+        for dev in &next_w {
+            let prev = self.last_wireless_levels.get(&dev.id).copied();
+            let newly_connected = prev.is_none();
+            let newly_low = dev.is_low
+                && prev.is_some_and(|p| p > self.settings.wireless_battery_low_threshold as u8);
+            if newly_connected || newly_low {
+                let notice = format!("{} · {}%", dev.name, dev.percent);
+                for isl in &mut self.islands {
+                    isl.show_osd(&notice, dev.percent as f32 / 100.0);
+                }
+            }
+            self.last_wireless_levels
+                .insert(dev.id.clone(), dev.percent);
+        }
+        // Forget devices that went away, so reconnecting announces them again.
+        self.last_wireless_levels
+            .retain(|id, _| next_w.iter().any(|d| &d.id == id));
+        self.wireless = next_w;
     }
 
     fn popover_content(&self, id: &str) -> Option<crate::ui::widget_popover::PopoverContent> {
@@ -2176,6 +2234,7 @@ impl AppController {
         let want_top =
             self.settings.top_bar.enabled && self.settings.edge != crate::config::DockEdge::Top;
         let top_desired = if want_top { desired } else { 0 };
+
         if self.top_bars.len() > top_desired {
             self.top_bars.truncate(top_desired);
         }
@@ -2189,6 +2248,10 @@ impl AppController {
                 BarRole::TopStatusBar,
             ) {
                 self.top_bars.push(tb);
+            } else {
+                log::warn(format!(
+                    "Top status bar: window creation failed on monitor {idx}"
+                ));
             }
         }
         self._appbars.clear();
@@ -2481,35 +2544,31 @@ impl AppController {
                 self.clipboard_preview = read_clipboard_preview(24);
             }
 
-            if self.last_wireless_poll.elapsed()
-                >= Duration::from_secs(self.settings.wireless_battery_poll_seconds as u64 * mult)
-            {
-                self.last_wireless_poll = Instant::now();
-                if self
+            // While the headphones card is open it follows the device every 5 s.
+            let bt_open = self
+                .widget_popover
+                .as_ref()
+                .and_then(|p| p.open_widget())
+                .is_some_and(|w| w == "BluetoothBattery");
+            let wireless_every = if bt_open {
+                Duration::from_secs(5)
+            } else {
+                Duration::from_secs(self.settings.wireless_battery_poll_seconds as u64 * mult)
+            };
+            if self.last_wireless_poll.elapsed() >= wireless_every
+                && (self
                     .settings
                     .widgets
                     .iter()
                     .any(|w| w == "BluetoothBattery" || w == "QuickSettings")
-                    || self.settings.show_quick_settings_button
-                {
-                    let next_w = WirelessBatteryAggregator::poll(&self.settings);
-                    for dev in &next_w {
-                        let prev = self.last_wireless_levels.get(&dev.id).copied();
-                        let newly_connected = prev.is_none();
-                        let newly_low = dev.is_low
-                            && prev.is_some_and(|p| {
-                                p > self.settings.wireless_battery_low_threshold as u8
-                            });
-                        if newly_connected || newly_low {
-                            let notice = format!("{} · {}%", dev.name, dev.percent);
-                            for isl in &mut self.islands {
-                                isl.show_osd(&notice, dev.percent as f32 / 100.0);
-                            }
-                        }
-                        self.last_wireless_levels
-                            .insert(dev.id.clone(), dev.percent);
+                    || self.settings.show_quick_settings_button)
+            {
+                self.refresh_wireless();
+                if bt_open {
+                    let c = self.popover_content("BluetoothBattery");
+                    if let (Some(c), Some(p)) = (c, self.widget_popover.as_mut()) {
+                        p.update(c);
                     }
-                    self.wireless = next_w;
                 }
             }
 
@@ -2917,6 +2976,15 @@ impl AppController {
                     &fg_app_name,
                 );
                 dock.set_pinned_tray_items(self.pinned_tray_items.clone());
+                if dock_settings.dock_surface.background
+                    == crate::config::SurfaceBackground::LiquidGlass
+                {
+                    let occluded = crate::platform::windows::does_any_window_cover_rect(
+                        &self.tracked_windows,
+                        dock.bar_screen_rect(),
+                    );
+                    dock.set_backdrop_occluded(occluded);
+                }
                 dock.update_state(
                     mon.clone(),
                     dock_settings,
@@ -2958,6 +3026,15 @@ impl AppController {
                     &fg_app_name,
                 );
                 tb.set_pinned_tray_items(self.pinned_tray_items.clone());
+                if self.settings.dock_surface.background
+                    == crate::config::SurfaceBackground::LiquidGlass
+                {
+                    let occluded = crate::platform::windows::does_any_window_cover_rect(
+                        &self.tracked_windows,
+                        tb.bar_screen_rect(),
+                    );
+                    tb.set_backdrop_occluded(occluded);
+                }
                 tb.update_state(
                     mon.clone(),
                     &self.settings,
@@ -3018,6 +3095,18 @@ unsafe extern "system" fn ctrl_wnd_proc(
             app.refresh_all(false);
             LRESULT(0)
         }
+        crate::ui::window_base::WM_APP_OPEN_SETTINGS => {
+            let mon_opt = app
+                .monitors
+                .iter()
+                .find(|m| m.is_primary)
+                .or_else(|| app.monitors.first())
+                .cloned();
+            if let (Some(ref mut sw), Some(mon)) = (&mut app.settings_win, mon_opt) {
+                sw.open(&mon, &app.settings, &app.tokens);
+            }
+            LRESULT(0)
+        }
         crate::ui::window_base::WM_APP_VIZ_FRAME => {
             app.viz_pending
                 .store(false, std::sync::atomic::Ordering::Release);
@@ -3074,6 +3163,48 @@ unsafe extern "system" fn ctrl_wnd_proc(
                 unsafe { PostQuitMessage(0) };
             }
             LRESULT(0)
+        }
+                windows::Win32::UI::WindowsAndMessaging::WM_COPYDATA => {
+            // `bettertaskbar.exe --click-slot <key> [--right]`: automation hook that posts a
+            // real mouse click to the slot, so flyouts open through the normal code path.
+            let cds = &*(lparam.0 as *const windows::Win32::System::DataExchange::COPYDATASTRUCT);
+            if cds.dwData == SLOT_CLICK_LEFT || cds.dwData == SLOT_CLICK_RIGHT {
+                let bytes = std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
+                let key = String::from_utf8_lossy(bytes).to_string();
+                let target = app
+                    .docks
+                    .iter()
+                    .chain(app.top_bars.iter())
+                    .find_map(|d| d.slot_click_target(&key));
+                match target {
+                    Some((h, x, y)) => {
+                        let lp = LPARAM(((y as u32 as isize) << 16) | (x as u32 as isize & 0xFFFF));
+                        let (down, up) = if cds.dwData == SLOT_CLICK_RIGHT {
+                            (
+                                windows::Win32::UI::WindowsAndMessaging::WM_RBUTTONDOWN,
+                                WM_RBUTTONUP,
+                            )
+                        } else {
+                            (windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN, WM_LBUTTONUP)
+                        };
+                        let _ = PostMessageW(h, windows::Win32::UI::WindowsAndMessaging::WM_MOUSEMOVE, WPARAM(0), lp);
+                        let _ = PostMessageW(h, down, WPARAM(1), lp);
+                        let _ = PostMessageW(h, up, WPARAM(0), lp);
+                        return LRESULT(1);
+                    }
+                    None => {
+                        let keys: Vec<String> = app
+                            .docks
+                            .iter()
+                            .chain(app.top_bars.iter())
+                            .flat_map(|d| d.slot_keys())
+                            .collect();
+                        log::info(format!("--click-slot: no slot '{key}'. Available: {}", keys.join(", ")));
+                        return LRESULT(0);
+                    }
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_DISPLAYCHANGE => {
             app.monitors = enumerate_monitors();

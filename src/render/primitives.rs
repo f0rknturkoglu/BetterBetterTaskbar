@@ -1569,7 +1569,8 @@ pub unsafe fn draw_folder_tile(
 /// scaled by the window's DPI. Flyout surfaces must use exactly this radius, otherwise
 /// the DWM backdrop peeks out around our own rounded shape as a ghost frame.
 pub fn dwm_round_radius(hwnd: windows::Win32::Foundation::HWND) -> f32 {
-    let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) };
+    let dpi = crate::platform::monitors::dpi_override()
+        .unwrap_or_else(|| unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) });
     let dpi = if dpi == 0 { 96 } else { dpi };
     8.0 * dpi as f32 / 96.0
 }

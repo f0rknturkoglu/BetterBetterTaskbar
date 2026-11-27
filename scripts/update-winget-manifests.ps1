@@ -18,7 +18,7 @@ foreach ($f in $files) {
     $path = Join-Path $dir $f
     $txt = Get-Content $path -Raw
     $txt = $txt -replace "PackageVersion:\s*\S+", "PackageVersion: $cleanVer"
-    $txt = $txt -replace "download/v[^/]+/BBTaskbar-Setup-[^`r`n]+", "download/v$cleanVer/BBTaskbar-Setup-$cleanVer-x64.exe"
+    $txt = $txt -replace "download/v[^/]+/BBTaskbar-Setup-[^`r`n]+", "download/v$cleanVer/BBTaskbar-Setup-x64.exe"
     $txt = $txt -replace "InstallerSha256:\s*[0-9A-Fa-f]{64}", "InstallerSha256: $sha"
     $txt = $txt -replace "releases/tag/v\S+", "releases/tag/v$cleanVer"
     Set-Content -Path $path -Value $txt -NoNewline -Encoding UTF8

@@ -1,0 +1,22 @@
+name: Feature or widget request
+description: Suggest a feature, a widget, or a design improvement
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like?
+      description: Describe the feature or widget and the problem it solves. Mock-ups are welcome.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Dock / taskbar
+        - Widgets
+        - Liquid Glass / themes
+        - Flyouts / Dynamic Island
+        - Settings
+        - Other

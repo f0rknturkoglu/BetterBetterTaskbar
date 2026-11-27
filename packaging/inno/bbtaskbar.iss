@@ -16,7 +16,8 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=Output
-OutputBaseFilename=BBTaskbar-Setup-{#MyAppVersion}-x64
+OutputBaseFilename=BBTaskbar-Setup-x64
+VersionInfoVersion={#MyAppVersion}
 SetupIconFile=..\..\assets\bbtaskbar.ico
 UninstallDisplayIcon={app}\bettertaskbar.exe
 Compression=lzma2/ultra64
@@ -35,6 +36,7 @@ Name: "desktopicon"; Description: "Create a Desktop shortcut"; Flags: unchecked
 [Files]
 Source: "..\..\target\release\bettertaskbar.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\BBTaskbar"; Filename: "{app}\bettertaskbar.exe"
@@ -47,9 +49,13 @@ Filename: "{app}\bettertaskbar.exe"; Parameters: "--install-autostart"; Flags: r
 Filename: "{app}\bettertaskbar.exe"; Description: "Launch BetterBetterTaskBar (BBTaskbar)"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
+; Stop the bar first (a clean quit restores the taskbar), force-kill leftovers, then restore
+; explicitly so the Windows taskbar is guaranteed to come back.
+Filename: "{app}\bettertaskbar.exe"; Parameters: "--quit"; Flags: runhidden waituntilterminated; RunOnceId: "QuitRunning"
+Filename: "{sys}\timeout.exe"; Parameters: "/t 2 /nobreak"; Flags: runhidden waituntilterminated; RunOnceId: "WaitQuit"
+Filename: "{sys}\taskkill.exe"; Parameters: "/IM bettertaskbar.exe /F"; Flags: runhidden waituntilterminated; RunOnceId: "StopRunning"
 Filename: "{app}\bettertaskbar.exe"; Parameters: "--restore"; Flags: runhidden waituntilterminated; RunOnceId: "RestoreTaskbar"
 Filename: "{app}\bettertaskbar.exe"; Parameters: "--uninstall-autostart"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveAutostart"
-Filename: "taskkill"; Parameters: "/IM bettertaskbar.exe /F"; Flags: runhidden waituntilterminated; RunOnceId: "StopRunning"
 
 [Code]
 function PrepareToInstall(var NeedsRestart: Boolean): String;

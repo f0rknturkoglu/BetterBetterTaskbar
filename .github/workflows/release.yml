@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release tag override (e.g. v0.2.0)'
+        description: 'Release tag to build (e.g. v0.2.0). Builds artifacts only; publishing needs a pushed tag.'
         required: false
         default: ''
 
@@ -23,17 +23,32 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
 
       - name: Cache Cargo registry & target
         uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/bin/
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Resolve version strings
+        id: ver
+        shell: pwsh
+        run: |
+          $raw = if ("${{ inputs.tag_name }}" -ne "") { "${{ inputs.tag_name }}" } elseif ($env:GITHUB_REF_NAME -like "v*") { $env:GITHUB_REF_NAME } else { "" }
+          $cargo = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ($raw -eq "") { $raw = "v$cargo" }
+          $ver = $raw.TrimStart('v', 'V')
+          if ($ver -ne $cargo) {
+            throw "Tag $raw does not match Cargo.toml version $cargo. Bump Cargo.toml before tagging."
+          }
+          "tag=$raw" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Format, Clippy, and Test
         shell: pwsh
@@ -49,26 +64,16 @@ jobs:
           .\target\release\bettertaskbar.exe --version
           .\target\release\bettertaskbar.exe --health
 
-      - name: Resolve version strings
-        id: ver
-        shell: pwsh
-        run: |
-          $raw = if ("${{ inputs.tag_name }}" -ne "") { "${{ inputs.tag_name }}" } elseif ($env:GITHUB_REF_NAME -like "v*") { $env:GITHUB_REF_NAME } else { "v0.1.0" }
-          $ver = $raw.TrimStart('v', 'V')
-          "tag=$raw" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-
-      - name: Package Portable ZIP
+      - name: Package portable ZIP
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist-release | Out-Null
           New-Item -ItemType Directory -Force -Path dist-zip | Out-Null
           Copy-Item .\target\release\bettertaskbar.exe .\dist-release\bettertaskbar.exe
-          Copy-Item .\target\release\bettertaskbar.exe .\dist-zip\bettertaskbar.exe
-          Copy-Item .\README.md .\dist-zip\README.md
-          Compress-Archive -Path .\dist-zip\* -DestinationPath ".\dist-release\BBTaskbar-${{ steps.ver.outputs.tag }}-win64.zip" -Force
+          Copy-Item .\target\release\bettertaskbar.exe, .\README.md, .\LICENSE, .\CHANGELOG.md .\dist-zip\
+          Compress-Archive -Path .\dist-zip\* -DestinationPath ".\dist-release\BBTaskbar-portable-win64.zip" -Force
 
-      - name: Build Inno Setup Installer
+      - name: Build Inno Setup installer
         shell: pwsh
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
@@ -76,7 +81,8 @@ jobs:
             choco install innosetup -y --no-progress
           }
           & $iscc "/DMyAppVersion=${{ steps.ver.outputs.version }}" "packaging\inno\bbtaskbar.iss"
-          Copy-Item "packaging\inno\Output\BBTaskbar-Setup-${{ steps.ver.outputs.version }}-x64.exe" ".\dist-release\"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          Copy-Item "packaging\inno\Output\BBTaskbar-Setup-x64.exe" ".\dist-release\"
 
       - name: Generate SHA256SUMS.txt
         shell: pwsh
@@ -88,13 +94,38 @@ jobs:
           $lines | Set-Content -Path ".\dist-release\SHA256SUMS.txt" -Encoding ASCII
           Get-Content ".\dist-release\SHA256SUMS.txt"
 
+      - name: Generate WinGet manifests
+        shell: pwsh
+        run: |
+          $sha = (Get-FileHash .\dist-release\BBTaskbar-Setup-x64.exe -Algorithm SHA256).Hash
+          .\scripts\update-winget-manifests.ps1 -Version "${{ steps.ver.outputs.version }}" -InstallerSha256 $sha
+          Compress-Archive -Path .\packaging\winget\*.yaml -DestinationPath ".\dist-release\winget-manifests-${{ steps.ver.outputs.tag }}.zip" -Force
+
+      - name: Extract release notes from CHANGELOG.md
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.ver.outputs.version }}"
+          $text = Get-Content CHANGELOG.md -Raw
+          $m = [regex]::Match($text, "(?ms)^## \[$([regex]::Escape($ver))\][^\n]*\n(.*?)(?=^## \[|\z)")
+          $body = if ($m.Success) { $m.Groups[1].Value.Trim() } else { "See CHANGELOG.md." }
+          $body += "`n`n---`n**Install:** ``BBTaskbar-Setup-x64.exe`` (per-user, no admin) or the portable zip. Builds are not code-signed yet; verify with ``SHA256SUMS.txt``. If the Windows taskbar ever goes missing, run *Restore Windows Taskbar* from the Start menu."
+          Set-Content -Path release-notes.md -Value $body -Encoding UTF8
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: bbtaskbar-${{ steps.ver.outputs.tag }}
+          path: dist-release/
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
+          name: BBTaskbar ${{ steps.ver.outputs.tag }}
+          body_path: release-notes.md
           files: |
             dist-release/bettertaskbar.exe
-            dist-release/BBTaskbar-*-win64.zip
-            dist-release/BBTaskbar-Setup-*-x64.exe
+            dist-release/BBTaskbar-portable-win64.zip
+            dist-release/BBTaskbar-Setup-x64.exe
             dist-release/SHA256SUMS.txt
-          generate_release_notes: true
+            dist-release/winget-manifests-*.zip

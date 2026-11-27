@@ -8,7 +8,7 @@ PackageName: BetterBetterTaskBar (BBTaskbar)
 PackageUrl: https://github.com/f0rknturkoglu/BetterBetterTaskbar
 License: MIT
 LicenseUrl: https://github.com/f0rknturkoglu/BetterBetterTaskbar/blob/main/LICENSE
-ShortDescription: Ultra-lightweight native Rust + Direct2D floating dock, taskbar replacement, Dynamic Island, and Fluent 2 flyouts for Windows 10 & 11.
+ShortDescription: Native Rust + Direct2D dock and taskbar replacement with Dynamic Island, flyouts, widgets and a GPU liquid glass surface for Windows 10 & 11.
 Tags:
   - taskbar
   - dock
@@ -16,6 +16,8 @@ Tags:
   - dynamic-island
   - direct2d
   - rust
+  - liquid-glass
+Moniker: bbtaskbar
 ReleaseNotesUrl: https://github.com/f0rknturkoglu/BetterBetterTaskbar/releases/tag/v0.1.0
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0

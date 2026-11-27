@@ -99,7 +99,7 @@ fn smart_command_parses_english_turkish_math_web_and_run() {
 
 #[test]
 fn productivity_stores_calendar_sunrise_and_unread_badges() {
-    let dir = std::env::temp_dir().join("bt_lumabar_test_suite");
+    let dir = std::env::temp_dir().join("bt_feature_test_suite");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
@@ -157,7 +157,7 @@ fn automations_dynamic_surface_and_50_widgets_with_12_themes() {
     assert!(triggers.contains(&AutomationTrigger::SetFocusMode(true)));
     assert_eq!(AutomationEngine::poll_multiplier(&cfg, true), 3);
 
-    // Dynamic Surface evaluation (TranslucentTB / Seelen style)
+    // Dynamic Surface evaluation (per-state surface matrix)
     assert_eq!(
         evaluate_dynamic_surface_state(&[], 0, false),
         DynamicSurfaceState::Desktop
@@ -687,7 +687,7 @@ fn clear_surface_mode_resolves_fully_transparent_and_localized() {
     assert_eq!(parsed_clear, SurfaceBackground::None);
 
     let loc = Localization::new("tr-TR");
-    assert_eq!(loc.get("SurfaceClear"), "Tamamen Şeffaf (TranslucentTB)");
+    assert_eq!(loc.get("SurfaceClear"), "Tamamen Şeffaf");
 }
 
 #[test]
@@ -961,4 +961,114 @@ fn liquid_glass_sdf_refraction_and_dual_bar_metrics() {
         rgba.extend_from_slice(&[24, 130, 246, 255]);
     }
     assert!(extract_vibrant_accent_from_rgba(&rgba, 4, 4).is_some());
+}
+
+#[test]
+fn liquid_glass_wallpaper_layout_blur_and_bevel_profile() {
+    use bettertaskbar::render::liquid_glass::{
+        box_blur_rgba, compute_sdf_refraction_uv, sd_rounded_box, wallpaper_display_rect,
+        WallpaperFit,
+    };
+
+    // Fill covers the monitor and crops the overflow symmetrically.
+    let mon = (0.0, 0.0, 1920.0, 1080.0);
+    let (x, y, w, h) = wallpaper_display_rect(WallpaperFit::Fill, (1000, 1000), mon, mon);
+    assert!((w - 1920.0).abs() < 0.01 && (h - 1920.0).abs() < 0.01);
+    assert!((x - 0.0).abs() < 0.01 && (y + 420.0).abs() < 0.01);
+    // Fit letterboxes instead.
+    let (_, fy, fw, fh) = wallpaper_display_rect(WallpaperFit::Fit, (3840, 1600), mon, mon);
+    assert!((fw - 1920.0).abs() < 0.01 && (fh - 800.0).abs() < 0.01 && fy > 0.0);
+    // Span uses the virtual screen, not the monitor.
+    let virt = (0.0, 0.0, 3840.0, 1080.0);
+    let (_, _, sw, _) = wallpaper_display_rect(WallpaperFit::Span, (3840, 1080), mon, virt);
+    assert!((sw - 3840.0).abs() < 0.01);
+    assert_eq!(WallpaperFit::from_registry(10, false), WallpaperFit::Fill);
+    assert_eq!(WallpaperFit::from_registry(6, false), WallpaperFit::Fit);
+    assert_eq!(WallpaperFit::from_registry(0, true), WallpaperFit::Tile);
+    assert_eq!(WallpaperFit::from_dwpos(5), WallpaperFit::Span);
+
+    // Box blur keeps flat colour flat and softens a hard edge.
+    let (bw, bh) = (16usize, 4usize);
+    let mut img = vec![0u8; bw * bh * 4];
+    for y in 0..bh {
+        for x in 0..bw {
+            let v = if x < bw / 2 { 0 } else { 255 };
+            img[(y * bw + x) * 4..(y * bw + x) * 4 + 4].copy_from_slice(&[v, v, v, 255]);
+        }
+    }
+    box_blur_rgba(&mut img, bw, bh, 2);
+    let at = |x: usize| img[(bw + x) * 4];
+    assert_eq!(at(0), 0);
+    assert_eq!(at(bw - 1), 255);
+    assert!(at(bw / 2 - 1) > 0 && at(bw / 2) < 255);
+    assert_eq!(img[3], 255);
+
+    // SDF sign and arc lens: flat face untouched, rim mirrors content from further in.
+    assert!(sd_rounded_box((0.0, 0.0), (100.0, 30.0), 20.0) < 0.0);
+    assert!(sd_rounded_box((120.0, 0.0), (100.0, 30.0), 20.0) > 0.0);
+    let body = compute_sdf_refraction_uv((0.5, 0.5), (900.0, 70.0), 24.0, 0.6);
+    assert!((body.0 - 0.5).abs() < 1e-4 && (body.1 - 0.5).abs() < 1e-4);
+    let rim = compute_sdf_refraction_uv((0.5, 0.03), (900.0, 70.0), 24.0, 0.6);
+    assert!(
+        rim.1 > 0.2,
+        "top rim should sample from well inside the glass: {rim:?}"
+    );
+
+    // macOS's measured lens (A = r, H = r/2): the source distance from the edge,
+    // d + shift(d), folds from ~r at the rim to a minimum and is identity past r/2.
+    use bettertaskbar::render::liquid_glass::{
+        arc_lens_shift, glass_tone, lens_amount, lens_depth,
+    };
+    let r = 27.0;
+    let (a, depth) = (lens_amount(r, 0.6), lens_depth(r));
+    assert!((arc_lens_shift(0.0, a, depth) - 1.01 * r).abs() < 1e-3);
+    assert!(arc_lens_shift(depth, a, depth).abs() < 1e-4);
+    let src = |d: f32| d + arc_lens_shift(d, a, depth);
+    assert!(src(0.0) > src(4.0) && src(4.0) > src(7.0) - 0.6 && src(12.0) > src(7.0));
+    // Tone under white glyphs: black lifts to ~32, white is capped (155), no inversion.
+    assert!((glass_tone(0.0, true) * 255.0 - 30.0).abs() < 0.5);
+    assert!((glass_tone(1.0, true) * 255.0 - 155.0).abs() < 0.5);
+    assert!(glass_tone(0.5, true) > glass_tone(0.25, true));
+    assert!(glass_tone(0.0, false) > glass_tone(0.0, true));
+}
+
+#[test]
+fn disconnected_bluetooth_headphones_drop_their_stale_battery_level() {
+    use bettertaskbar::hardware::bluetooth_devices::BtDevice;
+    use bettertaskbar::hardware::wireless_battery::battery_node_is_connected;
+    let paired = vec![
+        BtDevice::named("soundcore Q30", false),
+        BtDevice::named("MX Master 3S", true),
+    ];
+    // Paired but disconnected: Windows still reports yesterday's level; hide it.
+    assert!(!battery_node_is_connected("soundcore Q30", &paired));
+    assert!(battery_node_is_connected("MX Master 3S", &paired));
+    // BLE peripherals are not in the classic list; their node vanishes on its own.
+    assert!(battery_node_is_connected("Pixel Buds Pro", &paired));
+    let reconnected = vec![BtDevice::named("soundcore Q30", true)];
+    assert!(battery_node_is_connected("soundcore Q30", &reconnected));
+}
+
+#[test]
+fn liquid_glass_untouched_v01_defaults_migrate_to_retuned_shader() {
+    let mut s = AppSettings {
+        liquid_glass_refraction: 0.35,
+        liquid_glass_dispersion: 0.25,
+        ..Default::default()
+    };
+    s.validate();
+    assert!((s.liquid_glass_refraction - 0.6).abs() < 1e-6);
+    assert!(s.liquid_glass_dispersion.abs() < 1e-6);
+    assert!((s.liquid_glass_frost - 0.15).abs() < 1e-6);
+
+    // A value the user picked with the new sliders is left alone.
+    let mut t = AppSettings {
+        liquid_glass_refraction: 0.35,
+        liquid_glass_dispersion: 0.8,
+        liquid_glass_frost: 2.0,
+        ..Default::default()
+    };
+    t.validate();
+    assert!((t.liquid_glass_refraction - 0.35).abs() < 1e-6);
+    assert!((t.liquid_glass_frost - 1.0).abs() < 1e-6);
 }
