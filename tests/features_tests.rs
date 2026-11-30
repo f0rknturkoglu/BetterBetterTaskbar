@@ -1060,7 +1060,7 @@ fn liquid_glass_untouched_v01_defaults_migrate_to_retuned_shader() {
     s.validate();
     assert!((s.liquid_glass_refraction - 0.6).abs() < 1e-6);
     assert!(s.liquid_glass_dispersion.abs() < 1e-6);
-    assert!((s.liquid_glass_frost - 0.15).abs() < 1e-6);
+    assert!((s.liquid_glass_frost - 0.06).abs() < 1e-6);
 
     // A value the user picked with the new sliders is left alone.
     let mut t = AppSettings {
@@ -1072,4 +1072,62 @@ fn liquid_glass_untouched_v01_defaults_migrate_to_retuned_shader() {
     t.validate();
     assert!((t.liquid_glass_refraction - 0.35).abs() < 1e-6);
     assert!((t.liquid_glass_frost - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn liquid_glass_untouched_frost_migrates_once_and_chosen_values_stay() {
+    use bettertaskbar::config::{LIQUID_GLASS_DEFAULT_FROST, LIQUID_GLASS_TUNING};
+    let load = |json: &str| {
+        let mut s: AppSettings = serde_json::from_str(json).unwrap();
+        s.validate();
+        s
+    };
+    // A file from before the marker with the old untouched defaults: clearer glass.
+    let old = load(
+        r#"{"liquid_glass_refraction":0.6,"liquid_glass_dispersion":0.0,"liquid_glass_frost":0.15}"#,
+    );
+    assert!((old.liquid_glass_frost - LIQUID_GLASS_DEFAULT_FROST).abs() < 1e-6);
+    assert_eq!(old.liquid_glass_tuning, LIQUID_GLASS_TUNING);
+
+    // Values the user picked are kept (only the marker is added).
+    let chosen = load(
+        r#"{"liquid_glass_refraction":0.8,"liquid_glass_dispersion":0.0,"liquid_glass_frost":0.15}"#,
+    );
+    assert!((chosen.liquid_glass_frost - 0.15).abs() < 1e-6);
+    assert!((chosen.liquid_glass_refraction - 0.8).abs() < 1e-6);
+    let chosen_frost = load(r#"{"liquid_glass_frost":0.4}"#);
+    assert!((chosen_frost.liquid_glass_frost - 0.4).abs() < 1e-6);
+
+    // Once migrated, choosing 15 % frost again is respected.
+    let again = load(&format!(
+        r#"{{"liquid_glass_frost":0.15,"liquid_glass_tuning":{LIQUID_GLASS_TUNING}}}"#
+    ));
+    assert!((again.liquid_glass_frost - 0.15).abs() < 1e-6);
+
+    // Fresh installs start on the current tuning.
+    let fresh = AppSettings::default();
+    assert!((fresh.liquid_glass_frost - LIQUID_GLASS_DEFAULT_FROST).abs() < 1e-6);
+    assert_eq!(fresh.liquid_glass_tuning, LIQUID_GLASS_TUNING);
+}
+
+#[test]
+fn liquid_glass_tone_is_full_only_where_glyphs_need_it() {
+    use bettertaskbar::render::liquid_glass::{
+        dock_glass_tint, glass_tone_strength, GlassAdapt, DOCK_GLASS_TONE_DARK,
+        DOCK_GLASS_TONE_LIGHT,
+    };
+    // White glyphs: a bright page gets the whole cap, a dark page keeps its depth.
+    assert!((glass_tone_strength(1.0, true, DOCK_GLASS_TONE_DARK) - 1.0).abs() < 1e-6);
+    let dark_floor = glass_tone_strength(0.0, true, DOCK_GLASS_TONE_DARK);
+    assert!((dark_floor - DOCK_GLASS_TONE_DARK).abs() < 1e-6);
+    // Dark glyphs: the mirror image.
+    assert!((glass_tone_strength(0.0, false, DOCK_GLASS_TONE_LIGHT) - 1.0).abs() < 1e-6);
+    let light_floor = glass_tone_strength(1.0, false, DOCK_GLASS_TONE_LIGHT);
+    assert!((light_floor - DOCK_GLASS_TONE_LIGHT).abs() < 1e-6);
+    assert!(glass_tone_strength(0.7, true, 0.5) > glass_tone_strength(0.3, true, 0.5));
+    // The dock's tint stays a whisper so the wallpaper shows through.
+    assert!(dock_glass_tint(true, 1.0)[3] <= 0.02);
+    assert!(dock_glass_tint(false, 1.0)[3] <= 0.05);
+    assert_eq!(GlassAdapt::dock(true), GlassAdapt::Dark(DOCK_GLASS_TONE_DARK));
+    assert_eq!(GlassAdapt::dock(false), GlassAdapt::Light(DOCK_GLASS_TONE_LIGHT));
 }

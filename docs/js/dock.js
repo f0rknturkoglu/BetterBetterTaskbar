@@ -29,12 +29,12 @@ export const THEMES = {
   dark: {
     text: "#F3F6FC", text2: "#A8B2C5", card: "rgba(255,255,255,0.133)", cardHover: "rgba(255,255,255,0.204)",
     accent: "#60A5FA", track: "rgba(168,178,197,0.22)", green: "#34D399", red: "#F87171",
-    glass: { adapt: 1, adaptTarget: 1, saturation: 1.12, tint: [1, 1, 1, 0.0] },
+    glass: { adapt: 1, adaptTarget: 0.55, saturation: 1.12, tint: [1, 1, 1, 0.014] },
   },
   light: {
     text: "#121826", text2: "#526077", card: "rgba(255,255,255,0.333)", cardHover: "rgba(255,255,255,0.533)",
     accent: "#2563EB", track: "rgba(82,96,119,0.22)", green: "#16A34A", red: "#DC2626",
-    glass: { adapt: 2, adaptTarget: 1, saturation: 1.12, tint: [1, 1, 1, 0.05] },
+    glass: { adapt: 2, adaptTarget: 0.45, saturation: 1.12, tint: [1, 1, 1, 0.037] },
   },
 };
 

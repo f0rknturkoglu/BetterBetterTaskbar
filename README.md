@@ -74,14 +74,16 @@ macOS 26's own Liquid Glass ([emribilemir/liquid-glass-research](https://github.
   the curve fitted to Apple's glass. The outermost pixels mirror content from deep inside; no light comes from outside.
 - **Smooth rim** — where the arc squeezes the wallpaper, four taps along the normal average each pixel's footprint, so
   the fold stays smooth instead of stair-stepping.
-- **macOS's tone, no grey veil** — luminance follows the shape of the measured curve (macOS: black → 32,
+- **macOS's tone, see-through** — luminance follows the shape of the measured curve (macOS: black → 32,
   white → 185; capped at 155 here under white glyphs, which macOS would recolour instead; the mirrored lift under dark
-  glyphs) while colour keeps its hue with a small gain. A darken halo (`min(page, blur)`
-  at 70 %) dims bright fine detail so text stays readable.
+  glyphs) while colour keeps its hue with a small gain. The tone is applied in full only where the wallpaper would
+  fight the glyphs (bright areas under white text, dark areas under dark text) and at about half strength elsewhere and
+  over the lens rim, so the wallpaper and its refraction show through. A darken halo (`min(page, blur)`, 45 % on the
+  face, 25 % at the rim) dims bright fine detail so text stays readable.
 - **Edge read, highlight, hairline** — the outermost pixels pick up the wallpaper just outside the glass; a highlight
   runs along the top and bottom edges only (`|n_y|^3.5`); a one-pixel dark hairline sits just outside the round ends
   (`|n_x|^3`).
-- **Optional** — Frost (0 = macOS's focused, nearly clear look; 1 = the diffuse background-window look) and
+- **Optional** — Frost (default 6 %; 0 = macOS's focused, fully clear look; 1 = the diffuse background-window look) and
   Dispersion (macOS shows none; confined to the rim here).
 - **Accurate backdrop** — the wallpaper for the bar's monitor is resolved through `IDesktopWallpaper`
   (per-monitor images, fill / fit / stretch / center / tile / span, background colour) and decoded once on a worker thread.
@@ -95,7 +97,7 @@ Tune it under **Appearance & Surfaces** (Refraction, Dispersion and Frost slider
 image without touching your desktop:
 
 ```powershell
-bettertaskbar.exe --liquid-glass-preview glass.png --backdrop wallpaper.jpg --frost 0.15 --refraction 0.6 --theme dark
+bettertaskbar.exe --liquid-glass-preview glass.png --backdrop wallpaper.jpg --frost 0.06 --refraction 0.6 --theme dark
 ```
 
 The website's Liquid Glass lab runs a line-for-line WebGL port of the same shader.

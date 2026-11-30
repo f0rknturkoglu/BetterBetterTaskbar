@@ -9174,16 +9174,7 @@ unsafe fn render_liquid_glass_pills(
     // "Dock Surface Opacity" only adds a whisper of luminous white on top of macOS's
     // luminance tone: liquid glass never gets a dark veil.
     let amount = st.settings.dock_surface.opacity.clamp(0.0, 1.0) as f32;
-    let tint = [
-        1.0,
-        1.0,
-        1.0,
-        if dark {
-            0.03 * amount
-        } else {
-            0.02 + 0.06 * amount
-        },
-    ];
+    let tint = crate::render::liquid_glass::dock_glass_tint(dark, amount);
     st.liquid_glass_cache.truncate(pills.len());
     let mut out = Vec::with_capacity(pills.len());
     for (i, pill) in pills.iter().enumerate() {
@@ -9200,16 +9191,11 @@ unsafe fn render_liquid_glass_pills(
             dispersion,
             frost,
             specular: 1.0,
-            // macOS's glass boosts colour slightly (1.05 on the player, 1.15 on buttons).
-            saturation: 1.12,
+            saturation: crate::render::liquid_glass::DOCK_GLASS_SATURATION,
             tint,
             cursor: None,
             // macOS's measured luminance tone keeps glyphs legible (hue kept, no veil).
-            adapt: if dark {
-                GlassAdapt::Dark(1.0)
-            } else {
-                GlassAdapt::Light(1.0)
-            },
+            adapt: GlassAdapt::dock(dark),
         };
         let fresh = st
             .liquid_glass_cache

@@ -791,6 +791,11 @@ impl Default for DockProfile {
     }
 }
 
+/// Default Liquid Glass frost: a hint of diffusion, clear enough for the lens to show.
+pub const LIQUID_GLASS_DEFAULT_FROST: f32 = 0.06;
+/// Current Liquid Glass defaults generation (see `AppSettings::liquid_glass_tuning`).
+pub const LIQUID_GLASS_TUNING: u32 = 2;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AppSettings {
@@ -1055,6 +1060,10 @@ pub struct AppSettings {
     pub liquid_glass_dispersion: f32,
     /// Frosted blur mixed into the glass body (0 = crystal clear, 1 = fully frosted).
     pub liquid_glass_frost: f32,
+    /// Which Liquid Glass defaults this file has been migrated to. Missing in older
+    /// files (= 0), so their untouched defaults can move to the current tuning once.
+    #[serde(default)]
+    pub liquid_glass_tuning: u32,
     pub top_bar: TopBarConfig,
     pub accent_source: AccentColorSource,
     pub genie_minimize_enabled: bool,
@@ -1331,7 +1340,8 @@ impl Default for AppSettings {
             surface_state_matrix: SurfaceStateMatrix::default(),
             liquid_glass_refraction: 0.6,
             liquid_glass_dispersion: 0.0,
-            liquid_glass_frost: 0.15,
+            liquid_glass_frost: LIQUID_GLASS_DEFAULT_FROST,
+            liquid_glass_tuning: LIQUID_GLASS_TUNING,
             top_bar: TopBarConfig::default(),
             accent_source: AccentColorSource::ThemeDefault,
             genie_minimize_enabled: true,
@@ -1405,16 +1415,24 @@ impl AppSettings {
         // v0.1 shipped these without any UI (and a pre-release build used 0.6 / 0.5 /
         // 0.25), so those exact values can only mean "untouched": move them to the
         // macOS-fitted shader's defaults (A = r, no dispersion, a touch of frost).
-        let untouched_v01 = (self.liquid_glass_refraction - 0.35).abs() < 1e-6
-            && (self.liquid_glass_dispersion - 0.25).abs() < 1e-6;
-        let untouched_pre = (self.liquid_glass_refraction - 0.6).abs() < 1e-6
-            && (self.liquid_glass_dispersion - 0.5).abs() < 1e-6
-            && (self.liquid_glass_frost - 0.25).abs() < 1e-6;
-        if untouched_v01 || untouched_pre {
+        let same = |a: f32, b: f32| (a - b).abs() < 1e-6;
+        let untouched_v01 = same(self.liquid_glass_refraction, 0.35)
+            && same(self.liquid_glass_dispersion, 0.25);
+        let untouched_pre = same(self.liquid_glass_refraction, 0.6)
+            && same(self.liquid_glass_dispersion, 0.5)
+            && same(self.liquid_glass_frost, 0.25);
+        // Tuning 1 (files without the marker) defaulted to frost 0.15, which hid the
+        // refraction; untouched files move to the clearer glass once, chosen values stay.
+        let untouched_t1 = self.liquid_glass_tuning < 2
+            && same(self.liquid_glass_refraction, 0.6)
+            && same(self.liquid_glass_dispersion, 0.0)
+            && same(self.liquid_glass_frost, 0.15);
+        if untouched_v01 || untouched_pre || untouched_t1 {
             self.liquid_glass_refraction = 0.6;
             self.liquid_glass_dispersion = 0.0;
-            self.liquid_glass_frost = 0.15;
+            self.liquid_glass_frost = LIQUID_GLASS_DEFAULT_FROST;
         }
+        self.liquid_glass_tuning = self.liquid_glass_tuning.max(LIQUID_GLASS_TUNING);
         self.liquid_glass_refraction = self.liquid_glass_refraction.clamp(0.0, 1.0);
         self.liquid_glass_dispersion = self.liquid_glass_dispersion.clamp(0.0, 1.0);
         self.liquid_glass_frost = self.liquid_glass_frost.clamp(0.0, 1.0);

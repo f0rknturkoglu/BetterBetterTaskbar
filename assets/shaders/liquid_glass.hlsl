@@ -12,9 +12,11 @@
 //                    average the pixel's footprint, so the rim is smooth, not stair-stepped.
 //   * luminance tone – dark UI: macOS's curve (black -> 32, white -> 185) capped lower
 //                    (30 / 155) for white glyphs, hue kept, small colour gain; light UI:
-//                    the mirrored lift. Not a grey veil.
-//   * darken halo  – min(page, wide blur) at 70 %: bright fine detail dims towards darker
-//                    surroundings, blacks stay. Keeps glyphs legible over busy wallpapers.
+//                    the mirrored lift. Applied in full only where the page would fight
+//                    the glyphs, at u_adapt_target elsewhere and halved over the lens, so
+//                    the wallpaper and its refraction show through. Not a grey veil.
+//   * darken halo  – min(page, wide blur), 45 % on the face easing to 25 % at the rim:
+//                    bright fine detail dims, blacks stay, the bent rim keeps its detail.
 //   * edge read    – the outermost pixels pick up the page just outside the glass,
 //                    blurred, and right under them, like macOS's glass.
 //   * highlight    – along the top and bottom edges only (|n_y|^3.5), ~13 % towards 2x
@@ -109,6 +111,14 @@ float toneOf(float l, float mode)
     return (80.0 + 168.0 * pow(l, 0.80)) / 255.0;
 }
 
+// How much of the tone a pixel of luminance `l` gets: 1 where it would fight the glyphs,
+// `target` where it would not.
+float toneStrength(float l, float mode, float target)
+{
+    float risk = mode < 1.5 ? saturate(l) : 1.0 - saturate(l);
+    return lerp(saturate(target), 1.0, risk);
+}
+
 float4 ps_main(VSOut input) : SV_TARGET
 {
     float2 frag = input.pos.xy;
@@ -167,10 +177,11 @@ float4 ps_main(VSOut input) : SV_TARGET
     // Face: nearly clear; frost adds the diffuse look of an unfocused macOS window.
     float3 col = lerp(sharp, frosted, u_frost * 0.85);
 
-    // Darken halo (stronger towards the rim).
+    // Darken halo: dims bright fine detail behind the glyphs on the face, eased over the
+    // lens so the bent wallpaper keeps its detail.
     float rimFade = 1.0 - smoothstep(0.0, H * 0.9, d);
     float3 dk = min(col, frosted);
-    col = lerp(col, dk, 0.70 + 0.18 * rimFade);
+    col = lerp(col, dk, 0.45 - 0.20 * rimFade);
 
     // Edge read: the outermost pixels see the page beyond the edge (blurred) and under them.
     float edgeW = 1.0 - smoothstep(0.0, 2.1, d);
@@ -182,7 +193,12 @@ float4 ps_main(VSOut input) : SV_TARGET
     float l = dot(col, LUMA);
     if (u_adapt > 0.5)
     {
-        float tl = lerp(l, toneOf(l, u_adapt), saturate(u_adapt_target));
+        // Legibility-weighted: the tone is applied in full only where the page would fight
+        // the glyphs (bright page under white glyphs, dark page under dark glyphs) and only
+        // at u_adapt_target elsewhere, so the wallpaper shows through. Halved over the lens
+        // rim so the refraction keeps the wallpaper's own contrast.
+        float toneK = toneStrength(l, u_adapt, u_adapt_target) * lerp(1.0, 0.5, rimW);
+        float tl = lerp(l, toneOf(l, u_adapt), toneK);
         col = (col - l) * u_saturation + tl;
     }
     else

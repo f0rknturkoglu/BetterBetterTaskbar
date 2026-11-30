@@ -114,6 +114,38 @@ pub fn glass_tone(l: f32, dark: bool) -> f32 {
     }
 }
 
+/// Colour gain the dock applies to the glass (macOS: 1.05 on the player, 1.15 on buttons).
+pub const DOCK_GLASS_SATURATION: f32 = 1.12;
+
+/// White tint the dock mixes over the glass for "Dock Surface Opacity" `amount` (0..1).
+/// Liquid glass never gets a dark veil; this is only a whisper of luminous white.
+/// Kept low so the wallpaper (and the lens bending it) shows through the glass.
+pub fn dock_glass_tint(dark: bool, amount: f32) -> [f32; 4] {
+    let amount = amount.clamp(0.0, 1.0);
+    let a = if dark {
+        0.015 * amount
+    } else {
+        0.01 + 0.03 * amount
+    };
+    [1.0, 1.0, 1.0, a]
+}
+
+/// Strength of the luminance tone under light glyphs (dark UI). Below 1 the glass keeps
+/// more of the wallpaper's own contrast; the shader eases it further over the lens rim.
+pub const DOCK_GLASS_TONE_DARK: f32 = 0.55;
+/// Strength of the lifted tone under dark glyphs (light UI).
+pub const DOCK_GLASS_TONE_LIGHT: f32 = 0.45;
+
+/// Share of [`glass_tone`] a pixel of luminance `l` receives (shader `toneStrength`): all
+/// of it where the page would fight the glyphs (bright under light glyphs, dark under dark
+/// glyphs), `target` where it would not, so the wallpaper shows through the glass.
+pub fn glass_tone_strength(l: f32, dark: bool, target: f32) -> f32 {
+    let l = l.clamp(0.0, 1.0);
+    let risk = if dark { l } else { 1.0 - l };
+    let t = target.clamp(0.0, 1.0);
+    t + (1.0 - t) * risk
+}
+
 /// Windows wallpaper layout (`DESKTOP_WALLPAPER_POSITION`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WallpaperFit {
@@ -515,7 +547,10 @@ pub struct PreviewOptions {
     pub refraction: f32,
     pub dispersion: f32,
     pub frost: f32,
+    /// Tint for `adapt: Off`; a themed preview uses the dock's own tint instead.
     pub tint: [f32; 4],
+    /// "Dock Surface Opacity" used for the dock tint of a themed preview (0..1).
+    pub surface_opacity: f32,
     /// Pointer position relative to the bar's top-left corner.
     pub cursor: Option<(f32, f32)>,
     pub adapt: GlassAdapt,
@@ -530,8 +565,9 @@ impl Default for PreviewOptions {
             radius: 26.0,
             refraction: 0.6,
             dispersion: 0.0,
-            frost: 0.15,
+            frost: crate::config::settings::LIQUID_GLASS_DEFAULT_FROST,
             tint: [1.0, 1.0, 1.0, 0.04],
+            surface_opacity: 0.9,
             cursor: None,
             adapt: GlassAdapt::Off,
         }
@@ -602,6 +638,18 @@ pub fn render_preview_png(out: &std::path::Path, opt: &PreviewOptions) -> Result
         bw as f32,
         bh as f32,
     );
+    // A themed preview uses exactly the dock's tint and colour gain.
+    let (tint, saturation) = match opt.adapt {
+        GlassAdapt::Off => (opt.tint, 1.1),
+        GlassAdapt::Dark(_) => (
+            dock_glass_tint(true, opt.surface_opacity),
+            DOCK_GLASS_SATURATION,
+        ),
+        GlassAdapt::Light(_) => (
+            dock_glass_tint(false, opt.surface_opacity),
+            DOCK_GLASS_SATURATION,
+        ),
+    };
     let glass = engine
         .render(&GlassParams {
             rect,
@@ -610,8 +658,8 @@ pub fn render_preview_png(out: &std::path::Path, opt: &PreviewOptions) -> Result
             dispersion: opt.dispersion,
             frost: opt.frost,
             specular: 1.0,
-            saturation: 1.1,
-            tint: opt.tint,
+            saturation,
+            tint,
             cursor: opt.cursor.map(|(x, y)| (rect.0 + x, rect.1 + y)),
             adapt: opt.adapt,
         })
@@ -677,6 +725,17 @@ pub enum GlassAdapt {
     Dark(f32),
     /// Dark text/icons: the mirrored light tone at this strength (0..1).
     Light(f32),
+}
+
+impl GlassAdapt {
+    /// The adaptation the dock uses for a dark (`true`) or light UI.
+    pub fn dock(dark: bool) -> Self {
+        if dark {
+            Self::Dark(DOCK_GLASS_TONE_DARK)
+        } else {
+            Self::Light(DOCK_GLASS_TONE_LIGHT)
+        }
+    }
 }
 
 /// Inputs for one glass surface, all in physical screen pixels.

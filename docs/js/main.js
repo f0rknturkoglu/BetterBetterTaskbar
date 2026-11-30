@@ -490,7 +490,7 @@ const labCanvas = $("#lab-canvas");
 const lab = new GlassScene(labCanvas, { maxDpr: 2 });
 if (!lab.ok) labWrap.classList.add("no-gl");
 lab.sunY = 0.47;
-lab.set({ ...PRESETS.default, adapt: 1, adaptTarget: 1, saturation: 1.12, tint: [1, 1, 1, 0.0] });
+lab.set({ ...PRESETS.default, adapt: 1, adaptTarget: 0.55, saturation: 1.12, tint: [1, 1, 1, 0.014] });
 const cap = { cx: 0.5, cy: 0.66 };
 const labHandle = $("#lab-handle");
 let labGlassOn = true;

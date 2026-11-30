@@ -184,6 +184,12 @@ float toneOf(float l, float mode) {
   return (80.0 + 168.0 * pow(l, 0.80)) / 255.0;
 }
 
+// Full tone only where the page would fight the glyphs; `target` elsewhere.
+float toneStrength(float l, float mode, float target) {
+  float risk = mode < 1.5 ? clamp(l, 0.0, 1.0) : 1.0 - clamp(l, 0.0, 1.0);
+  return mix(clamp(target, 0.0, 1.0), 1.0, risk);
+}
+
 void main() {
   vec2 frag = vec2(gl_FragCoord.x, u_res.y - gl_FragCoord.y);
   vec3 bg = scene(frag);
@@ -235,9 +241,9 @@ void main() {
 
   vec3 col = mix(sharp, frosted, u_frost * 0.85);
 
-  // Darken halo: bright fine detail dims towards darker surroundings; blacks stay.
+  // Darken halo on the face, eased over the lens so the bent wallpaper keeps its detail.
   float rimFade = 1.0 - smoothstep(0.0, H * 0.9, d);
-  col = mix(col, min(col, frosted), 0.70 + 0.18 * rimFade);
+  col = mix(col, min(col, frosted), 0.45 - 0.20 * rimFade);
 
   // Edge read: the outermost pixels see the page beyond the edge (blurred) and under them.
   float edgeW = 1.0 - smoothstep(0.0, 2.1 * u_dpr, d);
@@ -249,7 +255,8 @@ void main() {
 
   // macOS's luminance tone with a small colour gain; hue kept, no veil.
   float l = dot(col, LUMA);
-  float tl = u_adapt > 0.5 ? mix(l, toneOf(l, u_adapt), clamp(u_adaptTarget, 0.0, 1.0)) : l;
+  float toneK = toneStrength(l, u_adapt, u_adaptTarget) * mix(1.0, 0.5, rimW);
+  float tl = u_adapt > 0.5 ? mix(l, toneOf(l, u_adapt), toneK) : l;
   col = max((col - l) * u_saturation + tl, 0.0);
   col = mix(col, u_tint.rgb, u_tint.a);
 
@@ -264,7 +271,7 @@ void main() {
 `;
 
 export const PRESETS = {
-  default: { refraction: 0.6, dispersion: 0.0, frost: 0.15, specular: 1.0 },
+  default: { refraction: 0.6, dispersion: 0.0, frost: 0.06, specular: 1.0 },
   clear: { refraction: 0.6, dispersion: 0.0, frost: 0.0, specular: 1.0 },
   frosted: { refraction: 0.5, dispersion: 0.0, frost: 0.9, specular: 0.85 },
   prism: { refraction: 0.95, dispersion: 1.0, frost: 0.05, specular: 1.0 },
@@ -279,7 +286,7 @@ export class GlassScene {
   constructor(canvas, { maxDpr = 1.75 } = {}) {
     this.canvas = canvas;
     this.maxDpr = maxDpr;
-    this.params = { ...PRESETS.default, saturation: 1.12, tint: [1, 1, 1, 0.0], adapt: 1, adaptTarget: 1 };
+    this.params = { ...PRESETS.default, saturation: 1.12, tint: [1, 1, 1, 0.0], adapt: 1, adaptTarget: 0.55 };
     this.pan = [0, 0]; // wallpaper drag offset, CSS px
     this.glass = null; // {x,y,w,h,radius} in CSS px relative to the canvas
     this.sunY = 0.5;

@@ -76,10 +76,13 @@ fn main() {
         if let Some(f) = val("--frost").and_then(|v| v.parse().ok()) {
             opt.frost = f;
         }
+        if let Some(o) = val("--opacity").and_then(|v| v.parse().ok()) {
+            opt.surface_opacity = o;
+        }
         match val("--theme").as_deref() {
-            Some("dark") => opt.adapt = bettertaskbar::render::liquid_glass::GlassAdapt::Dark(1.0),
+            Some("dark") => opt.adapt = bettertaskbar::render::liquid_glass::GlassAdapt::dock(true),
             Some("light") => {
-                opt.adapt = bettertaskbar::render::liquid_glass::GlassAdapt::Light(1.0)
+                opt.adapt = bettertaskbar::render::liquid_glass::GlassAdapt::dock(false)
             }
             _ => {}
         }
