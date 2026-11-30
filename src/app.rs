@@ -447,6 +447,7 @@ pub fn run_interactive(open_settings_on_start: bool) {
         pinned_tray_items: Vec::new(),
         last_usb_poll: Instant::now() - Duration::from_secs(60),
         last_clip_poll: Instant::now() - Duration::from_secs(60),
+        last_recent_poll: Instant::now() - Duration::from_secs(600),
         last_market_poll: Instant::now() - Duration::from_secs(120),
         last_cal_poll: Instant::now() - Duration::from_secs(600),
         last_volume: -1.0,
@@ -615,6 +616,8 @@ struct AppController {
     pinned_tray_items: Vec<TrayAppItem>,
     last_usb_poll: Instant,
     last_clip_poll: Instant,
+    /// Recent-files tile refresh (the folder is only read while the widget is shown).
+    last_recent_poll: Instant,
     last_market_poll: Instant,
     last_cal_poll: Instant,
     last_volume: f32,
@@ -2863,6 +2866,7 @@ impl AppController {
                 .iter()
                 .map(|&provider| crate::hardware::AiQuotaInfo {
                     provider,
+                    exact: false,
                     configured: false,
                     session_used_pct: 0.0,
                     weekly_used_pct: 0.0,
@@ -3457,6 +3461,13 @@ impl AppController {
                 self.usb_drives = list_removable_usb_drives();
             }
 
+            if self.last_recent_poll.elapsed() >= Duration::from_secs(30 * mult)
+                && self.settings.widgets.iter().any(|w| w == "RecentFiles")
+            {
+                self.last_recent_poll = Instant::now();
+                self.recent_files_cache = crate::platform::shell::list_recent_files(8);
+            }
+
             if self.last_clip_poll.elapsed() >= Duration::from_secs(2 * mult)
                 && self.settings.widgets.iter().any(|w| w == "ClipboardQuick")
             {
@@ -3813,6 +3824,7 @@ impl AppController {
             virtual_desktop_index: self.virtual_desktop_index,
             virtual_desktop_count: self.virtual_desktop_count,
             clipboard_preview: &self.clipboard_preview,
+            recent_files: &self.recent_files_cache,
             audio_sessions: &audio_snap.app_sessions,
             custom_script: &self.custom_script_output,
             custom_widget_outputs: &self.custom_widget_outputs,

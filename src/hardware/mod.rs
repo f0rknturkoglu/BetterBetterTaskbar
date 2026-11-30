@@ -1,3 +1,4 @@
+pub mod ai_live;
 pub mod ai_usage;
 pub mod bluetooth_devices;
 pub mod brightness;

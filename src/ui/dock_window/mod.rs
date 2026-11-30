@@ -305,12 +305,16 @@ pub(super) enum WidgetVisual {
     AiLimits {
         peak_pct: f32,
         active_count: usize,
+        /// Badge code of the busiest provider, for its logo.
+        peak_code: Option<&'static str>,
         top_bars: Vec<(crate::theme::ColorRgba, f32)>,
         tooltip: String,
     },
     AiQuota {
         code: &'static str,
         brand: crate::theme::ColorRgba,
+        /// Only one quota window / pool: draw one full-width bar.
+        single_bar: bool,
         configured: bool,
         pct: f32,
         session_pct: f32,
@@ -327,9 +331,10 @@ pub(super) enum WidgetVisual {
         volume: f32,
         muted: bool,
         mic_muted: bool,
-        bt_device_name: Option<String>,
-        bt_battery_pct: Option<u8>,
         bt_is_low: bool,
+        /// Headphones / earbuds / speaker glyph when a wireless audio device is
+        /// the output, so the tile says *where* the sound goes at a glance.
+        device_glyph: Option<GlyphKind>,
         tooltip: String,
     },
     Microphone {
@@ -589,6 +594,9 @@ pub(super) struct DockState {
     pub(super) media_last_playing: Option<Instant>,
     /// Spectrum is producing data (bars are drawn only then; their space stays).
     pub(super) viz_live: bool,
+    /// Album-art colour (already made readable on this theme) used for the media
+    /// tile's spectrum, progress and play button; `None` = theme accent.
+    pub(super) media_tint: Option<crate::theme::ColorRgba>,
     /// PowerToys.exe for the Hub widget's logo (looked up once).
     pub(super) powertoys_exe: Option<Option<String>>,
     /// Executable name of the current foreground window (for per-app surface rules).
@@ -621,7 +629,40 @@ pub(super) struct LeavingSlot {
 pub(super) const APPEAR_MS: f32 = 240.0;
 pub(super) const LEAVE_MS: f32 = 190.0;
 /// Grace period before an idle media widget hides (pauses between tracks, seeking).
-const MEDIA_IDLE_HIDE_MS: u128 = 6000;
+/// How long a paused track keeps its tile. Long enough that pausing to answer
+/// someone does not collapse the dock under the pointer and re-grow it on play.
+const MEDIA_IDLE_HIDE_MS: u128 = 15_000;
+
+/// Makes an album-art colour usable as an accent on the dock: too-grey covers fall
+/// back to the theme accent, and lightness is pulled into a band that keeps
+/// contrast on a dark or light card.
+pub(super) fn readable_tint(
+    c: crate::theme::ColorRgba,
+    is_dark: bool,
+) -> Option<crate::theme::ColorRgba> {
+    let max = c.r.max(c.g).max(c.b);
+    let min = c.r.min(c.g).min(c.b);
+    if max - min < 0.14 {
+        return None;
+    }
+    let lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    let (lo, hi) = if is_dark { (0.38, 0.80) } else { (0.16, 0.48) };
+    let mix = |t: f32, to: f32| {
+        crate::theme::ColorRgba::new(
+            c.r + (to - c.r) * t,
+            c.g + (to - c.g) * t,
+            c.b + (to - c.b) * t,
+            1.0,
+        )
+    };
+    Some(if lum < lo {
+        mix(((lo - lum) / (1.0 - lum).max(0.01)).clamp(0.0, 1.0), 1.0)
+    } else if lum > hi {
+        mix(((lum - hi) / lum.max(0.01)).clamp(0.0, 1.0), 0.0)
+    } else {
+        crate::theme::ColorRgba::new(c.r, c.g, c.b, 1.0)
+    })
+}
 
 /// Visibility of a slot mid open/close transition: Some(0..1), None when settled.
 pub(super) fn transition_factor(st: &DockState, key: &str) -> Option<f32> {
@@ -836,6 +877,7 @@ impl DockWindow {
             leaving: Vec::new(),
             media_last_playing: None,
             viz_live: false,
+            media_tint: None,
             powertoys_exe: None,
             active_exe_name: String::new(),
             active_window_title: String::new(),
@@ -1412,6 +1454,9 @@ pub(super) fn rebuild_slots(
                     continue;
                 }
             }
+            if wid == "Battery" && data.hw.battery_percent.is_none() {
+                continue;
+            }
             let w_render = format_widget_tile(wid, data);
             let glyph = widget_glyph(&w_render.id, data);
             let columns = widget_columns(&w_render.id, data).unwrap_or_default();
@@ -1426,6 +1471,13 @@ pub(super) fn rebuild_slots(
             let viz_active = is_media && media_active && st.settings.taskbar_visualizer_enabled;
             if is_media {
                 st.viz_live = data.visualizer.has_content;
+                st.media_tint = if st.settings.use_album_art_as_accent_color {
+                    active
+                        .and_then(|m| m.dominant_accent)
+                        .and_then(|c| readable_tint(c, st.tokens.is_dark))
+                } else {
+                    None
+                };
             }
             let media_layout = is_media.then_some((
                 st.settings.taskbar_widget_controls_enabled && media_active,
@@ -1470,20 +1522,34 @@ pub(super) fn rebuild_slots(
                     );
                     let sr = crate::productivity::sunrise::format_hours_hhmm(snap.sunrise_hours);
                     let ss = crate::productivity::sunrise::format_hours_hhmm(snap.sunset_hours);
-                    let next_time = if snap.next_is_sunset {
+                    let next_time = if snap.polar.is_some() {
+                        "—".to_string()
+                    } else if snap.next_is_sunset {
                         ss.clone()
                     } else {
                         sr.clone()
                     };
-                    let ev = if snap.next_is_sunset { "Set" } else { "Rise" };
+                    let ev = if snap.next_is_sunset { "Sunset" } else { "Sunrise" };
                     let until = crate::productivity::sunrise::format_duration_hm(
                         snap.minutes_until_next,
                     );
+                    let dl = crate::productivity::sunrise::format_duration_hm(
+                        (snap.daylight_hours * 60.0).round() as u32,
+                    );
+                    let tooltip = match snap.polar {
+                        Some(crate::productivity::sunrise::PolarDay::PolarNight) => {
+                            "Polar night · the sun does not rise today".to_string()
+                        }
+                        Some(crate::productivity::sunrise::PolarDay::MidnightSun) => {
+                            "Midnight sun · the sun does not set today".to_string()
+                        }
+                        None => format!("↑ {sr}  ↓ {ss} · {ev} in {until} · {dl} of daylight"),
+                    };
                     WidgetVisual::SunriseSunset {
                         arc_progress: snap.arc_progress,
                         is_daytime: snap.is_daytime,
                         next_time,
-                        tooltip: format!("↑ {sr}  ↓ {ss} · {ev} in {until}"),
+                        tooltip,
                     }
                 }
                 "DayProgress" => {
@@ -1630,6 +1696,8 @@ pub(super) fn rebuild_slots(
                             "{} left",
                             crate::productivity::sunrise::format_duration_hm(secs / 60)
                         )
+                    } else if data.hw.battery_ac_online && pct.is_some_and(|p| p >= 99) {
+                        "Fully charged".into()
                     } else if data.hw.battery_ac_online {
                         "Plugged in".into()
                     } else {
@@ -1647,25 +1715,22 @@ pub(super) fn rebuild_slots(
                     }
                 }
                 "BluetoothBattery" => {
-                    let first = data.wireless.first();
+                    let first = crate::widgets::featured_wireless(data.wireless);
                     let pct = first.map(|d| d.percent);
                     let is_low = first.is_some_and(|d| d.is_low);
                     let kind_glyph = first
                         .map(|d| crate::widgets::wireless_glyph(d.kind))
                         .unwrap_or(GlyphKind::Bluetooth);
-                    let tooltip = if let Some(d) = first {
-                        if data.wireless.len() > 1 {
-                            format!(
-                                "{} · {}% (+{} more)",
-                                d.name,
-                                d.percent,
-                                data.wireless.len() - 1
-                            )
-                        } else {
-                            format!("{} · {}%", d.name, d.percent)
-                        }
-                    } else {
+                    // Every device in the tooltip, so hovering answers "how are the
+                    // others?" without opening the popover.
+                    let tooltip = if data.wireless.is_empty() {
                         "Wireless Devices · None connected".into()
+                    } else {
+                        data.wireless
+                            .iter()
+                            .map(|d| format!("{} {}%", d.name, d.percent))
+                            .collect::<Vec<_>>()
+                            .join("  ·  ")
                     };
                     WidgetVisual::BluetoothBattery {
                         pct,
@@ -1702,7 +1767,7 @@ pub(super) fn rebuild_slots(
                     let first_letter = data
                         .usb_drives
                         .first()
-                        .map(|d| d.label.clone())
+                        .map(|d| format!("{}:", d.letter))
                         .unwrap_or_default();
                     let tooltip = if count > 1 {
                         format!("{count} removable USB drives · Click to eject")
@@ -1710,7 +1775,7 @@ pub(super) fn rebuild_slots(
                         if d.volume_name.is_empty() {
                             format!("Safely eject {}", d.label)
                         } else {
-                            format!("Safely eject {} ({})", d.label, d.volume_name)
+                            format!("Safely eject {}", crate::widgets::usb_drive_title(d))
                         }
                     } else {
                         "USB Eject · No removable drives".into()
@@ -1758,7 +1823,7 @@ pub(super) fn rebuild_slots(
                 "AiLimits" => {
                     let mode = st.settings.ai_usage_ring;
                     let mut active: Vec<&crate::hardware::AiQuotaInfo> =
-                        data.ai_quotas.iter().filter(|q| q.configured).collect();
+                        data.ai_quotas.iter().filter(|q| q.known()).collect();
                     active.sort_by(|a, b| {
                         b.ring_percent(mode)
                             .partial_cmp(&a.ring_percent(mode))
@@ -1798,6 +1863,7 @@ pub(super) fn rebuild_slots(
                     WidgetVisual::AiLimits {
                         peak_pct,
                         active_count,
+                        peak_code: active.first().map(|q| q.provider.badge_code()),
                         top_bars,
                         tooltip,
                     }
@@ -1809,7 +1875,13 @@ pub(super) fn rebuild_slots(
                             let pct = q.ring_percent(mode).clamp(0.0, 100.0);
                             let s_pct = q.session_used_pct.clamp(0.0, 100.0);
                             let w_pct = q.weekly_used_pct.clamp(0.0, 100.0);
-                            let tooltip = if q.configured {
+                            let tooltip = if q.configured && !q.exact {
+                                format!(
+                                    "{} · {}",
+                                    provider.short_name(),
+                                    q.detail_lines.join(" · ")
+                                )
+                            } else if q.configured {
                                 format!(
                                     "{} · 5h {:.0}% · 7d {:.0}% · {}",
                                     provider.short_name(),
@@ -1823,7 +1895,9 @@ pub(super) fn rebuild_slots(
                             WidgetVisual::AiQuota {
                                 code: provider.badge_code(),
                                 brand: provider.brand_color(),
-                                configured: q.configured,
+                                // Ring and value only for a real figure.
+                                single_bar: q.bar_labels().1.is_empty(),
+                                configured: q.known(),
                                 pct,
                                 session_pct: s_pct,
                                 weekly_pct: w_pct,
@@ -1833,6 +1907,7 @@ pub(super) fn rebuild_slots(
                             WidgetVisual::AiQuota {
                                 code: provider.badge_code(),
                                 brand: provider.brand_color(),
+                                single_bar: false,
                                 configured: false,
                                 pct: 0.0,
                                 session_pct: 0.0,
@@ -1870,20 +1945,9 @@ pub(super) fn rebuild_slots(
                 }
                 "Audio" => {
                     let pct = (data.master_volume * 100.0).round() as i32;
-                    let bt_dev = data
-                        .wireless
-                        .iter()
-                        .find(|d| {
-                            matches!(
-                                d.kind,
-                                crate::hardware::WirelessDeviceKind::Headset
-                                    | crate::hardware::WirelessDeviceKind::Earbuds
-                                    | crate::hardware::WirelessDeviceKind::Speaker
-                            )
-                        })
-                        .or_else(|| data.wireless.first());
-                    let bt_device_name = bt_dev.map(|d| d.name.clone());
-                    let bt_battery_pct = bt_dev.map(|d| d.percent);
+                    // Only real audio gear: a low mouse battery has no place on the
+                    // volume tile.
+                    let bt_dev = crate::widgets::audio_output_device(data.wireless);
                     let bt_is_low = bt_dev.is_some_and(|d| d.is_low);
                     let bt_part = bt_dev
                         .map(|d| format!(" · {} {}%", d.name, d.percent))
@@ -1902,9 +1966,8 @@ pub(super) fn rebuild_slots(
                         volume: data.master_volume.clamp(0.0, 1.0),
                         muted: data.master_muted,
                         mic_muted: data.mic_muted,
-                        bt_device_name,
-                        bt_battery_pct,
                         bt_is_low,
+                        device_glyph: bt_dev.map(|d| crate::widgets::wireless_glyph(d.kind)),
                         tooltip: format!("{base}{bt_part}{mic_part} (Click for mixer)"),
                     }
                 }
@@ -2054,6 +2117,7 @@ pub(super) fn rebuild_slots(
                         let eta = crate::productivity::calendar::format_time_until(
                             ev.start_epoch,
                             now_ep,
+                            data.settings.clock_24_hour,
                         );
                         WidgetVisual::Calendar {
                             has_event: true,
@@ -2265,7 +2329,8 @@ pub(super) fn rebuild_slots(
                     WidgetVisual::CustomScript {
                         accent,
                         has_error,
-                        progress: out.progress,
+                        // A failed run's last progress value is stale; drop it.
+                        progress: out.progress.filter(|_| out.last_error.is_none()),
                         tooltip: tip,
                     }
                 }
@@ -4130,6 +4195,7 @@ pub fn render_widget_strip_image(
         leaving: Vec::new(),
         media_last_playing: None,
         viz_live: false,
+        media_tint: None,
         powertoys_exe: None,
         active_exe_name: data.active_window_app.to_string(),
         active_window_title: data.active_window_title.to_string(),

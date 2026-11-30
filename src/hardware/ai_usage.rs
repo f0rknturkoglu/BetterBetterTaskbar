@@ -66,7 +66,7 @@ impl AiProviderId {
         match self {
             Self::Claude => "Claude",
             Self::Codex => "Codex",
-            Self::Antigravity => "AGY",
+            Self::Antigravity => "Antigravity",
             Self::OpenCode => "OpenCode",
             Self::Copilot => "Copilot",
             Self::DeepSeek => "DeepSeek",
@@ -121,6 +121,9 @@ impl AiProviderId {
 #[derive(Debug, Clone)]
 pub struct AiQuotaInfo {
     pub provider: AiProviderId,
+    /// The percentages come from the provider itself (or a hard limit it reported).
+    /// When false they are unknown and must not be shown as a quota.
+    pub exact: bool,
     pub configured: bool,
     pub session_used_pct: f32,
     pub weekly_used_pct: f32,
@@ -129,6 +132,22 @@ pub struct AiQuotaInfo {
 }
 
 impl AiQuotaInfo {
+    /// A real quota figure is available (not just "signed in").
+    pub fn known(&self) -> bool {
+        self.configured && self.exact
+    }
+
+    /// Names of the two bars. Antigravity's are its two model pools, not time
+    /// windows.
+    pub fn bar_labels(&self) -> (&'static str, &'static str) {
+        match self.provider {
+            AiProviderId::Antigravity => ("Gemini", "Claude"),
+            // One shared pool (as reported by Antigravity): a single bar.
+            AiProviderId::Gemini => ("Quota", ""),
+            _ => ("5h", "7d"),
+        }
+    }
+
     pub fn ring_percent(&self, mode: AiUsageRing) -> f32 {
         match mode {
             AiUsageRing::Session => self.session_used_pct,
@@ -160,7 +179,7 @@ impl AiUsageService {
             AiProviderId::Codex | AiProviderId::ChatGpt => {
                 return query_codex_local(provider, now_epoch);
             }
-            AiProviderId::Gemini => return query_gemini_local(now_epoch),
+            AiProviderId::Gemini => return query_gemini_local(now_epoch, ag_groups),
             AiProviderId::Antigravity => return query_antigravity_local(now_epoch, ag_groups),
             AiProviderId::OpenCode => return query_opencode_local(now_epoch),
             AiProviderId::Copilot => return query_copilot_local(),
@@ -199,6 +218,7 @@ impl AiUsageService {
 
         AiQuotaInfo {
             provider,
+            exact: false,
             configured,
             session_used_pct: 0.0,
             weekly_used_pct: 0.0,
@@ -229,6 +249,9 @@ where
 {
     let mut tok_5h = 0u64;
     let mut tok_7d = 0u64;
+    // Claude Code writes one transcript line per content block, each repeating the
+    // whole message's usage; count every message once.
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for line in lines {
         let t = line.trim();
         if t.is_empty() || !t.contains("tokens") {
@@ -237,6 +260,11 @@ where
         let Ok(v) = serde_json::from_str::<Value>(t) else {
             continue;
         };
+        if let Some(id) = v.pointer("/message/id").and_then(|x| x.as_str()) {
+            if !seen.insert(id.to_string()) {
+                continue;
+            }
+        }
         let ts = v
             .get("timestamp")
             .and_then(|x| x.as_str())
@@ -257,10 +285,9 @@ where
                 + u.get("output_tokens").and_then(|x| x.as_u64()).unwrap_or(0)
                 + u.get("cache_creation_input_tokens")
                     .and_then(|x| x.as_u64())
-                    .unwrap_or(0)
-                + u.get("cache_read_input_tokens")
-                    .and_then(|x| x.as_u64())
                     .unwrap_or(0);
+            // Cache reads are re-reads of the same context on every turn; adding
+            // them made a quiet hour look like hundreds of millions of tokens.
             if sum > 0 {
                 tok_7d = tok_7d.saturating_add(sum);
                 if age <= 5 * 3_600 {
@@ -305,6 +332,10 @@ fn collect_recent_jsonl_files(root: &Path, max_age_days: u64, limit: usize) -> V
 }
 
 fn query_claude_local(now_epoch: i64) -> AiQuotaInfo {
+    use crate::hardware::ai_live::{
+        claude_plan_label, clock_label, parse_claude_limit_events, query_claude_usage,
+        until_label,
+    };
     let root = std::env::var("USERPROFILE")
         .ok()
         .map(|u| PathBuf::from(u).join(".claude").join("projects"));
@@ -312,38 +343,114 @@ fn query_claude_local(now_epoch: i64) -> AiQuotaInfo {
         .ok()
         .is_some_and(|u| PathBuf::from(u).join(".claude").exists());
 
+    // Transcript activity (shown as activity, never as a quota) and any limit the
+    // subscription reported.
     let mut tok_5h = 0u64;
     let mut tok_7d = 0u64;
+    let mut limit: Option<(String, i64)> = None;
     if let Some(dir) = root.filter(|d| d.is_dir()) {
         for f in collect_recent_jsonl_files(&dir, 7, 18) {
             if let Ok(raw) = fs::read_to_string(&f) {
                 let (s5, s7) = parse_claude_jsonl_usage(raw.lines(), now_epoch);
                 tok_5h = tok_5h.saturating_add(s5);
                 tok_7d = tok_7d.saturating_add(s7);
+                if let Some(l) = parse_claude_limit_events(raw.lines(), now_epoch) {
+                    if limit.as_ref().is_none_or(|(_, r)| l.1 > *r) {
+                        limit = Some(l);
+                    }
+                }
             }
         }
     }
-    let pct_5h = ((tok_5h as f64 / 5_000_000.0) * 100.0).clamp(0.0, 100.0) as f32;
-    let pct_7d = ((tok_7d as f64 / 40_000_000.0) * 100.0).clamp(0.0, 100.0) as f32;
+    let plan = claude_plan_label();
+    let plan_line = plan
+        .as_deref()
+        .map(|p| format!("Plan: Claude {p}"))
+        .unwrap_or_else(|| "Claude subscription".into());
+    let activity = format!(
+        "Activity: {} tokens in 5h · {} in 7d",
+        format_token_count(tok_5h),
+        format_token_count(tok_7d)
+    );
+
+    if !configured {
+        return AiQuotaInfo {
+            provider: AiProviderId::Claude,
+            exact: false,
+            configured: false,
+            session_used_pct: 0.0,
+            weekly_used_pct: 0.0,
+            reset_countdown: "—".into(),
+            detail_lines: vec!["Sign in to Claude Code to track usage".into()],
+        };
+    }
+
+    // 1) The subscription's own numbers (Claude Code CLI sign-in).
+    if let Some(u) = query_claude_usage(now_epoch) {
+        let reset = u
+            .five_hour_reset
+            .map(|r| format!("Resets in {}", until_label(r, now_epoch)))
+            .unwrap_or_else(|| "Live".into());
+        let mut lines = vec![format!(
+            "5h {:.0}%{} · 7d {:.0}%{}",
+            u.five_hour_pct,
+            u.five_hour_reset
+                .map(|r| format!(" (resets {})", clock_label(r)))
+                .unwrap_or_default(),
+            u.seven_day_pct,
+            u.seven_day_reset
+                .map(|r| format!(" (resets in {})", until_label(r, now_epoch)))
+                .unwrap_or_default(),
+        )];
+        lines.push(plan_line);
+        return AiQuotaInfo {
+            provider: AiProviderId::Claude,
+            exact: true,
+            configured: true,
+            session_used_pct: u.five_hour_pct,
+            weekly_used_pct: u.seven_day_pct,
+            reset_countdown: reset,
+            detail_lines: lines,
+        };
+    }
+
+    // 2) A limit Claude reported and that is still in force: exact, it is full.
+    if let Some((kind, reset)) = limit {
+        let weekly = kind.contains("seven") || kind.contains("week");
+        return AiQuotaInfo {
+            provider: AiProviderId::Claude,
+            exact: true,
+            configured: true,
+            session_used_pct: if weekly { 0.0 } else { 100.0 },
+            weekly_used_pct: if weekly { 100.0 } else { 0.0 },
+            reset_countdown: format!("Resets in {}", until_label(reset, now_epoch)),
+            detail_lines: vec![
+                format!(
+                    "{} limit reached · resets {}",
+                    if weekly { "Weekly" } else { "5-hour" },
+                    clock_label(reset)
+                ),
+                plan_line,
+            ],
+        };
+    }
+
+    // 3) No exact figure available: say so instead of inventing a percentage.
     AiQuotaInfo {
         provider: AiProviderId::Claude,
-        configured,
-        session_used_pct: pct_5h,
-        weekly_used_pct: pct_7d,
-        reset_countdown: if configured {
-            format!("{} tok/5h", format_token_count(tok_5h))
+        exact: false,
+        configured: true,
+        session_used_pct: 0.0,
+        weekly_used_pct: 0.0,
+        reset_countdown: if tok_5h > 0 {
+            format!("{} tok · 5h", format_token_count(tok_5h))
         } else {
-            "—".into()
+            plan.map(|p| format!("Claude {p}")).unwrap_or_else(|| "Ready".into())
         },
         detail_lines: vec![
-            format!(
-                "5h: {} ({:.0}%) · 7d: {} ({:.0}%)",
-                format_token_count(tok_5h),
-                pct_5h,
-                format_token_count(tok_7d),
-                pct_7d
-            ),
-            "Read-only ~/.claude transcripts".into(),
+            activity,
+            plan_line,
+            "Exact %: sign in once with the Claude Code CLI".into(),
         ],
     }
 }
@@ -371,6 +478,7 @@ fn query_codex_local(provider: AiProviderId, now_epoch: i64) -> AiQuotaInfo {
     let pct_7d = ((tok_7d as f64 / 30_000_000.0) * 100.0).clamp(0.0, 100.0) as f32;
     AiQuotaInfo {
         provider,
+        exact: false,
         configured,
         session_used_pct: pct_5h,
         weekly_used_pct: pct_7d,
@@ -411,6 +519,7 @@ fn query_openrouter_balance() -> Option<AiQuotaInfo> {
     };
     Some(AiQuotaInfo {
         provider: AiProviderId::OpenRouter,
+        exact: false,
         configured: true,
         session_used_pct: pct,
         weekly_used_pct: pct,
@@ -438,6 +547,7 @@ fn query_deepseek_balance() -> Option<AiQuotaInfo> {
         .unwrap_or("USD");
     Some(AiQuotaInfo {
         provider: AiProviderId::DeepSeek,
+        exact: false,
         configured: true,
         session_used_pct: 10.0,
         weekly_used_pct: 10.0,
@@ -529,10 +639,56 @@ fn collect_recent_files_ext(
     files.into_iter().take(limit).collect()
 }
 
-fn query_gemini_local(now_epoch: i64) -> AiQuotaInfo {
+fn query_gemini_local(now_epoch: i64, ag_groups: AntigravityGroupsFlags) -> AiQuotaInfo {
+    use crate::hardware::ai_live::{clock_label, query_antigravity, until_label};
     let up = std::env::var("USERPROFILE").ok().map(PathBuf::from);
-    let configured = std::env::var("GEMINI_API_KEY").is_ok()
-        || up.as_ref().is_some_and(|u| u.join(".gemini").exists());
+    // Gemini CLI sign-in or key. A bare ~/.gemini folder is not enough: Antigravity
+    // keeps its data there too.
+    let cli = std::env::var("GEMINI_API_KEY").is_ok_and(|k| !k.trim().is_empty())
+        || up
+            .as_ref()
+            .is_some_and(|u| u.join(".gemini").join("oauth_creds.json").is_file());
+
+    // The Gemini quota a Google AI plan gives, as Antigravity reports it.
+    if let Some(pool) = query_antigravity(true, false, ag_groups.argon).and_then(|s| s.gemini) {
+        let reset = pool
+            .reset_epoch
+            .map(|r| format!("Resets in {}", until_label(r, now_epoch)))
+            .unwrap_or_else(|| "Live".into());
+        return AiQuotaInfo {
+            provider: AiProviderId::Gemini,
+            exact: true,
+            configured: true,
+            session_used_pct: pool.used_pct,
+            weekly_used_pct: pool.used_pct,
+            reset_countdown: reset,
+            detail_lines: vec![
+                format!(
+                    "{:.0}% used{} · {} models",
+                    pool.used_pct,
+                    pool.reset_epoch
+                        .map(|r| format!(" · resets {}", clock_label(r)))
+                        .unwrap_or_default(),
+                    pool.models
+                ),
+                "Gemini quota as reported by Antigravity".into(),
+            ],
+        };
+    }
+
+    if !cli {
+        return AiQuotaInfo {
+            provider: AiProviderId::Gemini,
+            exact: false,
+            configured: false,
+            session_used_pct: 0.0,
+            weekly_used_pct: 0.0,
+            reset_countdown: "—".into(),
+            detail_lines: vec!["Open Antigravity or sign in to Gemini CLI".into()],
+        };
+    }
+
+    // Gemini CLI only: activity from its session files, no quota figure.
     let mut tok_5h = 0u64;
     let mut tok_7d = 0u64;
     let cutoff_5h = SystemTime::now()
@@ -551,92 +707,86 @@ fn query_gemini_local(now_epoch: i64) -> AiQuotaInfo {
             }
         }
     }
-    let _ = now_epoch;
-    let pct_5h = ((tok_5h as f64 / 4_000_000.0) * 100.0).clamp(0.0, 100.0) as f32;
-    let pct_7d = ((tok_7d as f64 / 30_000_000.0) * 100.0).clamp(0.0, 100.0) as f32;
     AiQuotaInfo {
         provider: AiProviderId::Gemini,
-        configured,
-        session_used_pct: pct_5h,
-        weekly_used_pct: pct_7d,
-        reset_countdown: if configured {
-            if tok_5h > 0 {
-                format!("{} tok/5h", format_token_count(tok_5h))
-            } else {
-                "Ready".into()
-            }
+        exact: false,
+        configured: true,
+        session_used_pct: 0.0,
+        weekly_used_pct: 0.0,
+        reset_countdown: if tok_5h > 0 {
+            format!("{} tok · 5h", format_token_count(tok_5h))
         } else {
-            "—".into()
+            "Ready".into()
         },
         detail_lines: vec![
             format!(
-                "5h: {} · 7d: {}",
+                "Activity: {} tokens in 5h · {} in 7d",
                 format_token_count(tok_5h),
                 format_token_count(tok_7d)
             ),
-            "Read-only ~/.gemini sessions".into(),
+            "Gemini CLI does not report a quota".into(),
         ],
     }
 }
 
-fn query_antigravity_local(_now_epoch: i64, ag_groups: AntigravityGroupsFlags) -> AiQuotaInfo {
-    let up = std::env::var("USERPROFILE").ok().map(PathBuf::from);
-    let brain = up
-        .as_ref()
-        .map(|u| u.join(".gemini").join("antigravity").join("brain"));
-    let configured = brain.as_ref().is_some_and(|b| b.is_dir())
-        || up
-            .as_ref()
-            .is_some_and(|u| u.join(".gemini").join("antigravity").exists());
-    let mut sess_5h = 0usize;
-    let mut sess_7d = 0usize;
-    let c5 = SystemTime::now()
-        .checked_sub(Duration::from_secs(5 * 3600))
-        .unwrap_or(SystemTime::UNIX_EPOCH);
-    let c7 = SystemTime::now()
-        .checked_sub(Duration::from_secs(7 * 86_400))
-        .unwrap_or(SystemTime::UNIX_EPOCH);
-    if let Some(dir) = brain.filter(|d| d.is_dir()) {
-        if let Ok(rd) = fs::read_dir(&dir) {
-            for e in rd.flatten() {
-                if let Ok(md) = e.metadata() {
-                    if md.is_dir() {
-                        let m = md.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-                        if m >= c7 {
-                            sess_7d += 1;
-                            if m >= c5 {
-                                sess_5h += 1;
-                            }
-                        }
-                    }
-                }
-            }
-        }
+fn query_antigravity_local(now_epoch: i64, ag_groups: AntigravityGroupsFlags) -> AiQuotaInfo {
+    use crate::hardware::ai_live::{antigravity_installed, clock_label, query_antigravity, until_label};
+    let Some(st) = query_antigravity(ag_groups.gemini, ag_groups.claude, ag_groups.argon) else {
+        let installed = antigravity_installed();
+        return AiQuotaInfo {
+            provider: AiProviderId::Antigravity,
+            exact: false,
+            configured: installed,
+            session_used_pct: 0.0,
+            weekly_used_pct: 0.0,
+            reset_countdown: if installed {
+                "Open Antigravity".into()
+            } else {
+                "—".into()
+            },
+            detail_lines: vec![if installed {
+                "Quota is read from the running Antigravity app".into()
+            } else {
+                "Antigravity is not installed".into()
+            }],
+        };
+    };
+    let pool_line = |name: &str, p: &crate::hardware::ai_live::QuotaPool| {
+        format!(
+            "{name} {:.0}% used{}",
+            p.used_pct,
+            p.reset_epoch
+                .map(|r| format!(" · resets {}", clock_label(r)))
+                .unwrap_or_default()
+        )
+    };
+    let mut lines = Vec::new();
+    if let Some(g) = &st.gemini {
+        lines.push(pool_line("Gemini", g));
     }
-    let mut details = Vec::new();
-    if ag_groups.gemini {
-        details.push("Gemini: Ready".into());
+    if let Some(c) = &st.claude {
+        lines.push(pool_line("Claude & GPT-OSS", c));
     }
-    if ag_groups.claude {
-        details.push("Claude: Ready".into());
+    if !st.plan.is_empty() {
+        lines.push(format!("Plan: {}", st.plan));
     }
-    if ag_groups.argon {
-        details.push("Argon: Ready".into());
-    }
-    details.push(format!("Sessions: {sess_5h}/5h · {sess_7d}/7d"));
-    let pct_5h = ((sess_5h as f32 / 12.0) * 100.0).clamp(0.0, 100.0);
-    let pct_7d = ((sess_7d as f32 / 60.0) * 100.0).clamp(0.0, 100.0);
+    // The countdown that matters is the one of the fuller pool.
+    let busiest = [st.gemini.as_ref(), st.claude.as_ref()]
+        .into_iter()
+        .flatten()
+        .max_by(|a, b| a.used_pct.total_cmp(&b.used_pct));
+    let reset = busiest
+        .and_then(|p| p.reset_epoch)
+        .map(|r| format!("Resets in {}", until_label(r, now_epoch)))
+        .unwrap_or_else(|| "Live".into());
     AiQuotaInfo {
         provider: AiProviderId::Antigravity,
-        configured,
-        session_used_pct: pct_5h,
-        weekly_used_pct: pct_7d,
-        reset_countdown: if configured {
-            format!("{sess_5h} sess/5h")
-        } else {
-            "—".into()
-        },
-        detail_lines: details,
+        exact: true,
+        configured: true,
+        session_used_pct: st.gemini.as_ref().map(|p| p.used_pct).unwrap_or(0.0),
+        weekly_used_pct: st.claude.as_ref().map(|p| p.used_pct).unwrap_or(0.0),
+        reset_countdown: reset,
+        detail_lines: lines,
     }
 }
 
@@ -670,6 +820,7 @@ fn query_opencode_local(now_epoch: i64) -> AiQuotaInfo {
     let pct_7d = ((tok_7d as f64 / 20_000_000.0) * 100.0).clamp(0.0, 100.0) as f32;
     AiQuotaInfo {
         provider: AiProviderId::OpenCode,
+        exact: false,
         configured,
         session_used_pct: pct_5h,
         weekly_used_pct: pct_7d,
@@ -703,6 +854,7 @@ fn query_copilot_local() -> AiQuotaInfo {
             .is_some_and(|a| a.join("GitHub Copilot").exists());
     AiQuotaInfo {
         provider: AiProviderId::Copilot,
+        exact: false,
         configured,
         session_used_pct: if configured { 12.0 } else { 0.0 },
         weekly_used_pct: if configured { 12.0 } else { 0.0 },
@@ -732,6 +884,7 @@ fn query_cursor_local(_now_epoch: i64) -> AiQuotaInfo {
     let pct = ((recent_logs as f32 / 12.0) * 65.0).clamp(0.0, 100.0);
     AiQuotaInfo {
         provider: AiProviderId::Cursor,
+        exact: false,
         configured,
         session_used_pct: pct,
         weekly_used_pct: pct,
@@ -798,6 +951,7 @@ fn query_grok_local(now_epoch: i64) -> AiQuotaInfo {
     let pct_7d = ((tok_7d as f64 / 20_000_000.0) * 100.0).clamp(0.0, 100.0) as f32;
     AiQuotaInfo {
         provider: AiProviderId::Grok,
+        exact: false,
         configured,
         session_used_pct: pct_5h,
         weekly_used_pct: pct_7d,
@@ -872,6 +1026,7 @@ fn query_glm_local(now_epoch: i64) -> AiQuotaInfo {
     let pct_7d = ((tok_7d as f64 / 24_000_000.0) * 100.0).clamp(0.0, 100.0) as f32;
     AiQuotaInfo {
         provider: AiProviderId::Glm,
+        exact: false,
         configured,
         session_used_pct: pct_5h,
         weekly_used_pct: pct_7d,

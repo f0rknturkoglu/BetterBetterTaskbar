@@ -46,6 +46,14 @@ pub enum GlyphKind {
     Memory,
     Battery,
     Weather,
+    /// Overcast cloud.
+    Cloud,
+    /// Sun peeking behind a cloud (partly cloudy).
+    CloudSun,
+    CloudRain,
+    CloudSnow,
+    CloudBolt,
+    Fog,
     Focus,
     Close,
     ChevronUp,
@@ -76,6 +84,12 @@ pub enum GlyphKind {
     Coin,
     Chart,
     Spark,
+    /// Command prompt: a window with ">_" (custom scripts).
+    Terminal,
+    /// Half-dial meter with a needle (usage / quota).
+    Gauge,
+    /// Painter's palette (themes).
+    Palette,
     Pin,
     PinFilled,
     Headphones,
@@ -949,6 +963,37 @@ impl<'a> Pen<'a> {
     }
 }
 
+/// Three-lobed cloud outline on the 24-unit glyph grid, shifted by (dx, dy).
+fn cloud_outline(pen: &Pen<'_>, dx: f32, dy: f32) {
+    pen.path(false, true, |b| {
+        b.m(7.0 + dx, 18.0 + dy, false);
+        b.a(7.0 + dx, 11.0 + dy, 3.5, true, false);
+        b.a(16.5 + dx, 10.0 + dy, 5.0, true, false);
+        b.a(16.5 + dx, 18.0 + dy, 4.0, true, false);
+        b.close();
+    });
+}
+
+/// Glyph for a WMO weather code (Open-Meteo): 0 clear, 1-2 partly cloudy,
+/// 3 overcast, 45/48 fog, drizzle/rain/showers, snow, thunderstorm.
+pub fn weather_glyph(code: i32) -> GlyphKind {
+    match code {
+        0 | 1 => GlyphKind::Weather,
+        2 => GlyphKind::CloudSun,
+        3 => GlyphKind::Cloud,
+        45 | 48 => GlyphKind::Fog,
+        51..=67 | 80..=82 => GlyphKind::CloudRain,
+        71..=77 | 85 | 86 => GlyphKind::CloudSnow,
+        95..=99 => GlyphKind::CloudBolt,
+        _ => GlyphKind::Cloud,
+    }
+}
+
+/// True for drizzle / rain / shower / thunderstorm codes.
+pub fn weather_is_wet(code: i32) -> bool {
+    matches!(code, 51..=67 | 80..=82 | 95..=99)
+}
+
 pub fn lighten(c: ColorRgba, t: f32) -> ColorRgba {
     ColorRgba::new(
         c.r + (1.0 - c.r) * t,
@@ -1273,6 +1318,74 @@ pub unsafe fn draw_glyph(
                 );
             }
         }
+        GlyphKind::Cloud => cloud_outline(&pen, 0.0, 0.5),
+        GlyphKind::CloudSun => {
+            // Sun up-left, partly hidden by the cloud's top lobe.
+            pen.arc(9.0, 9.0, 3.2, 100.0, 350.0);
+            for deg in [180.0f32, 225.0, 270.0, 315.0] {
+                let (sn, c) = deg.to_radians().sin_cos();
+                pen.line(9.0 + c * 5.4, 9.0 + sn * 5.4, 9.0 + c * 7.0, 9.0 + sn * 7.0);
+            }
+            cloud_outline(&pen, 1.2, 2.2);
+        }
+        GlyphKind::CloudRain => {
+            cloud_outline(&pen, 0.0, -2.5);
+            for x in [8.5f32, 12.0, 15.5] {
+                pen.line(x, 18.0, x - 1.2, 21.0);
+            }
+        }
+        GlyphKind::CloudSnow => {
+            cloud_outline(&pen, 0.0, -2.5);
+            for (x, y) in [(8.5f32, 19.2f32), (12.0, 21.0), (15.5, 19.2)] {
+                pen.fill_circle(x, y, 1.15);
+            }
+        }
+        GlyphKind::CloudBolt => {
+            cloud_outline(&pen, 0.0, -2.5);
+            pen.poly(
+                &[(13.0, 16.0), (10.6, 19.4), (13.2, 19.4), (11.2, 22.4)],
+                0.4,
+                false,
+            );
+        }
+        GlyphKind::Fog => {
+            pen.line(5.0, 8.0, 17.0, 8.0);
+            pen.line(4.0, 12.0, 20.0, 12.0);
+            pen.line(7.0, 16.0, 19.0, 16.0);
+            pen.line(5.0, 20.0, 14.0, 20.0);
+        }
+        GlyphKind::Terminal => {
+            pen.rrect(3.0, 4.5, 18.0, 15.0, 2.6);
+            pen.poly(&[(7.0, 9.5), (10.2, 12.2), (7.0, 14.9)], 0.4, false);
+            pen.line(12.2, 15.0, 17.0, 15.0);
+        }
+        GlyphKind::Gauge => {
+            pen.arc(12.0, 15.0, 8.5, 180.0, 360.0);
+            for deg in [200.0f32, 240.0, 300.0, 340.0] {
+                let (sn, c) = deg.to_radians().sin_cos();
+                pen.line(12.0 + c * 6.0, 15.0 + sn * 6.0, 12.0 + c * 7.4, 15.0 + sn * 7.4);
+            }
+            pen.line(12.0, 15.0, 15.6, 10.2);
+            pen.fill_circle(12.0, 15.0, 1.7);
+            pen.line(3.5, 18.5, 20.5, 18.5);
+        }
+        GlyphKind::Palette => {
+            pen.path(false, true, |b| {
+                b.m(12.0, 3.5, false);
+                b.a(20.5, 12.0, 8.5, true, false);
+                b.q(20.5, 15.6, 16.8, 15.6);
+                b.l(14.8, 15.6);
+                b.q(13.0, 15.6, 13.0, 17.4);
+                b.q(13.0, 18.6, 13.8, 19.4);
+                b.q(14.4, 20.5, 12.0, 20.5);
+                b.a(12.0, 3.5, 8.5, true, true);
+                b.close();
+            });
+            pen.fill_circle(8.0, 10.0, 1.35);
+            pen.fill_circle(11.6, 7.6, 1.35);
+            pen.fill_circle(15.4, 9.2, 1.35);
+            pen.fill_circle(7.6, 14.2, 1.35);
+        }
         GlyphKind::Focus => {
             pen.circle(12.0, 12.0, 8.5);
             pen.fill_circle(12.0, 12.0, 3.4);
@@ -1497,9 +1610,30 @@ pub unsafe fn draw_glyph(
             pen.arc(5.5, 17.5, 7.2, -90.0, 0.0);
         }
         GlyphKind::Airplane => {
-            pen.line(12.0, 3.0, 12.0, 20.5);
-            pen.line(4.5, 13.0, 19.5, 13.0);
-            pen.line(8.5, 19.5, 15.5, 19.5);
+            // Top-down airliner: fuselage, swept wings, tail fins (it read as a
+            // plus sign before).
+            pen.path(false, true, |b| {
+                b.m(12.0, 2.8, false);
+                b.q(13.4, 3.6, 13.4, 6.5);
+                b.l(13.4, 9.6);
+                b.l(20.5, 13.6);
+                b.l(20.5, 15.2);
+                b.l(13.4, 13.2);
+                b.l(13.4, 17.6);
+                b.l(15.8, 19.4);
+                b.l(15.8, 20.8);
+                b.l(12.0, 19.8);
+                b.l(8.2, 20.8);
+                b.l(8.2, 19.4);
+                b.l(10.6, 17.6);
+                b.l(10.6, 13.2);
+                b.l(3.5, 15.2);
+                b.l(3.5, 13.6);
+                b.l(10.6, 9.6);
+                b.l(10.6, 6.5);
+                b.q(10.6, 3.6, 12.0, 2.8);
+                b.close();
+            });
         }
         GlyphKind::Camera => {
             pen.rrect(3.0, 6.5, 18.0, 13.0, 2.5);
@@ -1661,7 +1795,13 @@ pub unsafe fn draw_battery_gauge(
             rt,
             bolt_r,
             GlyphKind::Bolt,
-            ColorRgba::new(1.0, 1.0, 1.0, 0.96),
+            // The bolt sits mid-body: over the fill it is white, over the empty
+            // part it takes the frame colour (white on a light theme vanished).
+            if frac >= 0.62 {
+                ColorRgba::new(1.0, 1.0, 1.0, 0.96)
+            } else {
+                frame_color.with_alpha(0.92)
+            },
         );
     }
 }

@@ -2,6 +2,7 @@
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const ASSET_VER = "2";
 
 const esc = (s) =>
   String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -260,7 +261,7 @@ function renderWidgets() {
   grid.innerHTML = list
     .map((w) => {
       const idx = WIDGETS.indexOf(w);
-      const tileSrc = `assets/widgets/tiles/${w.id}-${state.theme}.png`;
+      const tileSrc = `assets/widgets/tiles/${w.id}-${state.theme}.png?v=${ASSET_VER}`;
       const chips = [
         ...w.actions.slice(0, 2).map((a) => `<span class="wg-chip">${esc(a.split(":")[0])}</span>`),
         w.settings ? `<span class="wg-chip">Settings</span>` : "",
@@ -298,7 +299,7 @@ function renderPopovers() {
   $("#pop-grid").innerHTML = list
     .map((p) => {
       const wIdx = WIDGETS.findIndex((w) => w.id === p.id);
-      const src = `assets/widgets/popovers/${p.id}-${state.popTheme}.png`;
+      const src = `assets/widgets/popovers/${p.id}-${state.popTheme}.png?v=${ASSET_VER}`;
       return `
         <article class="pop-card" data-open-pop="${esc(p.id)}" data-widx="${wIdx}">
           <div class="pop-shot" data-theme="${state.popTheme}">
@@ -343,7 +344,7 @@ function renderMarketplace() {
       <article class="mkt-card" data-mkt="${i}">
         <div class="mkt-preview" data-theme="${state.theme}">
           <span class="mkt-badge">${esc(m.badge)}</span>
-          <img src="assets/widgets/marketplace/${m.slug}-${state.theme}.png" alt="${esc(m.title)} Direct2D widget preview" loading="lazy">
+          <img src="assets/widgets/marketplace/${m.slug}-${state.theme}.png?v=${ASSET_VER}" alt="${esc(m.title)} Direct2D widget preview" loading="lazy">
         </div>
         <div class="mkt-body">
           <div class="mkt-head">
@@ -391,7 +392,7 @@ function syncModal() {
   $("#modal-title").textContent = w.name;
   $("#modal-id").textContent = w.id;
   $("#modal-desc").textContent = w.desc;
-  $("#modal-tile-img").src = `assets/widgets/tiles/${w.id}-${th}.png`;
+  $("#modal-tile-img").src = `assets/widgets/tiles/${w.id}-${th}.png?v=${ASSET_VER}`;
   $("#modal-tile-img").alt = `${w.name} Direct2D dock tile`;
 
   const stage = $("#modal-stage");
@@ -400,7 +401,7 @@ function syncModal() {
   if (w.pop) {
     popWrap.hidden = false;
     stage.classList.add("has-both");
-    $("#modal-pop-img").src = `assets/widgets/popovers/${w.pop}-${th}.png`;
+    $("#modal-pop-img").src = `assets/widgets/popovers/${w.pop}-${th}.png?v=${ASSET_VER}`;
     $("#modal-pop-img").alt = `${w.name} Direct2D popover`;
   } else {
     popWrap.hidden = true;

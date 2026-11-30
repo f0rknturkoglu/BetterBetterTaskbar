@@ -67,6 +67,33 @@ pub fn format_duration_hm(total_minutes: u32) -> String {
     }
 }
 
+/// The sun never sets (midnight sun) or never rises (polar night) today.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PolarDay {
+    MidnightSun,
+    PolarNight,
+}
+
+/// Whether the sun stays above / below the horizon all day at this latitude.
+pub fn polar_state(lat_deg: f64, day_of_year: u32) -> Option<PolarDay> {
+    let gamma = (2.0 * PI / 365.0) * (day_of_year as f64 - 1.0);
+    let decl = 0.006918 - 0.399912 * gamma.cos() + 0.070257 * gamma.sin()
+        - 0.006758 * (2.0 * gamma).cos()
+        + 0.000907 * (2.0 * gamma).sin()
+        - 0.002697 * (3.0 * gamma).cos()
+        + 0.00148 * (3.0 * gamma).sin();
+    let lat_rad = lat_deg.to_radians();
+    let cos_ha =
+        (90.833f64.to_radians().cos() / (lat_rad.cos() * decl.cos())) - lat_rad.tan() * decl.tan();
+    if cos_ha > 1.0 {
+        Some(PolarDay::PolarNight)
+    } else if cos_ha < -1.0 {
+        Some(PolarDay::MidnightSun)
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SolarSnapshot {
     pub sunrise_hours: f64,
@@ -80,6 +107,9 @@ pub struct SolarSnapshot {
     pub arc_progress: f32,
     pub next_is_sunset: bool,
     pub minutes_until_next: u32,
+    /// Set when there is no sunrise or no sunset today; the times above are then
+    /// placeholders and must not be shown.
+    pub polar: Option<PolarDay>,
 }
 
 /// Computes full solar metrics (sunrise/sunset, solar noon, civil twilight, day/night arc progress).
@@ -96,14 +126,20 @@ pub fn compute_solar_snapshot(
         .map(|(a, b)| (Some(a), Some(b)))
         .unwrap_or((None, None));
 
-    let daylight_hours = if ss >= sr { ss - sr } else { 24.0 - sr + ss };
+    let polar = polar_state(lat_deg, day_of_year);
+    let daylight_hours = match polar {
+        Some(PolarDay::MidnightSun) => 24.0,
+        Some(PolarDay::PolarNight) => 0.0,
+        None if ss >= sr => ss - sr,
+        None => 24.0 - sr + ss,
+    };
     let solar_noon_hours = (sr + daylight_hours * 0.5).rem_euclid(24.0);
     let now_h = now_hours.rem_euclid(24.0);
 
-    let is_daytime = if ss >= sr {
-        now_h >= sr && now_h < ss
-    } else {
-        now_h >= sr || now_h < ss
+    let is_daytime = match polar {
+        Some(p) => p == PolarDay::MidnightSun,
+        None if ss >= sr => now_h >= sr && now_h < ss,
+        None => now_h >= sr || now_h < ss,
     };
 
     let (arc_progress, next_is_sunset, hours_until_next) = if is_daytime {
@@ -123,6 +159,7 @@ pub fn compute_solar_snapshot(
         (prog, false, rem)
     };
 
+    let arc_progress = if polar.is_some() { 0.5 } else { arc_progress };
     SolarSnapshot {
         sunrise_hours: sr,
         sunset_hours: ss,
@@ -134,7 +171,12 @@ pub fn compute_solar_snapshot(
         is_daytime,
         arc_progress,
         next_is_sunset,
-        minutes_until_next: (hours_until_next * 60.0).round() as u32,
+        minutes_until_next: if polar.is_some() {
+            0
+        } else {
+            (hours_until_next * 60.0).round() as u32
+        },
+        polar,
     }
 }
 

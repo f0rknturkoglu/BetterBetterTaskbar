@@ -242,6 +242,7 @@ fn automations_dynamic_surface_and_50_widgets_with_12_themes() {
         virtual_desktop_index: 1,
         virtual_desktop_count: 1,
         clipboard_preview: "Hello Rust",
+        recent_files: &[],
         audio_sessions: &[],
         custom_script: &custom_script,
         custom_widget_outputs: &std::collections::HashMap::new(),

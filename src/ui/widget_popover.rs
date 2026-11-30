@@ -208,7 +208,8 @@ const TODO_MAX_ROWS: usize = 10;
 impl PopoverContent {
     fn size(&self) -> (f32, f32) {
         match self {
-            PopoverContent::Weather { .. } => (340.0, 330.0),
+            // Five forecast rows plus the footer; 330 clipped the last day.
+            PopoverContent::Weather { .. } => (340.0, 356.0),
             PopoverContent::System { hw } => {
                 let rows = if hw.gpu_percent.is_some() { 3.0 } else { 2.0 };
                 (360.0, 102.0 + rows * 82.0)
@@ -1123,12 +1124,13 @@ unsafe fn paint(st: &mut PopoverState) {
                         TextAlign::Leading,
                         fg2
                     );
+                    let hero_g = crate::render::primitives::weather_glyph(s.weather_code);
                     draw_glyph(
                         &st.ctx.d2d_factory,
                         &rt,
                         RectF::new(PAD, 44.0, 44.0, 44.0),
-                        GlyphKind::Weather,
-                        accent,
+                        hero_g,
+                        sky_tint(&st.tokens, hero_g),
                     );
                     text!(
                         &temp(s.temp_c, unit),
@@ -1176,9 +1178,16 @@ unsafe fn paint(st: &mut PopoverState) {
                     });
                     let span = (hi - lo).max(1.0);
                     let mut y = 132.0;
+                    let today = Local::now().date_naive();
                     for d in s.forecast.iter().take(5) {
                         let day = NaiveDate::parse_from_str(&d.date, "%Y-%m-%d")
-                            .map(|nd| nd.format("%a").to_string())
+                            .map(|nd| {
+                                if nd == today {
+                                    "Today".to_string()
+                                } else {
+                                    nd.format("%a").to_string()
+                                }
+                            })
                             .unwrap_or_else(|_| d.date.clone());
                         text!(
                             &day,
@@ -1188,19 +1197,21 @@ unsafe fn paint(st: &mut PopoverState) {
                             TextAlign::Leading,
                             fg
                         );
+                        // Each day shows its sky, so the week reads at a glance.
+                        let dg = crate::render::primitives::weather_glyph(d.weather_code);
+                        draw_glyph(
+                            &st.ctx.d2d_factory,
+                            &rt,
+                            RectF::new(PAD + 44.0, y + 6.0, 16.0, 16.0),
+                            dg,
+                            sky_tint(&st.tokens, dg),
+                        );
                         // Chance of rain (only when it is meaningful).
                         if let Some(p) = d.precip_chance.filter(|p| *p >= 10) {
                             let rain_col = ColorRgba::new(0.30, 0.60, 0.95, 1.0);
-                            draw_glyph(
-                                &st.ctx.d2d_factory,
-                                &rt,
-                                RectF::new(PAD + 44.0, y + 8.0, 11.0, 11.0),
-                                GlyphKind::Drop,
-                                rain_col,
-                            );
                             text!(
                                 &format!("{p}%"),
-                                RectF::new(PAD + 57.0, y, 36.0, 28.0),
+                                RectF::new(PAD + 64.0, y, 30.0, 28.0),
                                 11.0,
                                 TextWeight::Normal,
                                 TextAlign::Leading,
@@ -1398,7 +1409,8 @@ unsafe fn paint(st: &mut PopoverState) {
                         fg2
                     );
                 } else {
-                    for (idx, (name, pid, pct)) in procs.top_cpu_list.iter().take(5).enumerate() {
+                    for (idx, (exe, pid, pct)) in procs.top_cpu_list.iter().take(5).enumerate() {
+                        let name = &crate::productivity::screentime::friendly_app_name(exe);
                         let r = RectF::new(PAD, y, w, 36.0);
                         draw_button_bg(&rt, r, st.tokens.widget_card, false);
                         let frac = (*pct / 100.0).clamp(0.0, 1.0);
@@ -1456,7 +1468,8 @@ unsafe fn paint(st: &mut PopoverState) {
                 );
             } else {
                 let total_mb = (hw.ram_total_gb * 1024.0).max(1024.0);
-                for (idx, (name, pid, mb)) in procs.top_ram_list.iter().take(5).enumerate() {
+                for (idx, (exe, pid, mb)) in procs.top_ram_list.iter().take(5).enumerate() {
+                    let name = &crate::productivity::screentime::friendly_app_name(exe);
                     let r = RectF::new(PAD, y, w, 36.0);
                     draw_button_bg(&rt, r, st.tokens.widget_card, false);
                     let frac = (*mb as f32 / total_mb).clamp(0.0, 1.0);
@@ -1775,7 +1788,9 @@ unsafe fn paint(st: &mut PopoverState) {
                 ("Low", st.tokens.warning)
             } else if pct.is_some() {
                 (
-                    if hw.battery_ac_online {
+                    if hw.battery_ac_online && pct.is_some_and(|p| p >= 99) {
+                        "Full"
+                    } else if hw.battery_ac_online {
                         "Plugged in"
                     } else {
                         "On Battery"
@@ -1784,6 +1799,19 @@ unsafe fn paint(st: &mut PopoverState) {
                 )
             } else {
                 ("AC Power", accent)
+            };
+            // The gauge speaks battery health (green / amber / red), not the
+            // theme accent, matching the dock tile.
+            let gauge_col = if hw.battery_charging {
+                st.tokens.success
+            } else {
+                match pct {
+                    Some(p) if p <= 10 => st.tokens.danger,
+                    Some(p) if p <= 20 => st.tokens.warning,
+                    Some(_) if hw.energy_saver_active => st.tokens.warning,
+                    Some(_) => st.tokens.success,
+                    None => accent,
+                }
             };
             text!(
                 "Power & Battery",
@@ -1814,7 +1842,7 @@ unsafe fn paint(st: &mut PopoverState) {
                 pct,
                 hw.battery_charging,
                 fg,
-                status_col,
+                gauge_col,
             );
             let big = pct.map(|p| format!("{p}%")).unwrap_or_else(|| "AC".into());
             text!(
@@ -1833,7 +1861,9 @@ unsafe fn paint(st: &mut PopoverState) {
                     crate::productivity::sunrise::format_duration_hm(secs / 60)
                 )
             } else if pct.is_some() {
-                if hw.battery_ac_online {
+                if hw.battery_ac_online && pct.is_some_and(|p| p >= 99) {
+                    "Fully charged · on AC power".into()
+                } else if hw.battery_ac_online {
                     "Connected to AC power".into()
                 } else {
                     "Discharging on battery".into()
@@ -1871,7 +1901,16 @@ unsafe fn paint(st: &mut PopoverState) {
             ];
             for (i, (k, v)) in cards.iter().enumerate() {
                 let r = RectF::new(PAD + i as f32 * (cw + 8.0), 130.0, cw, 50.0);
-                draw_button_bg(&rt, r, st.tokens.widget_card, false);
+                // The Energy Saver card is a door to its Windows switch: Windows has
+                // no public API to flip it, so the card opens exactly that page.
+                let actionable = i == 1;
+                let hov = actionable && st.hover.is_some_and(|(hx, hy)| r.contains(hx, hy));
+                let bg = if hov {
+                    st.tokens.widget_card_hover
+                } else {
+                    st.tokens.widget_card
+                };
+                draw_button_bg(&rt, r, bg, false);
                 text!(
                     k,
                     RectF::new(r.x + 10.0, r.y + 7.0, r.width - 20.0, 16.0),
@@ -1880,14 +1919,30 @@ unsafe fn paint(st: &mut PopoverState) {
                     TextAlign::Leading,
                     fg2
                 );
+                let v_col = if actionable && hw.energy_saver_active {
+                    st.tokens.warning
+                } else {
+                    fg
+                };
                 text!(
                     v,
                     RectF::new(r.x + 10.0, r.y + 24.0, r.width - 20.0, 18.0),
                     12.5,
                     TextWeight::SemiBold,
                     TextAlign::Leading,
-                    fg
+                    v_col
                 );
+                if actionable {
+                    draw_glyph(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(r.right() - 22.0, r.y + (r.height - 12.0) * 0.5, 12.0, 12.0),
+                        GlyphKind::ChevronRight,
+                        if hov { fg } else { fg2 },
+                    );
+                    st.buttons
+                        .push(("Energy Saver".into(), "ms-settings:batterysaver".into(), r));
+                }
             }
             buttons.push(("Power & battery".into(), "ms-settings:powersleep".into()));
         }
@@ -1931,11 +1986,7 @@ unsafe fn paint(st: &mut PopoverState) {
                         GlyphKind::Usb,
                         accent,
                     );
-                    let title = if d.volume_name.is_empty() {
-                        format!("{} Removable Drive", d.label)
-                    } else {
-                        format!("{} {}", d.label, d.volume_name)
-                    };
+                    let title = crate::widgets::usb_drive_title(d);
                     text!(
                         &title,
                         RectF::new(row.x + 36.0, row.y + 6.0, w - 166.0, 18.0),
@@ -2114,12 +2165,16 @@ unsafe fn paint(st: &mut PopoverState) {
                 fg2
             );
             if let Some(p) = battery_pct {
+                // "84%" alone did not say what it measured.
                 let b_txt = if charging {
-                    format!("{p}% ⚡")
+                    format!("Charging {p}%")
                 } else {
-                    format!("{p}%")
+                    format!("Battery {p}%")
                 };
-                let pill_r = RectF::new(PAD + w - 68.0, 12.0, 68.0, 22.0);
+                let pill_w = (st.ctx.measure_text(&b_txt, &font, 11.0, TextWeight::SemiBold)
+                    + 18.0)
+                    .max(68.0);
+                let pill_r = RectF::new(PAD + w - pill_w, 12.0, pill_w, 22.0);
                 draw_button_bg(&rt, pill_r, st.tokens.success.with_alpha(0.16), true);
                 text!(
                     &b_txt,
@@ -2200,7 +2255,7 @@ unsafe fn paint(st: &mut PopoverState) {
                 fg2
             );
             text!(
-                &now.format(if h24 { "%H:%M" } else { "%I:%M %p" })
+                &now.format(if h24 { "%H:%M" } else { "%-I:%M %p" })
                     .to_string(),
                 RectF::new(PAD, 28.0, w, 40.0),
                 30.0,
@@ -2209,7 +2264,11 @@ unsafe fn paint(st: &mut PopoverState) {
                 fg
             );
             text!(
-                &now.format("%d %B %Y").to_string(),
+                &format!(
+                    "{}  ·  Week {}",
+                    now.format("%-d %B %Y"),
+                    now.iso_week().week()
+                ),
                 RectF::new(PAD, 68.0, w, 20.0),
                 12.5,
                 TextWeight::Normal,
@@ -2238,7 +2297,7 @@ unsafe fn paint(st: &mut PopoverState) {
                     10.5,
                     TextWeight::SemiBold,
                     TextAlign::Center,
-                    fg2
+                    if i >= 5 { fg2.with_alpha(0.7) } else { fg2 }
                 );
             }
             for day in 1..=days {
@@ -2262,6 +2321,11 @@ unsafe fn paint(st: &mut PopoverState) {
                     TextAlign::Center,
                     if today {
                         ColorRgba::new(1.0, 1.0, 1.0, 1.0)
+                    } else if day < now.day() {
+                        // Days already behind you recede; the rest of the month reads first.
+                        fg.with_alpha(0.42)
+                    } else if col >= 5.0 {
+                        fg2
                     } else {
                         fg
                     }
@@ -2270,15 +2334,44 @@ unsafe fn paint(st: &mut PopoverState) {
             if !world.is_empty() {
                 let mut y = gy + 24.0 + month_rows() as f32 * 32.0 + 10.0;
                 let utc = Utc::now();
+                let local_min = now.offset().local_minus_utc() / 60;
                 for (city, off) in world.iter().take(4) {
                     let h = ((utc.hour() as i32 + off).rem_euclid(24)) as u32;
                     text!(
                         city,
-                        RectF::new(PAD, y, w - 80.0, 24.0),
+                        RectF::new(PAD, y, w - 150.0, 24.0),
                         12.0,
                         TextWeight::Normal,
                         TextAlign::Leading,
                         fg
+                    );
+                    // "−3h", "+6h · Tomorrow": how far that city is from here, which
+                    // is what you actually need before calling someone.
+                    let diff_min = off * 60 - local_min;
+                    let their_day = (utc + chrono::Duration::hours(*off as i64)).date_naive();
+                    let day_lbl = match (their_day - now.date_naive()).num_days() {
+                        1 => " · Tomorrow",
+                        -1 => " · Yesterday",
+                        _ => "",
+                    };
+                    let rel = if diff_min == 0 {
+                        format!("Same time{day_lbl}")
+                    } else {
+                        let sign = if diff_min > 0 { "+" } else { "−" };
+                        let a = diff_min.abs();
+                        if a % 60 == 0 {
+                            format!("{sign}{}h{day_lbl}", a / 60)
+                        } else {
+                            format!("{sign}{}h {}m{day_lbl}", a / 60, a % 60)
+                        }
+                    };
+                    text!(
+                        &rel,
+                        RectF::new(PAD, y, w - 54.0, 24.0),
+                        11.0,
+                        TextWeight::Normal,
+                        TextAlign::Trailing,
+                        fg2
                     );
                     text!(
                         &format!("{:02}:{:02}", h, utc.minute()),
@@ -2299,26 +2392,33 @@ unsafe fn paint(st: &mut PopoverState) {
         }
         Some(PopoverContent::SunriseSunset { snap, lat, lon }) => {
             use crate::productivity::sunrise::{format_duration_hm, format_hours_hhmm};
-            let sr = format_hours_hhmm(snap.sunrise_hours);
-            let ss = format_hours_hhmm(snap.sunset_hours);
-            let noon = format_hours_hhmm(snap.solar_noon_hours);
+            use crate::productivity::sunrise::PolarDay;
+            let polar = snap.polar;
+            let dash = || "—".to_string();
+            let sr = if polar.is_some() { dash() } else { format_hours_hhmm(snap.sunrise_hours) };
+            let ss = if polar.is_some() { dash() } else { format_hours_hhmm(snap.sunset_hours) };
+            let noon = if polar.is_some() { dash() } else { format_hours_hhmm(snap.solar_noon_hours) };
             let dl_mins = (snap.daylight_hours * 60.0).round() as u32;
             let dl_str = format_duration_hm(dl_mins);
             let until_str = format_duration_hm(snap.minutes_until_next);
-            let next_lbl = if snap.next_is_sunset {
-                format!("Sunset in {until_str}")
-            } else {
-                format!("Sunrise in {until_str}")
+            let next_lbl = match polar {
+                Some(PolarDay::PolarNight) => "Polar night · the sun stays below the horizon".into(),
+                Some(PolarDay::MidnightSun) => "Midnight sun · the sun stays up all day".into(),
+                None if snap.next_is_sunset => format!("Sunset in {until_str}"),
+                None => format!("Sunrise in {until_str}"),
             };
             let badge_col = if snap.is_daytime {
                 st.tokens.warning
             } else {
                 accent
             };
-            let badge_txt = if snap.is_daytime {
-                format!("Daylight · {:.0}%", snap.arc_progress * 100.0)
-            } else {
-                format!("Night · {:.0}%", snap.arc_progress * 100.0)
+            let badge_txt = match polar {
+                Some(PolarDay::PolarNight) => "Polar night".to_string(),
+                Some(PolarDay::MidnightSun) => "Midnight sun".to_string(),
+                None if snap.is_daytime => {
+                    format!("Daylight · {:.0}%", snap.arc_progress * 100.0)
+                }
+                None => format!("Night · {:.0}%", snap.arc_progress * 100.0),
             };
 
             text!(
@@ -2401,16 +2501,27 @@ unsafe fn paint(st: &mut PopoverState) {
                 .civil_dusk_hours
                 .map(format_hours_hhmm)
                 .unwrap_or_else(|| "—".into());
-            let golden_morning_end = format_hours_hhmm(snap.sunrise_hours + 1.0);
-            let golden_evening_start = format_hours_hhmm(snap.sunset_hours - 1.0);
+            let golden = if polar.is_some() {
+                dash()
+            } else {
+                format!(
+                    "{sr}–{} · {}–{ss}",
+                    format_hours_hhmm(snap.sunrise_hours + 1.0),
+                    format_hours_hhmm(snap.sunset_hours - 1.0)
+                )
+            };
             let cards = [
                 ("Daylight", dl_str),
                 ("Night Length", format_duration_hm(1440u32.saturating_sub(dl_mins))),
-                ("Civil Twilight", format!("{dawn} · {dusk}")),
                 (
-                    "Golden Hours",
-                    format!("{sr}–{golden_morning_end} · {golden_evening_start}–{ss}"),
+                    "Civil Twilight",
+                    if snap.civil_dawn_hours.is_none() && snap.civil_dusk_hours.is_none() {
+                        "None today".to_string()
+                    } else {
+                        format!("{dawn} · {dusk}")
+                    },
                 ),
+                ("Golden Hours", golden),
             ];
             let cw = (w - 8.0) * 0.5;
             let ch = 46.0;
@@ -2885,7 +2996,7 @@ unsafe fn paint(st: &mut PopoverState) {
                 let end = Local::now() + chrono::Duration::seconds(remaining_sec as i64);
                 format!(
                     "Ends at {} · {} total",
-                    end.format("%H:%M:%S"),
+                    end.format(if st.settings.clock_24_hour { "%H:%M" } else { "%-I:%M %p" }),
                     cd.total_label()
                 )
             } else {
@@ -3056,9 +3167,9 @@ unsafe fn paint(st: &mut PopoverState) {
                     fg,
                 );
                 let title = if d.label.is_empty() {
-                    format!("{}  Local Disk", d.letter)
+                    format!("{}:  Local Disk", d.letter.trim_end_matches(':'))
                 } else {
-                    format!("{}  {}", d.letter, d.label)
+                    format!("{}:  {}", d.letter.trim_end_matches(':'), d.label)
                 };
                 text!(
                     &title,
@@ -3128,29 +3239,42 @@ unsafe fn paint(st: &mut PopoverState) {
         Some(PopoverContent::Todos { items }) => {
             let open = items.iter().filter(|i| !i.done).count();
             let done = items.len() - open;
-            // Reminders-style header: list title in the accent colour, open count big.
+            // Same header as every other popover (grey title + status pill); the
+            // list below keeps its Reminders look and behaviour.
             text!(
-                "Reminders",
-                RectF::new(PAD, 12.0, w - 60.0, 28.0),
-                20.0,
-                TextWeight::Bold,
+                "To-do",
+                RectF::new(PAD, 12.0, w - 110.0, 22.0),
+                13.0,
+                TextWeight::SemiBold,
                 TextAlign::Leading,
-                accent
+                fg2
             );
-            text!(
-                &open.to_string(),
-                RectF::new(PAD, 12.0, w, 28.0),
-                20.0,
-                TextWeight::Bold,
-                TextAlign::Trailing,
-                fg
-            );
+            if !items.is_empty() {
+                let (pill_txt, pill_col) = if open == 0 {
+                    ("All done".to_string(), st.tokens.success)
+                } else {
+                    (format!("{open} open"), accent)
+                };
+                let pill_w = (st
+                    .ctx
+                    .measure_text(&pill_txt, &font, 11.0, TextWeight::SemiBold)
+                    + 18.0)
+                    .max(56.0);
+                let pill_r = RectF::new(PAD + w - pill_w, 12.0, pill_w, 22.0);
+                draw_button_bg(&rt, pill_r, pill_col.with_alpha(0.16), true);
+                text!(
+                    &pill_txt,
+                    pill_r,
+                    11.0,
+                    TextWeight::SemiBold,
+                    TextAlign::Center,
+                    pill_col
+                );
+            }
             let sub = if items.is_empty() {
                 "Nothing to do".to_string()
-            } else if done > 0 {
-                format!("{open} open · {done} completed")
             } else {
-                format!("{open} open")
+                format!("{done} of {} completed", items.len())
             };
             text!(
                 &sub,
@@ -3341,7 +3465,7 @@ unsafe fn paint(st: &mut PopoverState) {
             if items.is_empty() {
                 y += TODO_ROW_H;
             }
-            // "New Reminder" row: click (or just start typing) to add.
+            // "New task" row: click (or just start typing) to add.
             let add = RectF::new(PAD - 8.0, y, w + 16.0, TODO_ROW_H);
             st.add_rect = add;
             let cy = y + TODO_ROW_H / 2.0;
@@ -3434,7 +3558,7 @@ unsafe fn paint(st: &mut PopoverState) {
                         );
                     }
                     text!(
-                        "New Reminder",
+                        "New task",
                         RectF::new(PAD + 28.0, y, w - 28.0, TODO_ROW_H),
                         13.0,
                         TextWeight::SemiBold,
@@ -3453,11 +3577,11 @@ unsafe fn paint(st: &mut PopoverState) {
         }) => {
             text!(
                 loc.get_or("KeyboardLayout", "Keyboard Layout"),
-                RectF::new(PAD, 12.0, w - 76.0, 24.0),
-                14.0,
+                RectF::new(PAD, 12.0, w - 76.0, 22.0),
+                13.0,
                 TextWeight::SemiBold,
                 TextAlign::Leading,
-                fg
+                fg2
             );
             let pill = RectF::new(PAD + w - 64.0, 12.0, 64.0, 22.0);
             draw_button_bg(&rt, pill, accent.with_alpha(0.18), true);
@@ -3753,15 +3877,15 @@ unsafe fn paint(st: &mut PopoverState) {
             } else {
                 text!(
                     loc.get_or("QuickSettings", "Quick Settings"),
-                    RectF::new(PAD, 12.0, w - 156.0, 24.0),
-                    14.0,
+                    RectF::new(PAD, 12.0, w - 156.0, 22.0),
+                    13.0,
                     TextWeight::SemiBold,
                     TextAlign::Leading,
-                    fg
+                    fg2
                 );
                 let mic_w = 74.0;
                 let mic_right = if battery_pct.is_some() {
-                    PAD + w - 58.0
+                    PAD + w - 66.0
                 } else {
                     PAD + w
                 };
@@ -3799,14 +3923,28 @@ unsafe fn paint(st: &mut PopoverState) {
                 );
                 st.buttons.push(("Mic".into(), "qs_mic".into(), mic_r));
                 if let Some(bp) = battery_pct {
-                    let bat_str = if battery_charging {
-                        format!("{bp}% ⚡")
+                    // A bare "84%" in the corner did not say what it measured.
+                    let bcol = if battery_charging {
+                        st.tokens.success
+                    } else if bp <= 10 {
+                        st.tokens.danger
+                    } else if bp <= 20 {
+                        st.tokens.warning
                     } else {
-                        format!("{bp}%")
+                        st.tokens.success
                     };
+                    draw_battery_gauge(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(PAD + w - 58.0, 17.0, 21.0, 11.0),
+                        Some(bp),
+                        battery_charging,
+                        fg2,
+                        bcol,
+                    );
                     text!(
-                        &bat_str,
-                        RectF::new(PAD + w - 54.0, 14.0, 54.0, 20.0),
+                        &format!("{bp}%"),
+                        RectF::new(PAD + w - 34.0, 13.0, 34.0, 20.0),
                         11.5,
                         TextWeight::SemiBold,
                         TextAlign::Trailing,
@@ -4047,22 +4185,38 @@ unsafe fn paint(st: &mut PopoverState) {
             }
         }
         Some(PopoverContent::Notes { items }) => {
+            // Standard popover header; the amber pill matches the tile's note plate.
             text!(
                 loc.get_or("QuickNotes", "Quick Notes"),
-                RectF::new(PAD, 12.0, w - 50.0, 26.0),
-                17.0,
-                TextWeight::Bold,
+                RectF::new(PAD, 12.0, w - 110.0, 22.0),
+                13.0,
+                TextWeight::SemiBold,
                 TextAlign::Leading,
-                accent
-            );
-            text!(
-                &items.len().to_string(),
-                RectF::new(PAD, 12.0, w, 26.0),
-                17.0,
-                TextWeight::Bold,
-                TextAlign::Trailing,
                 fg2
             );
+            if !items.is_empty() {
+                let pill_txt = if items.len() == 1 {
+                    "1 note".to_string()
+                } else {
+                    format!("{} notes", items.len())
+                };
+                let pill_col = st.tokens.warning;
+                let pill_w = (st
+                    .ctx
+                    .measure_text(&pill_txt, &font, 11.0, TextWeight::SemiBold)
+                    + 18.0)
+                    .max(56.0);
+                let pill_r = RectF::new(PAD + w - pill_w, 12.0, pill_w, 22.0);
+                draw_button_bg(&rt, pill_r, pill_col.with_alpha(0.16), true);
+                text!(
+                    &pill_txt,
+                    pill_r,
+                    11.0,
+                    TextWeight::SemiBold,
+                    TextAlign::Center,
+                    pill_col
+                );
+            }
             st.todo_rows.clear();
             let mut y = 50.0;
             let hover = st.hover;
@@ -4074,12 +4228,23 @@ unsafe fn paint(st: &mut PopoverState) {
                 }
                 text!(
                     &n.text,
-                    RectF::new(PAD, y, w - 30.0, TODO_ROW_H),
+                    RectF::new(PAD, y, w - 72.0, TODO_ROW_H),
                     12.5,
                     TextWeight::Normal,
                     TextAlign::Leading,
                     fg
                 );
+                // When it was written; the delete button takes this spot on hover.
+                if !hovered && !n.updated_at.trim().is_empty() {
+                    text!(
+                        n.updated_at.trim(),
+                        RectF::new(PAD, y, w, TODO_ROW_H),
+                        11.0,
+                        TextWeight::Normal,
+                        TextAlign::Trailing,
+                        fg2
+                    );
+                }
                 let del = RectF::new(row.right() - 30.0, y + 6.0, 24.0, 24.0);
                 if hovered {
                     let dh = hover.is_some_and(|(hx, hy)| del.contains(hx, hy));
@@ -4238,7 +4403,8 @@ unsafe fn paint(st: &mut PopoverState) {
                     fg2
                 );
             }
-            for (app, secs) in top_apps.iter().take(6) {
+            for (app_exe, secs) in top_apps.iter().take(6) {
+                let app = &crate::productivity::screentime::friendly_app_name(app_exe);
                 let mins = secs / 60;
                 let dur = if mins >= 60 {
                     format!("{}h {}m", mins / 60, mins % 60)
@@ -4343,7 +4509,11 @@ unsafe fn paint(st: &mut PopoverState) {
                     TextAlign::Leading,
                     fg
                 );
-                let rem = crate::productivity::calendar::format_time_until(ev.start_epoch, now_ep);
+                let rem = crate::productivity::calendar::format_time_until(
+                    ev.start_epoch,
+                    now_ep,
+                    st.settings.clock_24_hour,
+                );
                 text!(
                     &rem,
                     RectF::new(PAD, y + 3.0, w - 10.0, 20.0),
@@ -4543,20 +4713,25 @@ unsafe fn paint(st: &mut PopoverState) {
         Some(PopoverContent::RecentFiles { files }) => {
             text!(
                 "Recent Files",
-                RectF::new(PAD, 12.0, w - 80.0, 22.0),
-                13.5,
+                RectF::new(PAD, 12.0, w - 100.0, 22.0),
+                13.0,
                 TextWeight::SemiBold,
                 TextAlign::Leading,
-                fg
+                fg2
             );
-            text!(
-                &format!("{} items", files.len()),
-                RectF::new(PAD + w - 80.0, 12.0, 80.0, 22.0),
-                11.0,
-                TextWeight::SemiBold,
-                TextAlign::Trailing,
-                accent
-            );
+            if !files.is_empty() {
+                let pill_txt = if files.len() == 1 {
+                    "1 file".to_string()
+                } else {
+                    format!("{} files", files.len())
+                };
+                let pill_w = (st.ctx.measure_text(&pill_txt, &font, 11.0, TextWeight::SemiBold)
+                    + 18.0)
+                    .max(56.0);
+                let pill = RectF::new(PAD + w - pill_w, 12.0, pill_w, 22.0);
+                draw_button_bg(&rt, pill, accent.with_alpha(0.16), true);
+                text!(&pill_txt, pill, 11.0, TextWeight::SemiBold, TextAlign::Center, accent);
+            }
             let mut y = 44.0;
             if files.is_empty() {
                 text!(
@@ -4621,10 +4796,10 @@ unsafe fn paint(st: &mut PopoverState) {
             text!(
                 "Clipboard Preview",
                 RectF::new(PAD, 12.0, w - 90.0, 22.0),
-                13.5,
+                13.0,
                 TextWeight::SemiBold,
                 TextAlign::Leading,
-                fg
+                fg2
             );
             let pill = RectF::new(PAD + w - 78.0, 12.0, 78.0, 22.0);
             draw_button_bg(&rt, pill, accent.with_alpha(0.16), true);
@@ -4638,18 +4813,29 @@ unsafe fn paint(st: &mut PopoverState) {
             );
             let card_r = RectF::new(PAD, 44.0, w, 108.0);
             draw_button_bg(&rt, card_r, st.tokens.widget_card, false);
-            text!(
-                if preview.is_empty() {
-                    "Clipboard text is empty.\nCopy any text to inspect or open Win+V history."
-                } else {
-                    preview.as_str()
-                },
-                RectF::new(card_r.x + 12.0, card_r.y + 10.0, card_r.width - 24.0, card_r.height - 20.0),
-                12.0,
-                TextWeight::Normal,
-                TextAlign::Leading,
-                if preview.is_empty() { fg2 } else { fg }
-            );
+            // Up to five wrapped lines: the old single centred line cut most
+            // copies after a few words, and "\n" in the empty hint never broke.
+            let body = if preview.is_empty() {
+                "Clipboard text is empty.\nCopy any text to inspect it, or open Win+V history."
+            } else {
+                preview.as_str()
+            };
+            let inner_w = card_r.width - 24.0;
+            let lines = wrap_text_lines(&mut st.ctx, body, &font, 12.0, inner_w, 5);
+            let line_h = 17.0;
+            let block_h = line_h * lines.len() as f32;
+            let mut ly = card_r.y + ((card_r.height - block_h) * 0.5).max(8.0);
+            for l in &lines {
+                text!(
+                    l,
+                    RectF::new(card_r.x + 12.0, ly, inner_w, line_h),
+                    12.0,
+                    TextWeight::Normal,
+                    TextAlign::Leading,
+                    if preview.is_empty() { fg2 } else { fg }
+                );
+                ly += line_h;
+            }
             buttons.push(("Win+V History".into(), "clip:history".into()));
             buttons.push(("Clear".into(), "clip:clear".into()));
             buttons.push((loc.get_or("Refresh", "Refresh").into(), "clip:refresh".into()));
@@ -4868,19 +5054,31 @@ unsafe fn paint(st: &mut PopoverState) {
                     ring_cy,
                     20.0,
                     3.8,
-                    if fq.configured { f_pct / 100.0 } else { 0.0 },
+                    if fq.known() { f_pct / 100.0 } else { 0.0 },
                     fg2.with_alpha(0.22),
                     r_col,
                 );
-                text!(
-                    fq.provider.badge_code(),
-                    RectF::new(ring_cx - 18.0, ring_cy - 8.0, 36.0, 16.0),
-                    11.0,
-                    TextWeight::Bold,
-                    TextAlign::Center,
-                    if fq.configured { brand } else { fg2 }
-                );
-                let status_str = if fq.configured {
+                if let Some(b) =
+                    crate::render::svg_icon::BrandIcon::for_ai_badge(fq.provider.badge_code())
+                {
+                    crate::render::svg_icon::draw_brand_icon(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(ring_cx - 10.0, ring_cy - 10.0, 20.0, 20.0),
+                        b,
+                        if fq.configured { brand } else { fg2 },
+                    );
+                } else {
+                    text!(
+                        fq.provider.badge_code(),
+                        RectF::new(ring_cx - 18.0, ring_cy - 8.0, 36.0, 16.0),
+                        11.0,
+                        TextWeight::Bold,
+                        TextAlign::Center,
+                        if fq.configured { brand } else { fg2 }
+                    );
+                }
+                let status_str = if fq.known() {
                     format!("{f_pct:.0}%")
                 } else {
                     "—".into()
@@ -4904,26 +5102,41 @@ unsafe fn paint(st: &mut PopoverState) {
                     r_col
                 );
 
-                for (idx, (lbl, bpct, bcol)) in [
-                    ("5h", fq.session_used_pct.clamp(0.0, 100.0), r_col),
-                    ("7d", fq.weekly_used_pct.clamp(0.0, 100.0), accent),
-                ]
-                .into_iter()
-                .enumerate()
-                {
+                let (lbl_a, lbl_b) = fq.bar_labels();
+                // Pool names ("Gemini") need more room than "5h".
+                let lbl_w = if lbl_a.len() > 2 { 44.0 } else { 22.0 };
+                let mut bars = vec![(lbl_a, fq.session_used_pct.clamp(0.0, 100.0), r_col)];
+                if !lbl_b.is_empty() {
+                    bars.push((lbl_b, fq.weekly_used_pct.clamp(0.0, 100.0), accent));
+                }
+                if !fq.known() {
+                    // No exact figure: explain instead of drawing empty bars.
+                    bars.clear();
+                    for (i, line) in fq.detail_lines.iter().take(3).enumerate() {
+                        text!(
+                            line,
+                            RectF::new(left_x, hero.y + 36.0 + i as f32 * 19.0, info_w, 17.0),
+                            10.5,
+                            TextWeight::Normal,
+                            TextAlign::Leading,
+                            if i == 0 { fg } else { fg2 }
+                        );
+                    }
+                }
+                for (idx, (lbl, bpct, bcol)) in bars.into_iter().enumerate() {
                     let by = hero.y + 34.0 + idx as f32 * 22.0;
                     text!(
                         lbl,
-                        RectF::new(left_x, by, 22.0, 16.0),
+                        RectF::new(left_x, by, lbl_w, 16.0),
                         10.5,
                         TextWeight::SemiBold,
                         TextAlign::Leading,
                         fg2
                     );
-                    let bar_x = left_x + 26.0;
-                    let bar_w = (info_w - 66.0).max(40.0);
+                    let bar_x = left_x + lbl_w + 4.0;
+                    let bar_w = (info_w - 44.0 - lbl_w).max(40.0);
                     draw_button_bg(&rt, RectF::new(bar_x, by + 5.0, bar_w, 6.0), fg2.with_alpha(0.16), true);
-                    if fq.configured && bpct > 0.2 {
+                    if fq.known() && bpct > 0.2 {
                         draw_button_bg(
                             &rt,
                             RectF::new(bar_x, by + 5.0, (bar_w * (bpct / 100.0)).max(6.0), 6.0),
@@ -4932,7 +5145,11 @@ unsafe fn paint(st: &mut PopoverState) {
                         );
                     }
                     text!(
-                        &format!("{bpct:.0}%"),
+                        &if fq.known() {
+                            format!("{bpct:.0}%")
+                        } else {
+                            "—".into()
+                        },
                         RectF::new(bar_x + bar_w + 4.0, by, 36.0, 16.0),
                         10.5,
                         TextWeight::SemiBold,
@@ -4941,7 +5158,7 @@ unsafe fn paint(st: &mut PopoverState) {
                     );
                 }
 
-                if let Some(detail) = fq.detail_lines.first() {
+                if let Some(detail) = fq.detail_lines.first().filter(|_| fq.known()) {
                     text!(
                         detail,
                         RectF::new(left_x, hero.y + 79.0, info_w, 16.0),
@@ -4976,12 +5193,26 @@ unsafe fn paint(st: &mut PopoverState) {
                         st.tokens.widget_card
                     };
                     draw_button_bg(&rt, r, bg, false);
-                    draw_button_bg(
-                        &rt,
-                        RectF::new(r.x + 8.0, r.y + 11.0, 7.0, 7.0),
-                        if q.configured { brand } else { fg2.with_alpha(0.35) },
-                        true,
-                    );
+                    // Provider logo where one is freely licensed, else the brand dot.
+                    let mark_col = if q.configured { brand } else { fg2.with_alpha(0.45) };
+                    if let Some(b) =
+                        crate::render::svg_icon::BrandIcon::for_ai_badge(q.provider.badge_code())
+                    {
+                        crate::render::svg_icon::draw_brand_icon(
+                            &st.ctx.d2d_factory,
+                            &rt,
+                            RectF::new(r.x + 6.0, r.y + 7.5, 11.0, 11.0),
+                            b,
+                            mark_col,
+                        );
+                    } else {
+                        draw_button_bg(
+                            &rt,
+                            RectF::new(r.x + 8.0, r.y + 11.0, 7.0, 7.0),
+                            mark_col,
+                            true,
+                        );
+                    }
                     text!(
                         q.provider.short_name(),
                         RectF::new(r.x + 20.0, r.y + 5.0, cw - 62.0, 17.0),
@@ -4991,7 +5222,7 @@ unsafe fn paint(st: &mut PopoverState) {
                         if q.configured { fg } else { fg2 }
                     );
                     text!(
-                        &if q.configured {
+                        &if q.known() {
                             format!("{pct:.0}%")
                         } else {
                             "—".into()
@@ -5016,7 +5247,7 @@ unsafe fn paint(st: &mut PopoverState) {
                         fg2.with_alpha(0.15),
                         true,
                     );
-                    if q.configured && pct > 0.2 {
+                    if q.known() && pct > 0.2 {
                         draw_button_bg(
                             &rt,
                             RectF::new(
@@ -5063,17 +5294,37 @@ unsafe fn paint(st: &mut PopoverState) {
                         st.tokens.widget_card
                     };
                     draw_button_bg(&rt, r, bg, false);
-                    draw_button_bg(
-                        &rt,
-                        RectF::new(r.x + 10.0, r.y + 12.0, 8.0, 8.0),
-                        if q.configured { brand } else { fg2.with_alpha(0.35) },
-                        true,
-                    );
-                    let sub_info = if q.configured {
-                        format!(
-                            "{} · 5h {:.0}% / 7d {:.0}%",
-                            q.reset_countdown, q.session_used_pct, q.weekly_used_pct
-                        )
+                    let mark_col = if q.configured { brand } else { fg2.with_alpha(0.35) };
+                    if let Some(b) =
+                        crate::render::svg_icon::BrandIcon::for_ai_badge(q.provider.badge_code())
+                    {
+                        crate::render::svg_icon::draw_brand_icon(
+                            &st.ctx.d2d_factory,
+                            &rt,
+                            RectF::new(r.x + 8.0, r.y + 9.0, 12.0, 12.0),
+                            b,
+                            mark_col,
+                        );
+                    } else {
+                        draw_button_bg(
+                            &rt,
+                            RectF::new(r.x + 10.0, r.y + 12.0, 8.0, 8.0),
+                            mark_col,
+                            true,
+                        );
+                    }
+                    let sub_info = if q.configured && !q.exact {
+                        q.reset_countdown.clone()
+                    } else if q.configured {
+                        let (la, lb) = q.bar_labels();
+                        if lb.is_empty() {
+                            format!("{} · {la} {:.0}%", q.reset_countdown, q.session_used_pct)
+                        } else {
+                            format!(
+                                "{} · {la} {:.0}% / {lb} {:.0}%",
+                                q.reset_countdown, q.session_used_pct, q.weekly_used_pct
+                            )
+                        }
                     } else {
                         "Not configured locally".into()
                     };
@@ -5086,7 +5337,7 @@ unsafe fn paint(st: &mut PopoverState) {
                         if q.configured { fg } else { fg2 }
                     );
                     text!(
-                        &if q.configured {
+                        &if q.known() {
                             format!("{pct:.0}%")
                         } else {
                             "—".into()
@@ -5103,7 +5354,7 @@ unsafe fn paint(st: &mut PopoverState) {
                         fg2.with_alpha(0.16),
                         true,
                     );
-                    if q.configured && pct > 0.2 {
+                    if q.known() && pct > 0.2 {
                         draw_button_bg(
                             &rt,
                             RectF::new(
@@ -5160,18 +5411,20 @@ unsafe fn paint(st: &mut PopoverState) {
                 TextAlign::Leading,
                 fg2
             );
-            text!(
-                if installed {
+            {
+                let pill_txt = if installed {
                     loc.get_or("PowerToysDetected", "Connected")
                 } else {
                     loc.get_or("PowerToysMissing", "Not installed")
-                },
-                RectF::new(PAD + w - 120.0, 12.0, 120.0, 22.0),
-                11.0,
-                TextWeight::SemiBold,
-                TextAlign::Trailing,
-                if installed { accent } else { st.tokens.danger }
-            );
+                };
+                let pill_col = if installed { st.tokens.success } else { st.tokens.danger };
+                let pill_w = (st.ctx.measure_text(pill_txt, &font, 11.0, TextWeight::SemiBold)
+                    + 18.0)
+                    .max(56.0);
+                let pill = RectF::new(PAD + w - pill_w, 12.0, pill_w, 22.0);
+                draw_button_bg(&rt, pill, pill_col.with_alpha(0.16), true);
+                text!(pill_txt, pill, 11.0, TextWeight::SemiBold, TextAlign::Center, pill_col);
+            }
             let cols = 2usize;
             let gap = 8.0f32;
             let tw = (w - gap) / 2.0;
@@ -5337,7 +5590,26 @@ unsafe fn paint(st: &mut PopoverState) {
                 let col = if up { st.tokens.success } else { st.tokens.danger };
                 let sym_r = RectF::new(r.x + 8.0, r.y + 10.0, 48.0, 26.0);
                 draw_button_bg(&rt, sym_r, col.with_alpha(0.16), false);
-                text!(sym, sym_r, 11.0, TextWeight::Bold, TextAlign::Center, col);
+                if let Some(b) = crate::render::svg_icon::BrandIcon::for_crypto(&t.symbol) {
+                    // Coin logo + ticker.
+                    crate::render::svg_icon::draw_brand_icon(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(sym_r.x + 5.0, sym_r.y + 6.0, 14.0, 14.0),
+                        b,
+                        col,
+                    );
+                    text!(
+                        sym,
+                        RectF::new(sym_r.x + 20.0, sym_r.y, sym_r.width - 22.0, sym_r.height),
+                        10.0,
+                        TextWeight::Bold,
+                        TextAlign::Center,
+                        col
+                    );
+                } else {
+                    text!(sym, sym_r, 11.0, TextWeight::Bold, TextAlign::Center, col);
+                }
                 text!(
                     &crate::hardware::market::format_crypto_price(t.price),
                     RectF::new(r.x + 66.0, r.y + 6.0, w - 146.0, 20.0),
@@ -5404,7 +5676,7 @@ unsafe fn paint(st: &mut PopoverState) {
             let hero = RectF::new(PAD, 44.0, w, 86.0);
             draw_button_bg(&rt, hero, st.tokens.widget_card, false);
             text!(
-                &format!("{amount:.0} {from} ="),
+                &format!("{} {from} =", crate::hardware::market::group_thousands(amount, 0)),
                 RectF::new(hero.x + 14.0, hero.y + 10.0, hero.width - 28.0, 18.0),
                 12.0,
                 TextWeight::SemiBold,
@@ -5412,7 +5684,7 @@ unsafe fn paint(st: &mut PopoverState) {
                 fg2
             );
             let val_s = rate
-                .map(|r| format!("{:.2} {to}", amount * r, ))
+                .map(|r| format!("{} {to}", crate::hardware::market::group_thousands(amount * r, 2)))
                 .unwrap_or_else(|| "Fetching…".into());
             text!(
                 &val_s,
@@ -5500,24 +5772,27 @@ unsafe fn paint(st: &mut PopoverState) {
         }) => {
             text!(
                 "GitHub Activity",
-                RectF::new(PAD, 12.0, w - 120.0, 22.0),
-                13.5,
+                RectF::new(PAD, 12.0, w - 150.0, 22.0),
+                13.0,
                 TextWeight::SemiBold,
                 TextAlign::Leading,
-                fg
+                fg2
             );
-            text!(
-                &if username.is_empty() {
-                    "Not set".into()
+            {
+                let _ = push_count;
+                let pill_txt = if username.is_empty() {
+                    "Not set".to_string()
                 } else {
-                    format!("@{username} · {push_count}P")
-                },
-                RectF::new(PAD + w - 130.0, 12.0, 130.0, 22.0),
-                11.0,
-                TextWeight::SemiBold,
-                TextAlign::Trailing,
-                accent
-            );
+                    format!("@{username}")
+                };
+                let pill_col = if username.is_empty() { fg2 } else { accent };
+                let pill_w = (st.ctx.measure_text(&pill_txt, &font, 11.0, TextWeight::SemiBold)
+                    + 18.0)
+                    .clamp(56.0, 150.0);
+                let pill = RectF::new(PAD + w - pill_w, 12.0, pill_w, 22.0);
+                draw_button_bg(&rt, pill, pill_col.with_alpha(0.16), true);
+                text!(&pill_txt, pill, 11.0, TextWeight::SemiBold, TextAlign::Center, pill_col);
+            }
             let sub = if summary.is_empty() {
                 if username.is_empty() {
                     "Configure GitHub username in Widgets settings."
@@ -5576,20 +5851,21 @@ unsafe fn paint(st: &mut PopoverState) {
         Some(PopoverContent::ColorPicker { history }) => {
             text!(
                 "Color Picker",
-                RectF::new(PAD, 12.0, w - 80.0, 22.0),
-                13.5,
+                RectF::new(PAD, 12.0, w - 100.0, 22.0),
+                13.0,
                 TextWeight::SemiBold,
                 TextAlign::Leading,
-                fg
+                fg2
             );
-            text!(
-                &format!("{} saved", history.len()),
-                RectF::new(PAD + w - 80.0, 12.0, 80.0, 22.0),
-                11.0,
-                TextWeight::SemiBold,
-                TextAlign::Trailing,
-                accent
-            );
+            if !history.is_empty() {
+                let pill_txt = format!("{} saved", history.len());
+                let pill_w = (st.ctx.measure_text(&pill_txt, &font, 11.0, TextWeight::SemiBold)
+                    + 18.0)
+                    .max(56.0);
+                let pill = RectF::new(PAD + w - pill_w, 12.0, pill_w, 22.0);
+                draw_button_bg(&rt, pill, accent.with_alpha(0.16), true);
+                text!(&pill_txt, pill, 11.0, TextWeight::SemiBold, TextAlign::Center, accent);
+            }
             let mut y = 44.0;
             if history.is_empty() {
                 text!(
@@ -5640,7 +5916,7 @@ unsafe fn paint(st: &mut PopoverState) {
                 st.buttons.push((hex.clone(), format!("cp:copy:{hex}"), row));
                 y += 44.0;
             }
-            buttons.push(("Sample (2s)".into(), "cp:sample_2s".into()));
+            buttons.push(("Pick from screen".into(), "cp:sample_2s".into()));
             buttons.push(("PowerToys Picker".into(), "pt:colorpicker".into()));
         }
         Some(PopoverContent::CustomScript {
@@ -5657,11 +5933,11 @@ unsafe fn paint(st: &mut PopoverState) {
             };
             text!(
                 &title,
-                RectF::new(PAD, 12.0, w - 84.0, 24.0),
-                14.5,
-                TextWeight::Bold,
+                RectF::new(PAD, 12.0, w - 84.0, 22.0),
+                13.0,
+                TextWeight::SemiBold,
                 TextAlign::Leading,
-                fg
+                fg2
             );
             let badge_txt = if output.last_error.is_some() {
                 "ERROR".to_string()
@@ -5687,19 +5963,30 @@ unsafe fn paint(st: &mut PopoverState) {
             let out_card = RectF::new(PAD, 44.0, w, 104.0);
             draw_button_bg(&rt, out_card, st.tokens.widget_card, false);
             if command.trim().is_empty() {
-                text!(
-                    loc.get_or(
-                        "CustomScriptUnset",
-                        "No command configured yet. Edit in Widgets settings or paste an AI-generated one-liner.",
-                    ),
-                    RectF::new(out_card.x + 12.0, out_card.y + 12.0, out_card.width - 24.0, 80.0),
-                    12.0,
-                    TextWeight::Normal,
-                    TextAlign::Leading,
-                    fg2
+                // Wrapped: as one line this hint was cut after a few words.
+                let hint = loc.get_or(
+                    "CustomScriptUnset",
+                    "No command configured yet. Edit in Widgets settings or paste an AI-generated one-liner.",
                 );
+                let inner_w = out_card.width - 24.0;
+                let lines = wrap_text_lines(&mut st.ctx, hint, &font, 12.0, inner_w, 4);
+                let mut ly = out_card.y + 12.0;
+                for l in &lines {
+                    text!(
+                        l,
+                        RectF::new(out_card.x + 12.0, ly, inner_w, 18.0),
+                        12.0,
+                        TextWeight::Normal,
+                        TextAlign::Leading,
+                        fg2
+                    );
+                    ly += 18.0;
+                }
             } else {
-                let p_txt = if output.primary.is_empty() {
+                let p_txt = if output.last_error.is_some() && output.primary.is_empty() {
+                    // Red "Waiting for output…" contradicted the ERROR badge.
+                    "Script failed"
+                } else if output.primary.is_empty() {
                     "Waiting for output…"
                 } else {
                     output.primary.as_str()
@@ -5733,7 +6020,7 @@ unsafe fn paint(st: &mut PopoverState) {
                     TextAlign::Leading,
                     fg2
                 );
-                if let Some(p) = output.progress {
+                if let Some(p) = output.progress.filter(|_| output.last_error.is_none()) {
                     let bar_w = out_card.width - 24.0;
                     let by = out_card.bottom() - 14.0;
                     draw_button_bg(
@@ -5962,4 +6249,80 @@ pub fn render_popover_png(
         .as_ref()
         .ok_or_else(|| "missing WIC target".to_string())?
         .save_wic_png(out)
+}
+
+/// Same sky colours as the dock tile: amber sun / storm, blue rain / snow.
+fn sky_tint(tokens: &crate::theme::ThemeTokens, gk: GlyphKind) -> ColorRgba {
+    match gk {
+        GlyphKind::Weather | GlyphKind::CloudSun | GlyphKind::CloudBolt => tokens.warning,
+        GlyphKind::CloudRain | GlyphKind::CloudSnow => ColorRgba::new(0.30, 0.60, 0.95, 1.0),
+        _ => tokens.text_secondary,
+    }
+}
+
+/// Greedy word wrap with measured widths; words longer than a line (paths, URLs)
+/// are broken by character. The last kept line ends with "…" when text remains.
+fn wrap_text_lines(
+    ctx: &mut crate::render::engine::RenderContext,
+    text: &str,
+    font: &str,
+    size: f32,
+    width: f32,
+    max_lines: usize,
+) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut truncated = false;
+    'outer: for para in text.lines() {
+        let mut cur = String::new();
+        for word in para.split_whitespace() {
+            let cand = if cur.is_empty() {
+                word.to_string()
+            } else {
+                format!("{cur} {word}")
+            };
+            if ctx.measure_text(&cand, font, size, TextWeight::Normal) <= width {
+                cur = cand;
+                continue;
+            }
+            if !cur.is_empty() {
+                lines.push(std::mem::take(&mut cur));
+                if lines.len() >= max_lines {
+                    truncated = true;
+                    break 'outer;
+                }
+            }
+            // Break an over-long word by characters.
+            let mut piece = String::new();
+            for ch in word.chars() {
+                piece.push(ch);
+                if ctx.measure_text(&piece, font, size, TextWeight::Normal) > width {
+                    piece.pop();
+                    lines.push(std::mem::take(&mut piece));
+                    if lines.len() >= max_lines {
+                        truncated = true;
+                        break 'outer;
+                    }
+                    piece.push(ch);
+                }
+            }
+            cur = piece;
+        }
+        lines.push(cur);
+        if lines.len() >= max_lines {
+            truncated = true;
+            break;
+        }
+    }
+    let consumed: usize = lines.iter().map(|l| l.chars().count()).sum();
+    if truncated && consumed < text.split_whitespace().map(|w| w.chars().count()).sum::<usize>() {
+        if let Some(last) = lines.last_mut() {
+            while !last.is_empty()
+                && ctx.measure_text(&format!("{last}…"), font, size, TextWeight::Normal) > width
+            {
+                last.pop();
+            }
+            last.push('…');
+        }
+    }
+    lines
 }

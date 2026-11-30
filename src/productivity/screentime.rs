@@ -143,3 +143,53 @@ fn save_json_atomic<T: Serialize>(path: &Path, val: &T) -> std::io::Result<()> {
     }
     fs::rename(tmp, path)
 }
+
+/// "Code.exe" -> "VS Code", "WindowsTerminal.exe" -> "Windows Terminal": what people
+/// call the app, not its file name.
+pub fn friendly_app_name(exe: &str) -> String {
+    let base = exe.trim();
+    let base = base
+        .strip_suffix(".exe")
+        .or_else(|| base.strip_suffix(".EXE"))
+        .unwrap_or(base);
+    let known = match base.to_ascii_lowercase().as_str() {
+        "code" => Some("VS Code"),
+        "chrome" => Some("Chrome"),
+        "msedge" => Some("Edge"),
+        "firefox" => Some("Firefox"),
+        "explorer" => Some("File Explorer"),
+        "windowsterminal" => Some("Terminal"),
+        "devenv" => Some("Visual Studio"),
+        "ms-teams" | "teams" => Some("Teams"),
+        "winword" => Some("Word"),
+        "onenote" => Some("OneNote"),
+        "excel" => Some("Excel"),
+        "powerpnt" => Some("PowerPoint"),
+        "outlook" | "olk" => Some("Outlook"),
+        "applicationframehost" => Some("Windows app"),
+        _ => None,
+    };
+    if let Some(k) = known {
+        return k.to_string();
+    }
+    // Tool-style names ("rust-analyzer", "node_modules") keep their own casing.
+    if base.contains('-') || base.contains('_') {
+        return base.to_string();
+    }
+    // Split CamelCase ("OneNote" stays, "SnippingTool" -> "Snipping Tool").
+    let mut out = String::new();
+    let chars: Vec<char> = base.chars().collect();
+    for (i, c) in chars.iter().enumerate() {
+        if i > 0
+            && c.is_uppercase()
+            && chars[i - 1].is_lowercase()
+            && chars.get(i + 1).is_some_and(|n| n.is_lowercase())
+        {
+            out.push(' ');
+        }
+        out.push(*c);
+    }
+    // Casing is kept: GUI apps ship as "Spotify.exe", while lowercase names are
+    // usually command-line tools ("rustc", "node") that are written that way.
+    out
+}

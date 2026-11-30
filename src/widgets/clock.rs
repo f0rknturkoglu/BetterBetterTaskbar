@@ -5,8 +5,9 @@ pub fn format_clock_parts(settings: &AppSettings, now: DateTime<Local>) -> (Stri
     let time_fmt = match (settings.clock_24_hour, settings.clock_show_seconds) {
         (true, true) => "%H:%M:%S",
         (true, false) => "%H:%M",
-        (false, true) => "%I:%M:%S %p",
-        (false, false) => "%I:%M %p",
+        // No leading zero in 12-hour mode ("9:41 AM", not "09:41 AM").
+        (false, true) => "%-I:%M:%S %p",
+        (false, false) => "%-I:%M %p",
     };
     let time = now.format(time_fmt).to_string();
 

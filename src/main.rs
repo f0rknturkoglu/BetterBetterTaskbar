@@ -102,6 +102,67 @@ fn main() {
         return;
     }
 
+    if args.iter().any(|a| a == "--ai-quota-check") {
+        // Prints what the AI quota widgets would show (no credentials are printed).
+        attach_parent_console();
+        let ag = bettertaskbar::config::AntigravityGroupsFlags::default();
+        for q in bettertaskbar::hardware::AiUsageService::query_all(ag) {
+            if !q.configured {
+                continue;
+            }
+            println!(
+                "{:<12} exact={:<5} 5h/A={:>5.1}% 7d/B={:>5.1}%  {}",
+                q.provider.short_name(),
+                q.exact,
+                q.session_used_pct,
+                q.weekly_used_pct,
+                q.reset_countdown
+            );
+            for l in &q.detail_lines {
+                println!("{:<12}   {l}", "");
+            }
+        }
+        return;
+    }
+
+    if let Some(idx) = args.iter().position(|a| a == "--export-widget-phase") {
+        attach_parent_console();
+        let phase: u32 = args.get(idx + 1).and_then(|v| v.parse().ok()).unwrap_or(1);
+        let out = args
+            .get(idx + 2)
+            .cloned()
+            .unwrap_or_else(|| format!("target/widget-phase-{phase}"));
+        match bettertaskbar::ui::widget_gallery_export::export_widget_phase(
+            std::path::Path::new(&out),
+            phase,
+        ) {
+            Ok(n) => println!("EXPORT_WIDGET_PHASE: ok -> {n} PNGs written to {out}"),
+            Err(e) => {
+                println!("EXPORT_WIDGET_PHASE_ERROR: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    if let Some(idx) = args.iter().position(|a| a == "--export-everyday-widgets") {
+        attach_parent_console();
+        let out = args
+            .get(idx + 1)
+            .cloned()
+            .unwrap_or_else(|| "target/everyday-widgets".into());
+        match bettertaskbar::ui::widget_gallery_export::export_everyday_widget_states(
+            std::path::Path::new(&out),
+        ) {
+            Ok(n) => println!("EXPORT_EVERYDAY_WIDGETS: ok -> {n} PNGs written to {out}"),
+            Err(e) => {
+                println!("EXPORT_EVERYDAY_WIDGETS_ERROR: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
     if let Some(idx) = args.iter().position(|a| a == "--export-widget-screens") {
         attach_parent_console();
         let out = args

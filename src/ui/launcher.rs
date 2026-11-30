@@ -679,7 +679,7 @@ unsafe fn paint_launcher(st: &mut LauncherState) {
             &st.ctx.d2d_factory,
             &rt,
             RectF::new(banner.x + 12.0, banner.y + 11.0, 18.0, 18.0),
-            GlyphKind::Spark,
+            GlyphKind::Bolt,
             st.tokens.accent,
         );
         let label = cmd.display_label();

@@ -660,7 +660,7 @@ pub(super) fn section_glyph(sec: SettingsSection) -> GlyphKind {
     match sec {
         SettingsSection::General => GlyphKind::Settings,
         SettingsSection::Appearance => GlyphKind::Picture,
-        SettingsSection::Themes => GlyphKind::Spark,
+        SettingsSection::Themes => GlyphKind::Palette,
         SettingsSection::Layout => GlyphKind::TaskView,
         SettingsSection::Widgets => GlyphKind::Chart,
         SettingsSection::DynamicIsland => GlyphKind::Focus,

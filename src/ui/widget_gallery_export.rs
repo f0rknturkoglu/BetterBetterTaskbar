@@ -69,8 +69,15 @@ fn build_sample_data() -> SampleData {
         gpu_available: true,
         net_down_bps: 14_200_000,
         net_up_bps: 2_800_000,
-        net_down_history: vec![2.4, 3.8, 6.1, 11.5, 9.2, 14.2, 12.8, 13.4, 15.1, 14.2],
-        net_up_history: vec![0.4, 0.9, 1.2, 1.8, 2.1, 2.8, 2.2, 1.9, 2.5, 2.8],
+        // The app records history in KB/s; samples are written in MB/s for reading.
+        net_down_history: [2.4f32, 3.8, 6.1, 11.5, 9.2, 14.2, 12.8, 13.4, 15.1, 14.2]
+            .iter()
+            .map(|mb| mb * 1024.0)
+            .collect(),
+        net_up_history: [0.4f32, 0.9, 1.2, 1.8, 2.1, 2.8, 2.2, 1.9, 2.5, 2.8]
+            .iter()
+            .map(|mb| mb * 1024.0)
+            .collect(),
         net_session_rx: 4_820_000_000,
         net_session_tx: 640_000_000,
         battery_percent: Some(84),
@@ -263,6 +270,8 @@ fn build_sample_data() -> SampleData {
         .into_iter()
         .map(|(provider, configured, sess, week, reset, detail)| AiQuotaInfo {
             provider,
+            // Gallery samples stand for providers that report real figures.
+            exact: configured,
             configured,
             session_used_pct: sess,
             weekly_used_pct: week,
@@ -301,17 +310,17 @@ fn build_sample_data() -> SampleData {
         github_push_count: 6,
         github_events: vec![
             GitHubEventSummary {
-                kind: "PushEvent".into(),
+                kind: "PUSH".into(),
                 repo: "f0rknturkoglu/BetterBetterTaskbar".into(),
                 created_at: "Today 12:09".into(),
             },
             GitHubEventSummary {
-                kind: "PullRequestEvent".into(),
+                kind: "PR".into(),
                 repo: "f0rknturkoglu/BetterBetterTaskbar".into(),
                 created_at: "Yesterday".into(),
             },
             GitHubEventSummary {
-                kind: "IssuesEvent".into(),
+                kind: "ISSUE".into(),
                 repo: "f0rknturkoglu/BetterBetterTaskbar".into(),
                 created_at: "2d ago".into(),
             },
@@ -981,6 +990,7 @@ pub fn export_all_widget_screens(out_dir: &Path) -> Result<usize, String> {
         virtual_desktop_index: 2,
         virtual_desktop_count: 4,
         clipboard_preview: "#1D6B57",
+        recent_files: &data.recent_files,
         audio_sessions: &data.audio.app_sessions,
         custom_script: &data.custom_script,
         custom_widget_outputs: &custom_outputs,
@@ -1047,4 +1057,672 @@ pub fn export_all_widget_screens(out_dir: &Path) -> Result<usize, String> {
 
     powertoys::set_always_awake(prev_awake);
     Ok(exported)
+}
+
+fn sample_ctx<'a>(
+    d: &'a SampleData,
+    s: &'a AppSettings,
+    outputs: &'a HashMap<String, CustomScriptOutput>,
+    volume: f32,
+    muted: bool,
+) -> WidgetDataContext<'a> {
+    WidgetDataContext {
+        settings: s,
+        hw: &d.hw,
+        top_procs: &d.top_procs,
+        brightness_pct: 78,
+        usb_drives: &d.usb_drives,
+        media: &d.media,
+        visualizer: &d.visualizer,
+        weather: Some(&d.weather),
+        wireless: &d.wireless,
+        ai_quotas: &d.ai_quotas,
+        market: &d.market,
+        master_volume: volume,
+        master_muted: muted,
+        mic_muted: false,
+        night_light_on: false,
+        focus: &d.focus,
+        stopwatch: &d.stopwatch,
+        countdown: &d.countdown,
+        screen_time: &d.screen_time,
+        todos: &d.todos,
+        notes: &d.notes,
+        calendar_events: &d.calendar_events,
+        active_window_title: "",
+        active_window_app: "",
+        virtual_desktop_index: 1,
+        virtual_desktop_count: 2,
+        clipboard_preview: "",
+        recent_files: &d.recent_files,
+        audio_sessions: &d.audio.app_sessions,
+        custom_script: &d.custom_script,
+        custom_widget_outputs: outputs,
+    }
+}
+
+/// Design QA sheet for the four first-run widgets (Media, Audio, Battery, Clock):
+/// renders each one in the states a user actually meets day to day, plus the
+/// default dock strip and the popovers they open. Read-only: touches no system state.
+pub fn export_everyday_widget_states(out_dir: &Path) -> Result<usize, String> {
+    use crate::config::ClockStyle;
+    let mut data = build_sample_data();
+    let outputs: HashMap<String, CustomScriptOutput> = HashMap::new();
+    let base = AppSettings {
+        language: "en-US".into(),
+        ..Default::default()
+    };
+    let scale = 2.0f32;
+    let mut n = 0usize;
+    let everyday: Vec<String> = base.widgets.clone();
+
+    for (theme_name, app_theme) in [("dark", AppTheme::Dark), ("light", AppTheme::Light)] {
+        let mut s = base.clone();
+        s.theme = app_theme;
+        let tokens = ThemeManager::load_tokens(app_theme, None);
+        let dir = out_dir.join(theme_name);
+        let mut shot = |name: &str,
+                        ids: &[String],
+                        d: &SampleData,
+                        s: &AppSettings,
+                        vol: f32,
+                        muted: bool|
+         -> Result<(), String> {
+            let ctx = sample_ctx(d, s, &outputs, vol, muted);
+            let p = dir.join(format!("{name}.png"));
+            if ids.len() == 1 {
+                render_widget_pair_png(&p, &ids[0], s, &tokens, &ctx, scale)?;
+            } else {
+                render_widget_showcase_png(&p, ids, s, &tokens, &ctx, scale)?;
+            }
+            n += 1;
+            Ok(())
+        };
+        let one = |id: &str| vec![id.to_string()];
+
+        // The strip a new user sees.
+        shot("00-default-strip", &everyday, &data, &s, 0.68, false)?;
+
+        // Media
+        shot("media-playing", &one("Media"), &data, &s, 0.68, false)?;
+        data.media.sessions[0].status = MediaPlaybackState::Paused;
+        // Paused within the hide grace period (what the user sees right after pausing).
+        let mut sp = s.clone();
+        sp.taskbar_widget_hide_when_paused = false;
+        shot("media-paused", &one("Media"), &data, &sp, 0.68, false)?;
+        data.media.sessions[0].status = MediaPlaybackState::Playing;
+        data.media.sessions[0].dominant_accent =
+            Some(crate::theme::ColorRgba::new(0.86, 0.32, 0.52, 1.0));
+        shot("media-album-tint", &one("Media"), &data, &s, 0.68, false)?;
+        data.media.sessions[0].dominant_accent =
+            Some(crate::theme::ColorRgba::new(0.95, 0.88, 0.55, 1.0));
+        shot("media-album-pale", &one("Media"), &data, &s, 0.68, false)?;
+        data.media.sessions[0].dominant_accent = None;
+        let orig_title = data.media.sessions[0].title.clone();
+        data.media.sessions[0].title =
+            "Outro (Extended Version) — Live at the Hollywood Bowl".into();
+        shot("media-long-title", &one("Media"), &data, &s, 0.68, false)?;
+        data.media.sessions[0].title = orig_title;
+
+        // Audio
+        shot("audio-68", &one("Audio"), &data, &s, 0.68, false)?;
+        shot("audio-12", &one("Audio"), &data, &s, 0.12, false)?;
+        shot("audio-muted", &one("Audio"), &data, &s, 0.68, true)?;
+        let wl0 = data.wireless.clone();
+        for d in data.wireless.iter_mut() {
+            d.percent = 12;
+            d.is_low = true;
+        }
+        shot("audio-bt-low", &one("Audio"), &data, &s, 0.68, false)?;
+        data.wireless.clear();
+        shot("audio-speakers", &one("Audio"), &data, &s, 0.68, false)?;
+        data.wireless = wl0;
+
+        // Battery
+        let hw0 = data.hw.clone();
+        shot("battery-discharging", &one("Battery"), &data, &s, 0.68, false)?;
+        data.hw.battery_charging = true;
+        data.hw.battery_ac_online = true;
+        data.hw.battery_percent = Some(46);
+        data.hw.battery_life_secs = None;
+        shot("battery-charging", &one("Battery"), &data, &s, 0.68, false)?;
+        data.hw.battery_charging = false;
+        data.hw.battery_percent = Some(100);
+        shot("battery-full-plugged", &one("Battery"), &data, &s, 0.68, false)?;
+        data.hw = hw0.clone();
+        data.hw.battery_percent = Some(34);
+        data.hw.energy_saver_active = true;
+        data.hw.battery_life_secs = Some(5_400);
+        shot("battery-saver", &one("Battery"), &data, &s, 0.68, false)?;
+        data.hw.energy_saver_active = false;
+        data.hw.battery_percent = Some(17);
+        data.hw.battery_life_secs = Some(2_100);
+        shot("battery-low", &one("Battery"), &data, &s, 0.68, false)?;
+        data.hw.battery_percent = Some(6);
+        data.hw.battery_life_secs = Some(540);
+        shot("battery-critical", &one("Battery"), &data, &s, 0.68, false)?;
+        data.hw = hw0;
+
+        // Clock
+        shot("clock-standard", &one("Clock"), &data, &s, 0.68, false)?;
+        let mut s12 = s.clone();
+        s12.clock_24_hour = false;
+        shot("clock-12h", &one("Clock"), &data, &s12, 0.68, false)?;
+        let mut sa = s.clone();
+        sa.clock_style = ClockStyle::AnalogMinimal;
+        shot("clock-analog", &one("Clock"), &data, &sa, 0.68, false)?;
+        let mut sf = s.clone();
+        sf.clock_style = ClockStyle::Flip;
+        shot("clock-flip", &one("Clock"), &data, &sf, 0.68, false)?;
+
+        // Popovers / flyouts
+        for (pid, content) in build_popover_list(&data, &s) {
+            if pid == "Clock" || pid == "Battery" {
+                render_popover_png(
+                    &dir.join(format!("popover-{pid}.png")),
+                    pid,
+                    content,
+                    &s,
+                    &tokens,
+                    data.wifi_nets.clone(),
+                    data.bt_devices.clone(),
+                    scale,
+                )?;
+                n += 1;
+            }
+        }
+        render_volume_flyout_png(
+            &dir.join("popover-Audio.png"),
+            data.audio.clone(),
+            data.wireless.clone(),
+            data.bt_devices.clone(),
+            &s,
+            &tokens,
+            scale,
+        )?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_state(
+    dir: &Path,
+    tokens: &crate::theme::ThemeTokens,
+    name: &str,
+    ids: &[&str],
+    d: &SampleData,
+    s: &AppSettings,
+    tweak: &dyn Fn(&mut WidgetDataContext<'_>),
+) -> Result<(), String> {
+    let outputs: HashMap<String, CustomScriptOutput> = HashMap::new();
+    let mut ctx = sample_ctx(d, s, &outputs, 0.68, false);
+    tweak(&mut ctx);
+    let ids: Vec<String> = ids.iter().map(|i| i.to_string()).collect();
+    let p = dir.join(format!("{name}.png"));
+    if ids.len() == 1 {
+        render_widget_pair_png(&p, &ids[0], s, tokens, &ctx, 2.0)?;
+    } else {
+        render_widget_showcase_png(&p, &ids, s, tokens, &ctx, 2.0)?;
+    }
+    Ok(())
+}
+
+/// Widget ids reviewed in each design phase (see the phased widget revamp).
+pub fn phase_widgets(phase: u32) -> &'static [&'static str] {
+    match phase {
+        1 => &["Microphone", "Weather", "NetSpeed", "SystemStats", "BluetoothBattery"],
+        2 => &["WorldClocks", "Calendar", "DayProgress", "SunriseSunset", "Focus"],
+        3 => &["Stopwatch", "Countdown", "Todos", "Notes", "ScreenTime"],
+        4 => &["QuickSettings", "NightLight", "DoNotDisturb", "Brightness", "KeyboardLayout"],
+        5 => &["TopCpu", "TopRam", "Storage", "UsbEject", "PowerMenu"],
+        6 => &["VirtualDesktops", "ActiveWindow", "RecentFiles", "ClipboardQuick", "Notifications"],
+        7 => &["Screenshot", "ColorPicker", "PowerToys", "OnScreenKeyboard", "CustomScript"],
+        8 => &["Crypto", "Currency", "GitHubActivity", "AiLimits"],
+        9 => &[
+            "AiUsageClaude",
+            "AiUsageChatGpt",
+            "AiUsageGemini",
+            "AiUsageGrok",
+            "AiUsageGlm",
+            "AiUsageCodex",
+            "AiUsageAntigravity",
+            "AiUsageOpenCode",
+            "AiUsageCopilot",
+            "AiUsageDeepSeek",
+            "AiUsageOpenRouter",
+            "AiUsageCursor",
+        ],
+        _ => &[],
+    }
+}
+
+/// Design QA sheet for one revamp phase: every widget of the phase in the states
+/// users meet (busy / idle / warning / empty), in both themes, plus its popover.
+/// Read-only: touches no system state.
+pub fn export_widget_phase(out_dir: &Path, phase: u32) -> Result<usize, String> {
+    let ids = phase_widgets(phase);
+    if ids.is_empty() {
+        return Err(format!("unknown phase {phase}"));
+    }
+    let mut data = build_sample_data();
+    let base = AppSettings {
+        language: "en-US".into(),
+        ..Default::default()
+    };
+    let mut n = 0usize;
+    let none = |_: &mut WidgetDataContext<'_>| {};
+    for (theme_name, app_theme) in [("dark", AppTheme::Dark), ("light", AppTheme::Light)] {
+        let mut s = base.clone();
+        s.theme = app_theme;
+        let tokens = ThemeManager::load_tokens(app_theme, None);
+        let dir = out_dir.join(theme_name);
+        let mut shot = |name: &str,
+                        ids: &[&str],
+                        d: &SampleData,
+                        s: &AppSettings,
+                        tweak: &dyn Fn(&mut WidgetDataContext<'_>)|
+         -> Result<(), String> {
+            render_state(&dir, &tokens, name, ids, d, s, tweak)?;
+            n += 1;
+            Ok(())
+        };
+        shot("00-strip", ids, &data, &s, &none)?;
+        if phase == 1 {
+            shot("mic-live", &["Microphone"], &data, &s, &none)?;
+            shot("mic-muted", &["Microphone"], &data, &s, &|c| c.mic_muted = true)?;
+
+            shot("weather-cloudy", &["Weather"], &data, &s, &none)?;
+            let w0 = data.weather.clone();
+            data.weather.weather_code = 63;
+            data.weather.condition_label = "Moderate rain".into();
+            data.weather.temp_c = 9.0;
+            data.weather.precip_chance_now = Some(85);
+            shot("weather-rain", &["Weather"], &data, &s, &none)?;
+            data.weather.weather_code = 0;
+            data.weather.condition_label = "Clear sky".into();
+            data.weather.temp_c = -4.0;
+            data.weather.precip_chance_now = Some(0);
+            shot("weather-clear-cold", &["Weather"], &data, &s, &none)?;
+            data.weather = w0;
+            shot("weather-nodata", &["Weather"], &data, &s, &|c| c.weather = None)?;
+
+            shot("net-busy", &["NetSpeed"], &data, &s, &none)?;
+            let hw0 = data.hw.clone();
+            data.hw.net_down_bps = 0;
+            data.hw.net_up_bps = 0;
+            data.hw.net_down_history = vec![0.0; 10];
+            data.hw.net_up_history = vec![0.0; 10];
+            shot("net-idle", &["NetSpeed"], &data, &s, &none)?;
+            data.hw.net_down_bps = 640;
+            data.hw.net_up_bps = 48_000_000;
+            shot("net-upload", &["NetSpeed"], &data, &s, &none)?;
+            data.hw = hw0.clone();
+
+            shot("stats-normal", &["SystemStats"], &data, &s, &none)?;
+            data.hw.cpu_percent = 96.0;
+            data.hw.ram_percent = 91.0;
+            data.hw.gpu_percent = Some(99.0);
+            data.hw.gpu_temp_c = Some(88.0);
+            shot("stats-hot", &["SystemStats"], &data, &s, &none)?;
+            data.hw = hw0.clone();
+            data.hw.gpu_percent = None;
+            data.hw.gpu_temp_c = None;
+            data.hw.gpu_available = false;
+            shot("stats-nogpu", &["SystemStats"], &data, &s, &none)?;
+            data.hw = hw0;
+
+            shot("bt-three", &["BluetoothBattery"], &data, &s, &none)?;
+            let wl0 = data.wireless.clone();
+            data.wireless.truncate(1);
+            shot("bt-one", &["BluetoothBattery"], &data, &s, &none)?;
+            data.wireless[0].percent = 9;
+            data.wireless[0].is_low = true;
+            shot("bt-one-low", &["BluetoothBattery"], &data, &s, &none)?;
+            data.wireless.clear();
+            shot("bt-none", &["BluetoothBattery"], &data, &s, &none)?;
+            data.wireless = wl0;
+        }
+        if phase == 2 {
+            shot("world-three", &["WorldClocks"], &data, &s, &none)?;
+            let mut s1 = s.clone();
+            s1.world_clock_cities.truncate(1);
+            shot("world-one", &["WorldClocks"], &data, &s1, &none)?;
+            let mut s0 = s.clone();
+            s0.world_clock_cities.clear();
+            shot("world-none", &["WorldClocks"], &data, &s0, &none)?;
+
+            shot("cal-soon", &["Calendar"], &data, &s, &none)?;
+            let ev0 = data.calendar_events.clone();
+            let now_ts = Local::now().timestamp();
+            data.calendar_events[0].start_epoch = now_ts - 10 * 60;
+            data.calendar_events[0].end_epoch = now_ts + 20 * 60;
+            shot("cal-now", &["Calendar"], &data, &s, &none)?;
+            data.calendar_events[0].start_epoch = now_ts + 26 * 3600;
+            data.calendar_events[0].end_epoch = now_ts + 27 * 3600;
+            data.calendar_events.truncate(1);
+            shot("cal-tomorrow", &["Calendar"], &data, &s, &none)?;
+            data.calendar_events.clear();
+            shot("cal-empty", &["Calendar"], &data, &s, &none)?;
+            data.calendar_events = ev0;
+
+            shot("day-progress", &["DayProgress"], &data, &s, &none)?;
+
+            shot("sun-istanbul", &["SunriseSunset"], &data, &s, &none)?;
+            let mut sp = s.clone();
+            sp.sunrise_lat = 78.22;
+            sp.sunrise_lon = 15.65;
+            shot("sun-polar-night", &["SunriseSunset"], &data, &sp, &none)?;
+            if let Some((_, c)) = build_popover_list(&data, &sp)
+                .into_iter()
+                .find(|(pid, _)| *pid == "SunriseSunset")
+            {
+                render_popover_png(
+                    &dir.join("popover-SunriseSunset-polar.png"),
+                    "SunriseSunset",
+                    c,
+                    &sp,
+                    &tokens,
+                    Vec::new(),
+                    Vec::new(),
+                    2.0,
+                )?;
+            }
+
+            shot("focus-running", &["Focus"], &data, &s, &none)?;
+            let f0 = data.focus.clone();
+            data.focus.running = false;
+            shot("focus-paused", &["Focus"], &data, &s, &none)?;
+            data.focus.phase = FocusPhase::Break;
+            data.focus.running = true;
+            data.focus.total_sec = 5 * 60;
+            data.focus.remaining_sec = 3 * 60 + 12;
+            shot("focus-break", &["Focus"], &data, &s, &none)?;
+            data.focus = FocusTimerState::new(25, 5, 4);
+            shot("focus-idle", &["Focus"], &data, &s, &none)?;
+            data.focus = f0;
+        }
+        if phase == 3 {
+            shot("sw-running", &["Stopwatch"], &data, &s, &none)?;
+            let sw0 = data.stopwatch.clone();
+            data.stopwatch.running = false;
+            shot("sw-paused", &["Stopwatch"], &data, &s, &none)?;
+            data.stopwatch.running = true;
+            data.stopwatch.elapsed_sec = 3600 + 5 * 60 + 12;
+            shot("sw-long", &["Stopwatch"], &data, &s, &none)?;
+            data.stopwatch = StopwatchState::default();
+            shot("sw-idle", &["Stopwatch"], &data, &s, &none)?;
+            data.stopwatch = sw0;
+
+            shot("cd-running", &["Countdown"], &data, &s, &none)?;
+            let cd0 = data.countdown.clone();
+            data.countdown.running = false;
+            shot("cd-paused", &["Countdown"], &data, &s, &none)?;
+            data.countdown.remaining_sec = 0;
+            shot("cd-finished", &["Countdown"], &data, &s, &none)?;
+            data.countdown = CountdownState::default();
+            shot("cd-idle", &["Countdown"], &data, &s, &none)?;
+            data.countdown = cd0;
+
+            shot("todo-some", &["Todos"], &data, &s, &none)?;
+            let td0 = data.todos.clone();
+            for t in data.todos.iter_mut() {
+                t.done = true;
+            }
+            shot("todo-alldone", &["Todos"], &data, &s, &none)?;
+            data.todos = vec![crate::productivity::TodoItem {
+                id: 9,
+                text: "Reply to the landlord about the heating repair before Friday".into(),
+                done: false,
+            }];
+            shot("todo-long", &["Todos"], &data, &s, &none)?;
+            data.todos.clear();
+            shot("todo-empty", &["Todos"], &data, &s, &none)?;
+            data.todos = td0;
+
+            shot("notes-two", &["Notes"], &data, &s, &none)?;
+            let nt0 = data.notes.clone();
+            data.notes.clear();
+            shot("notes-empty", &["Notes"], &data, &s, &none)?;
+            data.notes = nt0;
+
+            shot("screen-day", &["ScreenTime"], &data, &s, &none)?;
+            let tmp = std::env::temp_dir().join("bt_phase3_empty_st.json");
+            let _ = std::fs::remove_file(&tmp);
+            let st0 = std::mem::replace(&mut data.screen_time, ScreenTimeTracker::load_from(tmp.clone()));
+            let _ = std::fs::remove_file(&tmp);
+            shot("screen-empty", &["ScreenTime"], &data, &s, &none)?;
+            data.screen_time = st0;
+        }
+        if phase == 4 {
+            let mut son = s.clone();
+            son.focus_mode_enabled = true;
+            shot("qs-default", &["QuickSettings"], &data, &s, &none)?;
+            shot("qs-night-dnd", &["QuickSettings"], &data, &son, &|c| c.night_light_on = true)?;
+            shot("qs-muted", &["QuickSettings"], &data, &s, &|c| c.master_muted = true)?;
+
+            shot("night-off", &["NightLight"], &data, &s, &none)?;
+            shot("night-on", &["NightLight"], &data, &s, &|c| c.night_light_on = true)?;
+
+            shot("dnd-off", &["DoNotDisturb"], &data, &s, &none)?;
+            shot("dnd-on", &["DoNotDisturb"], &data, &son, &none)?;
+
+            shot("bright-78", &["Brightness"], &data, &s, &none)?;
+            shot("bright-15", &["Brightness"], &data, &s, &|c| c.brightness_pct = 15)?;
+            shot("bright-100", &["Brightness"], &data, &s, &|c| c.brightness_pct = 100)?;
+
+            shot("kbd-tur", &["KeyboardLayout"], &data, &s, &none)?;
+            let hw0 = data.hw.clone();
+            data.hw.keyboard_layout = "ENG".into();
+            shot("kbd-eng", &["KeyboardLayout"], &data, &s, &none)?;
+            data.hw.keyboard_layout = String::new();
+            shot("kbd-unknown", &["KeyboardLayout"], &data, &s, &none)?;
+            data.hw = hw0;
+        }
+        if phase == 5 {
+            shot("cpu-normal", &["TopCpu"], &data, &s, &none)?;
+            let tp0 = data.top_procs.clone();
+            let hw0 = data.hw.clone();
+            data.top_procs.top_cpu_name = "rust-analyzer.exe".into();
+            data.top_procs.top_cpu_percent = 87.0;
+            data.hw.cpu_percent = 94.0;
+            shot("cpu-heavy", &["TopCpu"], &data, &s, &none)?;
+            data.top_procs.top_cpu_name = String::new();
+            data.top_procs.top_cpu_percent = 0.0;
+            data.hw.cpu_percent = 2.0;
+            shot("cpu-idle", &["TopCpu"], &data, &s, &none)?;
+            data.top_procs = tp0.clone();
+            data.hw = hw0.clone();
+
+            shot("ram-normal", &["TopRam"], &data, &s, &none)?;
+            data.top_procs.top_ram_mb = 6900;
+            data.hw.ram_percent = 92.0;
+            shot("ram-heavy", &["TopRam"], &data, &s, &none)?;
+            data.top_procs.top_ram_name = String::new();
+            shot("ram-empty", &["TopRam"], &data, &s, &none)?;
+            data.top_procs = tp0;
+            data.hw = hw0.clone();
+
+            shot("disk-two", &["Storage"], &data, &s, &none)?;
+            data.hw.drives.truncate(1);
+            shot("disk-one", &["Storage"], &data, &s, &none)?;
+            data.hw.drives[0].free_gb = 12.0;
+            data.hw.drives[0].used_percent = 97.6;
+            shot("disk-full", &["Storage"], &data, &s, &none)?;
+            data.hw = hw0;
+
+            shot("usb-one", &["UsbEject"], &data, &s, &none)?;
+            let usb0 = data.usb_drives.clone();
+            data.usb_drives.push(RemovableDrive {
+                letter: 'F',
+                label: "SANDISK (F:)".into(),
+                volume_name: "SANDISK".into(),
+                free_gb: 3.1,
+                total_gb: 32.0,
+            });
+            shot("usb-two", &["UsbEject"], &data, &s, &none)?;
+            data.usb_drives.clear();
+            shot("usb-none", &["UsbEject"], &data, &s, &none)?;
+            data.usb_drives = usb0;
+
+            shot("power", &["PowerMenu"], &data, &s, &none)?;
+        }
+        if phase == 6 {
+            shot("vd-two-of-four", &["VirtualDesktops"], &data, &s, &|c| {
+                c.virtual_desktop_index = 2;
+                c.virtual_desktop_count = 4;
+            })?;
+            shot("vd-single", &["VirtualDesktops"], &data, &s, &|c| {
+                c.virtual_desktop_index = 1;
+                c.virtual_desktop_count = 1;
+            })?;
+
+            shot("aw-code", &["ActiveWindow"], &data, &s, &|c| {
+                c.active_window_app = "Code";
+                c.active_window_title = "widget_gallery_export.rs — bettertaskbar — Visual Studio Code";
+            })?;
+            shot("aw-desktop", &["ActiveWindow"], &data, &s, &|c| {
+                c.active_window_app = "";
+                c.active_window_title = "";
+            })?;
+
+            shot("recent", &["RecentFiles"], &data, &s, &none)?;
+
+            shot("clip-text", &["ClipboardQuick"], &data, &s, &|c| {
+                c.clipboard_preview = "cargo test --test widgets_tests";
+            })?;
+            shot("clip-empty", &["ClipboardQuick"], &data, &s, &|c| c.clipboard_preview = "")?;
+
+            shot("notif", &["Notifications"], &data, &s, &none)?;
+            let mut son = s.clone();
+            son.focus_mode_enabled = true;
+            shot("notif-dnd", &["Notifications"], &data, &son, &none)?;
+        }
+        if phase == 7 {
+            shot("snip", &["Screenshot"], &data, &s, &none)?;
+            shot("color-copied", &["ColorPicker"], &data, &s, &|c| c.clipboard_preview = "#1D6B57")?;
+            shot("color-none", &["ColorPicker"], &data, &s, &|c| c.clipboard_preview = "hello")?;
+            shot("powertoys", &["PowerToys"], &data, &s, &none)?;
+            shot("osk", &["OnScreenKeyboard"], &data, &s, &none)?;
+
+            let mut sc = s.clone();
+            sc.custom_script_label = "Deploy".into();
+            sc.custom_script_command = "pwsh -File deploy-status.ps1".into();
+            shot("script-ok", &["CustomScript"], &data, &sc, &none)?;
+            let cs0 = data.custom_script.clone();
+            data.custom_script.last_error = Some("exit code 1: deploy-status.ps1 not found".into());
+            data.custom_script.primary = String::new();
+            data.custom_script.secondary = String::new();
+            shot("script-error", &["CustomScript"], &data, &sc, &none)?;
+            {
+                if let Some((_, c)) = build_popover_list(&data, &sc)
+                    .into_iter()
+                    .find(|(pid, _)| *pid == "CustomScript")
+                {
+                    render_popover_png(
+                        &dir.join("popover-CustomScript-error.png"),
+                        "CustomScript",
+                        c,
+                        &sc,
+                        &tokens,
+                        Vec::new(),
+                        Vec::new(),
+                        2.0,
+                    )?;
+                }
+            }
+            data.custom_script = CustomScriptOutput::default();
+            let mut s0 = s.clone();
+            s0.custom_script_label = String::new();
+            s0.custom_script_command = String::new();
+            shot("script-unset", &["CustomScript"], &data, &s0, &none)?;
+            data.custom_script = cs0;
+        }
+        if phase == 8 {
+            let mut sg = s.clone();
+            sg.github_username = "f0rknturkoglu".into();
+            sg.currency_from = "USD".into();
+            sg.currency_to = "TRY".into();
+            sg.currency_amount = 100.0;
+            shot("crypto-btc-up", &["Crypto"], &data, &sg, &none)?;
+            let m0 = data.market.clone();
+            data.market.crypto.remove(0);
+            shot("crypto-eth-down", &["Crypto"], &data, &sg, &none)?;
+            data.market.crypto.clear();
+            shot("crypto-nodata", &["Crypto"], &data, &sg, &none)?;
+            data.market = m0.clone();
+
+            shot("fx", &["Currency"], &data, &sg, &none)?;
+            data.market.currency_rate = None;
+            shot("fx-nodata", &["Currency"], &data, &sg, &none)?;
+            data.market = m0.clone();
+
+            shot("gh", &["GitHubActivity"], &data, &sg, &none)?;
+            shot("gh-unset", &["GitHubActivity"], &data, &s, &none)?;
+
+            shot("ai-limits", &["AiLimits"], &data, &sg, &none)?;
+            let q0 = data.ai_quotas.clone();
+            for q in data.ai_quotas.iter_mut() {
+                q.configured = false;
+            }
+            shot("ai-limits-none", &["AiLimits"], &data, &sg, &none)?;
+            data.ai_quotas = q0;
+            data.market = m0;
+        }
+        if phase == 9 {
+            for id in ids {
+                shot(&format!("tile-{id}"), &[id], &data, &s, &none)?;
+            }
+            // The three providers this machine really has, with live quota data.
+            let live = crate::hardware::AiUsageService::query_all(s.antigravity_groups);
+            let sample = std::mem::replace(&mut data.ai_quotas, live);
+            let real = ["AiUsageClaude", "AiUsageGemini", "AiUsageAntigravity"];
+            shot("live-00-strip", &real, &data, &s, &none)?;
+            for id in real {
+                shot(&format!("live-{id}"), &[id], &data, &s, &none)?;
+            }
+            shot("live-AiLimits", &["AiLimits"], &data, &s, &none)?;
+            for focus in [
+                AiProviderId::Claude,
+                AiProviderId::Gemini,
+                AiProviderId::Antigravity,
+            ] {
+                render_popover_png(
+                    &dir.join(format!("live-popover-{}.png", focus.short_name())),
+                    "AiLimits",
+                    PopoverContent::AiLimits {
+                        quotas: data.ai_quotas.clone(),
+                        focused: Some(focus),
+                        ring_mode: s.ai_usage_ring,
+                        refreshing: false,
+                        last_updated: Local::now().format("%H:%M").to_string(),
+                        show_all: false,
+                    },
+                    &s,
+                    &tokens,
+                    Vec::new(),
+                    Vec::new(),
+                    2.0,
+                )?;
+                n += 1;
+            }
+            data.ai_quotas = sample;
+        }
+        for (pid, content) in build_popover_list(&data, &s) {
+            if ids.contains(&pid) {
+                render_popover_png(
+                    &dir.join(format!("popover-{pid}.png")),
+                    pid,
+                    content,
+                    &s,
+                    &tokens,
+                    data.wifi_nets.clone(),
+                    data.bt_devices.clone(),
+                    2.0,
+                )?;
+                n += 1;
+            }
+        }
+    }
+    Ok(n)
 }

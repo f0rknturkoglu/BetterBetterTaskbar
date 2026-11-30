@@ -1081,8 +1081,8 @@ impl Default for AppSettings {
             widget_sizes: Default::default(),
             widgets: vec![
                 "Media".to_string(),
-                "SystemStats".to_string(),
                 "Audio".to_string(),
+                "Battery".to_string(),
                 "Clock".to_string(),
             ],
             installed_widgets: vec![

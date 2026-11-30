@@ -139,15 +139,32 @@ pub fn format_event_time_local(start_epoch: i64, end_epoch: i64) -> String {
     start.format("%d %b %H:%M").to_string()
 }
 
-pub fn format_time_until(target_epoch: i64, now_epoch: i64) -> String {
+/// When an event starts, said the way people say it: "in 25m" when close, then a
+/// clock time ("at 16:38"), "Tomorrow 09:00", a weekday within the week, or a
+/// date. "in 25h 59m" made you do the arithmetic.
+pub fn format_time_until(target_epoch: i64, now_epoch: i64, h24: bool) -> String {
+    use chrono::{Local, TimeZone};
     let diff = target_epoch - now_epoch;
     if diff <= 0 {
         return "Now".into();
     }
     let mins = diff / 60;
     if mins < 60 {
-        format!("in {mins}m")
-    } else {
-        format!("in {}h {}m", mins / 60, mins % 60)
+        return format!("in {}m", mins.max(1));
+    }
+    let (Some(t), Some(now)) = (
+        Local.timestamp_opt(target_epoch, 0).single(),
+        Local.timestamp_opt(now_epoch, 0).single(),
+    ) else {
+        return format!("in {}h {}m", mins / 60, mins % 60);
+    };
+    let hm = t
+        .format(if h24 { "%H:%M" } else { "%-I:%M %p" })
+        .to_string();
+    match (t.date_naive() - now.date_naive()).num_days() {
+        0 => format!("at {hm}"),
+        1 => format!("Tomorrow {hm}"),
+        2..=6 => format!("{} {hm}", t.format("%a")),
+        _ => t.format("%-d %b").to_string(),
     }
 }

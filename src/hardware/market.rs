@@ -28,9 +28,34 @@ pub struct MarketSnapshot {
     pub last_updated: String,
 }
 
+/// "94250.5" -> "94,250.50": thousands grouped so large numbers scan at a glance.
+pub fn group_thousands(v: f64, decimals: usize) -> String {
+    let s = format!("{:.*}", decimals, v.abs());
+    let (int, frac) = match s.split_once('.') {
+        Some((i, f)) => (i.to_string(), Some(f.to_string())),
+        None => (s.clone(), None),
+    };
+    let mut grouped = String::new();
+    for (i, ch) in int.chars().enumerate() {
+        if i > 0 && (int.len() - i) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(ch);
+    }
+    let sign = if v < 0.0 && s.chars().any(|c| c.is_ascii_digit() && c != '0') {
+        "-"
+    } else {
+        ""
+    };
+    match frac {
+        Some(f) => format!("{sign}{grouped}.{f}"),
+        None => format!("{sign}{grouped}"),
+    }
+}
+
 pub fn format_crypto_price(price: f64) -> String {
     if price >= 1000.0 {
-        format!("${:.0}", price)
+        format!("${}", group_thousands(price, 0))
     } else if price >= 1.0 {
         format!("${:.2}", price)
     } else if price >= 0.01 {
