@@ -9,5 +9,6 @@ pub mod settings_window;
 pub mod stack_popup;
 pub mod tray_popup;
 pub mod volume_flyout;
+pub mod widget_gallery_export;
 pub mod widget_popover;
 pub mod window_base;

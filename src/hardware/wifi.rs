@@ -35,6 +35,18 @@ impl WifiNetwork {
     pub fn has_profile(&self) -> bool {
         !self.profile.is_empty()
     }
+
+    pub fn preview(ssid: &str, signal: u8, connected: bool) -> Self {
+        Self {
+            ssid: ssid.to_string(),
+            signal,
+            secured: true,
+            connected,
+            profile: ssid.to_string(),
+            bss_type: 1,
+            interface: GUID::zeroed(),
+        }
+    }
 }
 
 /// An open WLAN client handle plus its interfaces, closed on drop.

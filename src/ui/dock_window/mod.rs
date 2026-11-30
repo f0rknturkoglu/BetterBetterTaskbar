@@ -4030,3 +4030,188 @@ unsafe fn handle_drop_files(st: &mut DockState, hdrop: HDROP) {
         }
     }
 }
+
+/// Renders one or more widgets into an offscreen Direct2D dock pill RGBA image.
+pub fn render_widget_strip_image(
+    widget_ids: &[String],
+    settings: &AppSettings,
+    tokens: &ThemeTokens,
+    data: &WidgetDataContext<'_>,
+    scale: f32,
+) -> Result<image::RgbaImage, String> {
+    let ctx = RenderContext::new().map_err(|e| format!("RenderContext: {e:?}"))?;
+    let mut cfg = settings.clone();
+    cfg.position = crate::config::DockPosition::Center;
+    cfg.edge = DockEdge::Bottom;
+    cfg.layout = DockLayout::Floating;
+    cfg.dock_width_mode = crate::config::DockWidthMode::Auto;
+    cfg.show_search_button = false;
+    cfg.show_task_view_button = false;
+    cfg.show_tray_button = false;
+    cfg.show_quick_settings_button = false;
+    cfg.show_desktop_button = false;
+    cfg.show_recycle_bin = false;
+    cfg.start_placement = StartButtonPlacement::Hidden;
+    cfg.stack_folders = Some(Vec::new());
+    cfg.pin_order = Vec::new();
+    cfg.widgets = widget_ids.to_vec();
+    cfg.dock_surface.opacity = if tokens.is_dark { 0.90 } else { 0.92 };
+    cfg.widget_surface.opacity = if tokens.is_dark { 0.24 } else { 0.62 };
+
+    let monitor = MonitorInfoData {
+        index: 0,
+        device_name: "EXPORT".into(),
+        is_primary: true,
+        bounds: RectF::new(0.0, 0.0, 2400.0 * scale, 1080.0 * scale),
+        work_area: RectF::new(0.0, 0.0, 2400.0 * scale, 1080.0 * scale),
+        dpi: (96.0 * scale).round() as u32,
+    };
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let geom = DockMetrics::compute_geometry(&cfg, monitor.dip_bounds(), 320.0);
+    let mut st = Box::new(DockState {
+        hwnd: HWND::default(),
+        monitor_index: 0,
+        monitor: monitor.clone(),
+        is_primary: true,
+        role: BarRole::PrimaryDock,
+        settings: cfg.clone(),
+        tokens: tokens.clone(),
+        loc: crate::config::Localization::new(&cfg.language),
+        matcher: IconMatcher::load(cfg.theme_pack.as_deref(), cfg.theme_application_icons),
+        icon_cache: IconCache::new(32),
+        target: None,
+        ctx,
+        action_tx: tx,
+        slots: Vec::new(),
+        springs: HashMap::new(),
+        bounce_y: HashMap::new(),
+        geometry: geom,
+        scroll_offset: 0.0,
+        content_length: 120.0,
+        pointer_pos: None,
+        last_anim_tick: Instant::now(),
+        animating: false,
+        hidden_by_autohide: false,
+        hide_progress: 0.0,
+        hide_target: 0.0,
+        resizing_edge: None,
+        panning_start: None,
+        hovered_slot_key: None,
+        last_hover_preview_key: None,
+        recycle_count: 0,
+        media_thumb_rgba: None,
+        visualizer_bars: data.visualizer.bars.clone(),
+        marquee_offset: 0.0,
+        marquee_last_title: String::new(),
+        last_keep_in_recordings: true,
+        dynamic_state: DynamicSurfaceState::NormalWindow,
+        press: None,
+        drag: None,
+        drag_order: None,
+        reorder_offsets: HashMap::new(),
+        divider_drag: None,
+        click_origin: None,
+        live_width: None,
+        resize_pending: None,
+        releasing_capture: false,
+        bin_anim: None,
+        middle_press_slot: None,
+        last_recycle_query: None,
+        last_shown_rect: None,
+        last_topmost_enforce: Instant::now(),
+        icon_override_cache: HashMap::new(),
+        media_art_key: String::new(),
+        vsync: None,
+        frame_stats: FrameStats::default(),
+        width_floor: HashMap::new(),
+        scale,
+        pinned_tray_items: Vec::new(),
+        appear: HashMap::new(),
+        leaving: Vec::new(),
+        media_last_playing: None,
+        viz_live: false,
+        powertoys_exe: None,
+        active_exe_name: data.active_window_app.to_string(),
+        active_window_title: data.active_window_title.to_string(),
+        liquid_glass: None,
+        liquid_glass_occluded: false,
+        liquid_glass_cache: Vec::new(),
+    });
+    rebuild_slots(&mut st, &[], data);
+    // Keep narrow widgets tight while preserving pill corner rounding.
+    let raw_content: f32 = st.slots.iter().map(|s| s.base_len + 4.0).sum();
+    st.content_length = raw_content.max(44.0);
+    st.geometry = DockMetrics::compute_geometry(&st.settings, monitor.dip_bounds(), st.content_length);
+    layout_slots(&mut st);
+
+    let win_w = st.geometry.window_rect.width.ceil().max(1.0) as u32;
+    let win_h = st.geometry.window_rect.height.ceil().max(1.0) as u32;
+    st.target = st.ctx.create_wic_target(win_w, win_h, scale);
+    unsafe {
+        paint_dock(&mut st, None);
+    }
+    let full = st
+        .target
+        .as_ref()
+        .ok_or_else(|| "missing WIC target".to_string())?
+        .to_rgba_image()?;
+    let g = &st.geometry;
+    let pad_px = (6.0 * scale).round();
+    let bx = ((g.bar_rect.x - g.window_rect.x) * scale - pad_px).max(0.0) as u32;
+    let by = ((g.bar_rect.y - g.window_rect.y) * scale - pad_px).max(0.0) as u32;
+    let bw = ((g.bar_rect.width * scale + pad_px * 2.0).ceil() as u32).min(full.width().saturating_sub(bx));
+    let bh = ((g.bar_rect.height * scale + pad_px * 2.0).ceil() as u32).min(full.height().saturating_sub(by));
+    Ok(image::imageops::crop_imm(&full, bx, by, bw.max(1), bh.max(1)).to_image())
+}
+
+/// Renders a single built-in widget's Medium and Small Direct2D pills side-by-side.
+pub fn render_widget_pair_png(
+    out: &std::path::Path,
+    widget_id: &str,
+    settings: &AppSettings,
+    tokens: &ThemeTokens,
+    data: &WidgetDataContext<'_>,
+    scale: f32,
+) -> Result<(u32, u32), String> {
+    let mut med_s = settings.clone();
+    med_s.widget_sizes.remove(widget_id);
+    let med = render_widget_strip_image(&[widget_id.to_string()], &med_s, tokens, data, scale)?;
+
+    let mut sm_s = settings.clone();
+    sm_s.widget_sizes.insert(widget_id.to_string(), "small".into());
+    let sm = render_widget_strip_image(&[widget_id.to_string()], &sm_s, tokens, data, scale)?;
+
+    let gap = (14.0 * scale).round() as u32;
+    let total_w = med.width() + gap + sm.width();
+    let total_h = med.height().max(sm.height());
+    let mut canvas = image::RgbaImage::new(total_w, total_h);
+    image::imageops::overlay(&mut canvas, &med, 0, ((total_h - med.height()) / 2) as i64);
+    image::imageops::overlay(
+        &mut canvas,
+        &sm,
+        (med.width() + gap) as i64,
+        ((total_h - sm.height()) / 2) as i64,
+    );
+    if let Some(parent) = out.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    canvas.save(out).map_err(|e| format!("PNG save: {e}"))?;
+    Ok((total_w, total_h))
+}
+
+/// Renders a custom/marketplace widget strip directly from Direct2D to a PNG file.
+pub fn render_widget_showcase_png(
+    out: &std::path::Path,
+    widget_ids: &[String],
+    settings: &AppSettings,
+    tokens: &ThemeTokens,
+    data: &WidgetDataContext<'_>,
+    scale: f32,
+) -> Result<(u32, u32), String> {
+    let img = render_widget_strip_image(widget_ids, settings, tokens, data, scale)?;
+    if let Some(parent) = out.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    img.save(out).map_err(|e| format!("PNG save: {e}"))?;
+    Ok((img.width(), img.height()))
+}

@@ -1904,7 +1904,7 @@ pub fn dwm_round_radius(hwnd: windows::Win32::Foundation::HWND) -> f32 {
 /// `rt` must be a valid Direct2D render target on the active UI thread.
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn draw_flyout_surface(
-    rt: &windows::Win32::Graphics::Direct2D::ID2D1HwndRenderTarget,
+    rt: &ID2D1RenderTarget,
     width: f32,
     height: f32,
     top: ColorRgba,
@@ -1913,8 +1913,11 @@ pub unsafe fn draw_flyout_surface(
     border_thickness: f32,
     sheen: Option<ColorRgba>,
 ) {
-    let radius = dwm_round_radius(rt.GetHwnd());
-    let base: &ID2D1RenderTarget = rt;
+    let radius = windows::core::Interface::cast::<windows::Win32::Graphics::Direct2D::ID2D1HwndRenderTarget>(rt)
+        .ok()
+        .map(|h| dwm_round_radius(h.GetHwnd()))
+        .unwrap_or(10.0);
+    let base = rt;
     let rr = D2D1_ROUNDED_RECT {
         rect: d2d_rect(0.0, 0.0, width, height),
         radiusX: radius,

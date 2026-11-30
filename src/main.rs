@@ -102,6 +102,24 @@ fn main() {
         return;
     }
 
+    if let Some(idx) = args.iter().position(|a| a == "--export-widget-screens") {
+        attach_parent_console();
+        let out = args
+            .get(idx + 1)
+            .cloned()
+            .unwrap_or_else(|| "docs/assets/widgets".into());
+        match bettertaskbar::ui::widget_gallery_export::export_all_widget_screens(
+            std::path::Path::new(&out),
+        ) {
+            Ok(n) => println!("EXPORT_WIDGET_SCREENS: ok -> {n} PNGs written to {out}"),
+            Err(e) => {
+                println!("EXPORT_WIDGET_SCREENS_ERROR: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
     if args.iter().any(|a| a == "--check-update") {
         attach_parent_console();
         let current = env!("CARGO_PKG_VERSION");

@@ -5904,3 +5904,62 @@ unsafe fn draw_area_graph(
         }
     }
 }
+
+/// Renders any `PopoverContent` into a PNG via the real Direct2D popover painter.
+#[allow(clippy::too_many_arguments)]
+pub fn render_popover_png(
+    out: &std::path::Path,
+    id: &str,
+    content: PopoverContent,
+    settings: &AppSettings,
+    tokens: &ThemeTokens,
+    qs_wifi: Vec<crate::hardware::wifi::WifiNetwork>,
+    qs_bt: Vec<crate::hardware::bluetooth_devices::BtDevice>,
+    scale: f32,
+) -> Result<(u32, u32), String> {
+    let ctx = RenderContext::new().map_err(|e| format!("RenderContext: {e:?}"))?;
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let mut cfg = settings.clone();
+    cfg.menu_surface.opacity = if tokens.is_dark { 0.94 } else { 0.96 };
+    let mut st = Box::new(PopoverState {
+        hwnd: HWND::default(),
+        widget_id: id.to_string(),
+        content: Some(content),
+        tokens: tokens.clone(),
+        settings: cfg.clone(),
+        loc: Localization::new(&cfg.language),
+        target: None,
+        ctx,
+        visible: true,
+        closed_at: None,
+        hover: None,
+        buttons: Vec::new(),
+        tx,
+        anchor: RectF::default(),
+        monitors: Vec::new(),
+        todo_rows: Vec::new(),
+        add_rect: RectF::default(),
+        adding: None,
+        qs_brightness_rect: RectF::default(),
+        qs_volume_rect: RectF::default(),
+        qs_mute_rect: RectF::default(),
+        qs_dragging: None,
+        qs_page: QS_MAIN,
+        qs_wifi,
+        qs_bt,
+        qs_rows: Vec::new(),
+        qs_back: RectF::default(),
+        qs_status: None,
+        brightness_sliders: Vec::new(),
+        brightness_drag: None,
+    });
+    let (w, h) = popover_size(&st);
+    st.target = st.ctx.create_wic_target(w.ceil() as u32, h.ceil() as u32, scale);
+    unsafe {
+        paint(&mut st);
+    }
+    st.target
+        .as_ref()
+        .ok_or_else(|| "missing WIC target".to_string())?
+        .save_wic_png(out)
+}

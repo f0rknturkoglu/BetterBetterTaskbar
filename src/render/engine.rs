@@ -8,10 +8,14 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Bitmap, ID2D1Factory1, ID2D1HwndRenderTarget, D2D1_BITMAP_PROPERTIES,
-    D2D1_FACTORY_OPTIONS, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
-    D2D1_PRESENT_OPTIONS_IMMEDIATELY, D2D1_RENDER_TARGET_PROPERTIES,
-    D2D1_RENDER_TARGET_TYPE_DEFAULT,
+    D2D1CreateFactory, ID2D1Bitmap, ID2D1Factory1, ID2D1HwndRenderTarget, ID2D1RenderTarget,
+    D2D1_BITMAP_PROPERTIES, D2D1_FACTORY_OPTIONS, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_PRESENT_OPTIONS_IMMEDIATELY,
+    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+};
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmap, IWICImagingFactory,
+    WICBitmapCacheOnLoad, WICBitmapLockRead, WICRect,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
@@ -229,9 +233,64 @@ impl RenderContext {
             size: (width.max(1) as f32, height.max(1) as f32),
             scale: 1.0,
             target: None,
+            wic_target: None,
             fresh: true,
             bitmaps: HashMap::new(),
         })
+    }
+
+    /// Creates an offscreen WIC-backed Direct2D render target at exact DIP size and scale.
+    pub fn create_wic_target(
+        &self,
+        width_dip: u32,
+        height_dip: u32,
+        scale: f32,
+    ) -> Option<WindowTarget> {
+        use windows::Win32::System::Com::{
+            CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+        };
+        let scale = scale.max(1.0);
+        let px_w = ((width_dip.max(1) as f32) * scale).round().max(1.0) as u32;
+        let px_h = ((height_dip.max(1) as f32) * scale).round().max(1.0) as u32;
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let wic: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+            let bmp = wic
+                .CreateBitmap(px_w, px_h, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad)
+                .ok()?;
+            let rt_props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0 * scale,
+                dpiY: 96.0 * scale,
+                ..Default::default()
+            };
+            let rt = self
+                .d2d_factory
+                .CreateWicBitmapRenderTarget(&bmp, &rt_props)
+                .ok()?;
+            if let Some(ref p) = self.text_params {
+                rt.SetTextAntialiasMode(
+                    windows::Win32::Graphics::Direct2D::D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+                );
+                rt.SetTextRenderingParams(p);
+            }
+            Some(WindowTarget {
+                factory: self.d2d_factory.clone(),
+                text_params: self.text_params.clone(),
+                hwnd: HWND::default(),
+                size: (width_dip.max(1) as f32, height_dip.max(1) as f32),
+                scale,
+                target: None,
+                wic_target: Some((rt, bmp)),
+                fresh: true,
+                bitmaps: HashMap::new(),
+            })
+        }
     }
 }
 
@@ -257,6 +316,7 @@ pub struct WindowTarget {
     text_params: Option<windows::Win32::Graphics::DirectWrite::IDWriteRenderingParams>,
     scale: f32,
     target: Option<ID2D1HwndRenderTarget>,
+    wic_target: Option<(ID2D1RenderTarget, IWICBitmap)>,
     /// Set whenever the surface content is undefined (new target, resize, DPI change),
     /// so callers know a partial repaint is not possible.
     fresh: bool,
@@ -282,7 +342,10 @@ impl WindowTarget {
         self.scale
     }
 
-    pub fn rt(&mut self) -> Option<ID2D1HwndRenderTarget> {
+    pub fn rt(&mut self) -> Option<ID2D1RenderTarget> {
+        if let Some((ref rt, _)) = self.wic_target {
+            return Some(rt.clone());
+        }
         let s = window_scale(self.hwnd);
         if (s - self.scale).abs() > 0.001 {
             self.scale = s;
@@ -334,7 +397,76 @@ impl WindowTarget {
                 }
             }
         }
-        self.target.clone()
+        self.target
+            .as_ref()
+            .and_then(|h| windows::core::Interface::cast::<ID2D1RenderTarget>(h).ok())
+    }
+
+    /// Reads the offscreen WIC bitmap contents into a straight-alpha RGBA image.
+    pub fn to_rgba_image(&self) -> Result<image::RgbaImage, String> {
+        let Some((_, ref bmp)) = self.wic_target else {
+            return Err("not an offscreen WIC target".into());
+        };
+        unsafe {
+            let (mut w, mut h) = (0u32, 0u32);
+            bmp.GetSize(&mut w, &mut h)
+                .map_err(|e| format!("WIC GetSize: {e}"))?;
+            let rc = WICRect {
+                X: 0,
+                Y: 0,
+                Width: w as i32,
+                Height: h as i32,
+            };
+            let lock = bmp
+                .Lock(&rc, WICBitmapLockRead.0 as u32)
+                .map_err(|e| format!("WIC Lock: {e}"))?;
+            let stride = lock
+                .GetStride()
+                .map_err(|e| format!("WIC GetStride: {e}"))?;
+            let mut buf_sz = 0u32;
+            let mut ptr: *mut u8 = std::ptr::null_mut();
+            lock.GetDataPointer(&mut buf_sz, &mut ptr)
+                .map_err(|e| format!("WIC GetDataPointer: {e}"))?;
+            let slice = std::slice::from_raw_parts(ptr, buf_sz as usize);
+            let mut rgba = vec![0u8; (w * h * 4) as usize];
+            for y in 0..h as usize {
+                let src_row = &slice[y * stride as usize..y * stride as usize + (w as usize) * 4];
+                let dst_row = &mut rgba[y * (w as usize) * 4..(y + 1) * (w as usize) * 4];
+                for x in 0..w as usize {
+                    let b = src_row[x * 4];
+                    let g = src_row[x * 4 + 1];
+                    let r = src_row[x * 4 + 2];
+                    let a = src_row[x * 4 + 3];
+                    let (ur, ug, ub) = if a == 0 || a == 255 {
+                        (r, g, b)
+                    } else {
+                        let af = a as f32 / 255.0;
+                        (
+                            ((r as f32 / af).round().clamp(0.0, 255.0)) as u8,
+                            ((g as f32 / af).round().clamp(0.0, 255.0)) as u8,
+                            ((b as f32 / af).round().clamp(0.0, 255.0)) as u8,
+                        )
+                    };
+                    dst_row[x * 4] = ur;
+                    dst_row[x * 4 + 1] = ug;
+                    dst_row[x * 4 + 2] = ub;
+                    dst_row[x * 4 + 3] = a;
+                }
+            }
+            image::RgbaImage::from_raw(w, h, rgba)
+                .ok_or_else(|| "invalid RGBA buffer size".to_string())
+        }
+    }
+
+    /// Saves the offscreen WIC bitmap contents as a crisp PNG file.
+    pub fn save_wic_png(&self, path: &Path) -> Result<(u32, u32), String> {
+        let img = self.to_rgba_image()?;
+        let (w, h) = (img.width(), img.height());
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        img.save(path).map_err(|e| format!("PNG save: {e}"))?;
+        Ok((w, h))
     }
 
     /// Drops the device-dependent resources (render target + uploaded bitmaps). The next
@@ -347,7 +479,7 @@ impl WindowTarget {
     /// Ends a frame; on device loss (`D2DERR_RECREATE_TARGET`, e.g. after a driver reset
     /// or resume from sleep) the target is released so the next paint starts fresh
     /// instead of leaving the window permanently blank.
-    pub fn end_draw(&mut self, rt: &ID2D1HwndRenderTarget) {
+    pub fn end_draw(&mut self, rt: &ID2D1RenderTarget) {
         if unsafe { rt.EndDraw(None, None) }.is_err() {
             self.release();
         }

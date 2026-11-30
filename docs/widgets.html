@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Widgets &amp; Marketplace — BBTaskbar</title>
+  <meta name="description" content="Explore all 55 built-in Direct2D widgets, 34 interactive popover &amp; flyout captures, and ready-to-paste PowerShell / CLI script widgets for BBTaskbar.">
+  <meta property="og:title" content="BBTaskbar — Widget Gallery &amp; Script Marketplace">
+  <meta property="og:description" content="Every widget and popover captured straight from BBTaskbar's native Direct2D renderer at 2× DPI, plus installable script widgets.">
+  <meta property="og:image" content="assets/widgets/popovers/Audio-dark.png">
+  <meta property="og:type" content="website">
+  <meta name="theme-color" content="#EEF1F4">
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css?v=30">
+  <link rel="stylesheet" href="widgets.css?v=1">
+</head>
+<body class="wg-page">
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="nav" id="nav">
+    <a class="wordmark" href="index.html" aria-label="BBTaskbar Home">
+      <img src="assets/icon.svg" alt="" width="26" height="26">
+      <span>BBTaskbar</span>
+    </a>
+    <nav aria-label="Sections">
+      <a href="index.html">Home</a>
+      <a href="#catalog">55 Widgets</a>
+      <a href="#popovers">Popover Screens</a>
+      <a href="#marketplace">Marketplace</a>
+    </nav>
+    <a class="btn btn-ink btn-sm" href="index.html#install">Download</a>
+  </header>
+
+  <main id="main">
+    <!-- ================================================================ HERO -->
+    <section class="hero wg-hero">
+      <p class="kicker mono">BBTaskbar · Native Direct2D · 2× HiDPI Offscreen Captures</p>
+      <h1>Every widget,<br><em>pixel for pixel.</em></h1>
+      <div class="hero-row">
+        <p class="lede">
+          Zero browser mockups. Every dock card, compact variant, and popover screen below was rendered directly by
+          <code>bettertaskbar.exe</code>'s Windows Direct2D engine in both Dark and Light acrylic materials, paired with ready-to-run script widgets.
+        </p>
+        <div class="hero-cta">
+          <a class="btn btn-ink" href="#marketplace">Browse Script Marketplace</a>
+          <a class="link-arrow" href="#popovers">See real popover screens <span aria-hidden="true">→</span></a>
+        </div>
+      </div>
+      <dl class="specs mono">
+        <div><dt>Built-in</dt><dd>55 widgets (Med + Small)</dd></div>
+        <div><dt>Categories</dt><dd>6 groups · Searchable</dd></div>
+        <div><dt>Popovers</dt><dd>34 live flyout screens</dd></div>
+        <div><dt>Marketplace</dt><dd>10 JSON / CLI recipes</dd></div>
+      </dl>
+    </section>
+
+    <!-- ================================================================ CATALOG (55) -->
+    <section class="sec" id="catalog">
+      <header class="sec-head">
+        <p class="num mono">01</p>
+        <h2>55 built-in widgets. <em>Medium &amp; Small.</em></h2>
+        <p class="sec-lede">Every built-in widget ships inside the single 5.8 MB binary. Switch themes below to compare real Dark and Light acrylic surfaces, or click any card to inspect its popover screen.</p>
+      </header>
+
+      <div class="wg-controls" id="wg-controls">
+        <div class="wg-search-wrap">
+          <svg class="wg-search-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="10.5" cy="10.5" r="6.5"></circle>
+            <path d="M15.4 15.4L20 20"></path>
+          </svg>
+          <input id="wg-search" type="search" placeholder="Search widgets (Audio, AI, Clock, Pomodoro, Crypto…)" aria-label="Search widgets">
+          <span class="wg-count mono" id="wg-count">55 widgets</span>
+        </div>
+
+        <div class="wg-right-tools">
+          <div class="seg seg-ink" role="radiogroup" aria-label="Capture theme" id="theme-switch">
+            <button role="radio" aria-checked="true" data-theme="dark">Dark</button>
+            <button role="radio" aria-checked="false" data-theme="light">Light</button>
+          </div>
+        </div>
+
+        <div class="tabs mono wg-cats" role="tablist" aria-label="Widget categories" id="wg-cats">
+          <button role="tab" aria-selected="true" data-cat="all">All (55)</button>
+          <button role="tab" aria-selected="false" data-cat="Time & Weather">Time &amp; Weather (7)</button>
+          <button role="tab" aria-selected="false" data-cat="System & Hardware">System &amp; Hardware (13)</button>
+          <button role="tab" aria-selected="false" data-cat="AI Quotas">AI Quotas (13)</button>
+          <button role="tab" aria-selected="false" data-cat="Media & Controls">Media &amp; Controls (7)</button>
+          <button role="tab" aria-selected="false" data-cat="Productivity">Productivity (10)</button>
+          <button role="tab" aria-selected="false" data-cat="Developer & Finance">Developer &amp; Finance (5)</button>
+        </div>
+      </div>
+
+      <div class="wg-grid" id="wg-grid"></div>
+      <p class="wg-empty mono" id="wg-empty" hidden>No matching widgets found. Try clearing the search filter.</p>
+    </section>
+
+    <!-- ================================================================ POPOVERS (34) -->
+    <section class="sec sec-dark" id="popovers">
+      <header class="sec-head">
+        <p class="num mono">02</p>
+        <h2>Real popover screens, <em>unchanged.</em></h2>
+        <p class="sec-lede">Clicking a widget on the dock opens its own interactive Direct2D flyout — including the Audio mixer with Bluetooth Connect/Disconnect &amp; Mic controls, 12-provider AI Limits dashboard, PowerToys Always Awake Hub, Quick Settings, and Solar arc.</p>
+      </header>
+
+      <div class="pop-toolbar">
+        <div class="tabs mono" role="tablist" aria-label="Popover group" id="pop-tabs">
+          <button role="tab" aria-selected="true" data-pop="featured">Featured (12)</button>
+          <button role="tab" aria-selected="false" data-pop="all">All Popover Screens (34)</button>
+        </div>
+        <div class="seg seg-night" role="radiogroup" aria-label="Popover theme" id="pop-theme-switch">
+          <button role="radio" aria-checked="true" data-theme="dark">Dark</button>
+          <button role="radio" aria-checked="false" data-theme="light">Light</button>
+        </div>
+      </div>
+
+      <div class="pop-grid" id="pop-grid"></div>
+    </section>
+
+    <!-- ================================================================ MARKETPLACE (10) -->
+    <section class="sec" id="marketplace">
+      <header class="sec-head">
+        <p class="num mono">03</p>
+        <h2>Widget <em>Marketplace.</em></h2>
+        <p class="sec-lede">Anything that prints a compact JSON object — or streams JSONL lines — renders natively on the dock with progress bars, status colors, and click popovers. Grab an official recipe below or generate one with AI.</p>
+      </header>
+
+      <div class="mkt-ai-banner">
+        <div>
+          <p class="tag mono">Custom Script Engine · Job Object Sandboxed</p>
+          <h3>Create your own widget with AI in seconds</h3>
+          <p>Paste our built-in prompt into Claude, ChatGPT, or Gemini to generate any Windows/PowerShell monitor outputting BBTaskbar's JSON v2 schema, then add it under <strong>Settings → Widgets → Custom Widgets</strong>.</p>
+        </div>
+        <div class="mkt-ai-actions">
+          <button class="btn btn-ink" id="copy-ai-prompt" type="button">Copy AI Widget Prompt</button>
+          <a class="link-arrow" href="https://github.com/f0rknturkoglu/BetterBetterTaskbar/tree/main/examples/widgets" target="_blank" rel="noopener">Browse <code>examples/widgets</code> <span aria-hidden="true">→</span></a>
+        </div>
+      </div>
+
+      <div class="mkt-grid" id="mkt-grid"></div>
+    </section>
+  </main>
+
+  <!-- ================================================================ LIGHTBOX -->
+  <div class="wg-modal" id="wg-modal" hidden role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="wg-modal-backdrop" data-close></div>
+    <div class="wg-modal-card">
+      <button class="wg-modal-close" type="button" data-close aria-label="Close">×</button>
+      <div class="wg-modal-head">
+        <div>
+          <span class="mono wg-cat-pill" id="modal-cat"></span>
+          <h2 id="modal-title"></h2>
+          <code class="wg-id-chip" id="modal-id"></code>
+        </div>
+        <div class="wg-modal-nav">
+          <div class="seg seg-ink" role="radiogroup" aria-label="Modal theme" id="modal-theme-switch">
+            <button role="radio" aria-checked="true" data-theme="dark">Dark</button>
+            <button role="radio" aria-checked="false" data-theme="light">Light</button>
+          </div>
+          <button class="wg-nav-btn mono" id="modal-prev" type="button" title="Previous (←)">←</button>
+          <button class="wg-nav-btn mono" id="modal-next" type="button" title="Next (→)">→</button>
+        </div>
+      </div>
+
+      <div class="wg-modal-body">
+        <div class="wg-modal-stage" id="modal-stage">
+          <div class="wg-modal-tile-box" id="modal-tile-wrap">
+            <p class="mono wg-stage-lbl">Dock Card (Medium · Small) — Direct2D 2×</p>
+            <img id="modal-tile-img" alt="">
+          </div>
+          <div class="wg-modal-pop-box" id="modal-pop-wrap">
+            <p class="mono wg-stage-lbl">Interactive Popover / Flyout — Direct2D 2×</p>
+            <img id="modal-pop-img" alt="">
+          </div>
+        </div>
+        <div class="wg-modal-info">
+          <p class="wg-modal-desc" id="modal-desc"></p>
+          <div class="wg-modal-meta" id="modal-meta"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <footer class="foot">
+    <div class="foot-brand">
+      <img src="assets/icon.svg" alt="" width="22" height="22">
+      <span>BBTaskbar</span>
+      <span class="muted">MIT · made with Rust and Direct2D</span>
+    </div>
+    <nav aria-label="Footer">
+      <a href="index.html">Home</a>
+      <a href="widgets.html">Widgets &amp; Marketplace</a>
+      <a href="https://github.com/f0rknturkoglu/BetterBetterTaskbar">Source</a>
+      <a href="https://github.com/f0rknturkoglu/BetterBetterTaskbar/releases">Releases</a>
+      <a href="https://github.com/f0rknturkoglu/BetterBetterTaskbar/issues">Issues</a>
+    </nav>
+  </footer>
+
+  <script type="module" src="js/widgets.js?v=1"></script>
+</body>
+</html>

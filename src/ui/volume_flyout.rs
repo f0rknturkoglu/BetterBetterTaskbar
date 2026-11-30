@@ -1439,3 +1439,72 @@ unsafe fn paint_volume(st: &mut VolumeState) {
 
     let _ = rt.EndDraw(None, None);
 }
+
+/// Renders the expanded Audio / Bluetooth / Mic flyout directly to a PNG via Direct2D.
+pub fn render_volume_flyout_png(
+    out: &std::path::Path,
+    audio: AudioSnapshot,
+    wireless: Vec<WirelessDeviceBattery>,
+    bt_devices: Vec<BtDevice>,
+    settings: &AppSettings,
+    tokens: &ThemeTokens,
+    scale: f32,
+) -> Result<(u32, u32), String> {
+    let ctx = RenderContext::new().map_err(|e| format!("RenderContext: {e:?}"))?;
+    let (audio_tx, _arx) = mpsc::channel();
+    let (bt_tx, bt_rx) = mpsc::channel();
+    let mut cfg = settings.clone();
+    cfg.volume_mixer_enabled = true;
+    cfg.menu_surface.opacity = if tokens.is_dark { 0.94 } else { 0.96 };
+    let mut st = Box::new(VolumeState {
+        hwnd: HWND::default(),
+        audio,
+        wireless,
+        bt_devices,
+        bt_expanded: false,
+        bt_status: None,
+        bt_busy: false,
+        bt_tx,
+        bt_rx,
+        tokens: tokens.clone(),
+        settings: cfg,
+        target: None,
+        ctx,
+        audio_tx,
+        expanded: true,
+        expand_anim: TweenScalar::new(1.0),
+        visible: true,
+        hide_at: None,
+        last_tick: Instant::now(),
+        base_rect: RectF::new(0.0, 0.0, 356.0, HEAD_H),
+        work_area_top: 0.0,
+        mute_rect: RectF::default(),
+        master_slider_rect: RectF::default(),
+        mic_mute_rect: RectF::default(),
+        mic_slider_rect: RectF::default(),
+        chevron_rect: RectF::default(),
+        session_rects: Vec::new(),
+        dragging_pid: None,
+        dragging_mic: false,
+        hover: None,
+        icons: IconCache::new(32),
+        devices_open: false,
+        device_header_rect: RectF::default(),
+        device_rects: Vec::new(),
+        bt_header_rect: RectF::default(),
+        bt_refresh_rect: RectF::default(),
+        bt_action_rects: Vec::new(),
+        link_rects: Vec::new(),
+    });
+    let w = 356u32;
+    let h = current_height(&st).ceil() as u32;
+    st.base_rect = RectF::new(0.0, 0.0, w as f32, h as f32);
+    st.target = st.ctx.create_wic_target(w, h, scale);
+    unsafe {
+        paint_volume(&mut st);
+    }
+    st.target
+        .as_ref()
+        .ok_or_else(|| "missing WIC target".to_string())?
+        .save_wic_png(out)
+}
