@@ -88,6 +88,12 @@ pub enum GlyphKind {
     Drop,
     Camera,
     Eyedropper,
+    Sunrise,
+    Hourglass,
+    Flag,
+    Reset,
+    Eject,
+    Bolt,
 }
 
 /// # Safety
@@ -1510,7 +1516,322 @@ pub unsafe fn draw_glyph(
             pen.line(4.0, 20.0, 8.0, 18.0);
             pen.line(8.0, 18.0, 16.5, 9.5);
         }
+        GlyphKind::Sunrise => {
+            pen.line(3.5, 17.2, 20.5, 17.2);
+            pen.arc(12.0, 17.2, 4.6, 180.0, 360.0);
+            pen.line(12.0, 6.2, 12.0, 9.4);
+            pen.line(6.2, 11.4, 8.0, 13.2);
+            pen.line(17.8, 11.4, 16.0, 13.2);
+            pen.line(7.5, 20.2, 16.5, 20.2);
+        }
+        GlyphKind::Hourglass => {
+            pen.line(6.5, 3.8, 17.5, 3.8);
+            pen.line(6.5, 20.2, 17.5, 20.2);
+            pen.poly(
+                &[
+                    (7.8, 4.2),
+                    (16.2, 4.2),
+                    (12.6, 11.8),
+                    (16.2, 19.8),
+                    (7.8, 19.8),
+                    (11.4, 11.8),
+                ],
+                0.7,
+                true,
+            );
+            pen.set_color(color.with_alpha(0.42));
+            pen.fill_poly(&[(9.3, 19.2), (12.0, 15.2), (14.7, 19.2)], 0.4);
+        }
+        GlyphKind::Flag => {
+            pen.line(6.5, 4.0, 6.5, 20.5);
+            pen.poly(
+                &[
+                    (6.5, 4.6),
+                    (18.5, 4.6),
+                    (15.6, 8.8),
+                    (18.5, 13.0),
+                    (6.5, 13.0),
+                ],
+                0.9,
+                true,
+            );
+        }
+        GlyphKind::Reset => {
+            pen.arc(12.0, 12.5, 6.6, 55.0, 320.0);
+            pen.poly(&[(17.3, 4.9), (17.4, 8.6), (13.6, 8.6)], 0.5, false);
+        }
+        GlyphKind::Eject => {
+            pen.fill_poly(&[(12.0, 5.0), (19.0, 13.5), (5.0, 13.5)], 1.0);
+            pen.fill_rrect(5.0, 16.5, 14.0, 2.8, 1.2);
+        }
+        GlyphKind::Bolt => {
+            pen.fill_poly(
+                &[
+                    (13.5, 2.5),
+                    (6.5, 13.0),
+                    (11.5, 13.0),
+                    (10.5, 21.5),
+                    (17.5, 11.0),
+                    (12.5, 11.0),
+                ],
+                0.6,
+            );
+        }
     }
+}
+
+/// Draws a sleek horizontal battery gauge with terminal nub, proportional fill, and
+/// optional charging lightning bolt or AC plug indicator.
+///
+/// # Safety
+/// `factory` and `rt` must be valid Direct2D objects on the active UI thread.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn draw_battery_gauge(
+    factory: &ID2D1Factory1,
+    rt: &ID2D1RenderTarget,
+    rect: RectF,
+    percent: Option<u8>,
+    charging: bool,
+    frame_color: ColorRgba,
+    fill_color: ColorRgba,
+) {
+    if rect.width < 14.0 || rect.height < 8.0 {
+        return;
+    }
+    let nub_w = (rect.width * 0.11).clamp(2.0, 3.5);
+    let body_w = (rect.width - nub_w - 1.5).max(10.0);
+    let body_h = rect.height;
+    let r = (body_h * 0.28).clamp(2.5, 5.0);
+    let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(frame_color.with_alpha(0.55)), None) else {
+        return;
+    };
+    let body_rr = D2D1_ROUNDED_RECT {
+        rect: d2d_rect(rect.x, rect.y, body_w, body_h),
+        radiusX: r,
+        radiusY: r,
+    };
+    rt.DrawRoundedRectangle(&body_rr, &br, 1.35, None);
+
+    // Positive terminal nub on the right.
+    let nub_h = (body_h * 0.42).clamp(4.0, 8.0);
+    let nub_rr = D2D1_ROUNDED_RECT {
+        rect: d2d_rect(
+            rect.x + body_w + 1.0,
+            rect.y + (body_h - nub_h) * 0.5,
+            nub_w,
+            nub_h,
+        ),
+        radiusX: 1.0,
+        radiusY: 1.0,
+    };
+    rt.FillRoundedRectangle(&nub_rr, &br);
+
+    // Inner fill bar.
+    let pad = 2.4;
+    let inner_w = (body_w - pad * 2.0).max(2.0);
+    let inner_h = (body_h - pad * 2.0).max(2.0);
+    let frac = percent
+        .map(|p| (p as f32 / 100.0).clamp(0.0, 1.0))
+        .unwrap_or(1.0);
+    let fill_w = (inner_w * frac).max(if frac > 0.01 { 3.0 } else { 0.0 });
+    if fill_w > 0.5 {
+        br.SetColor(&d2d_color(fill_color.with_alpha(if percent.is_none() {
+            0.35
+        } else {
+            0.92
+        })));
+        let inner_rr = D2D1_ROUNDED_RECT {
+            rect: d2d_rect(rect.x + pad, rect.y + pad, fill_w, inner_h),
+            radiusX: (r - 1.2).max(1.2),
+            radiusY: (r - 1.2).max(1.2),
+        };
+        rt.FillRoundedRectangle(&inner_rr, &br);
+    }
+
+    if charging {
+        let gs = (body_h * 0.72).clamp(8.0, 14.0);
+        let bolt_r = RectF::new(
+            rect.x + (body_w - gs) * 0.5,
+            rect.y + (body_h - gs) * 0.5,
+            gs,
+            gs,
+        );
+        draw_glyph(
+            factory,
+            rt,
+            bolt_r,
+            GlyphKind::Bolt,
+            ColorRgba::new(1.0, 1.0, 1.0, 0.96),
+        );
+    }
+}
+
+/// Draws a solar trajectory arc above a horizon line with a live glowing sun/moon orb.
+///
+/// # Safety
+/// `factory` and `rt` must be valid Direct2D objects on the active UI thread.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn draw_solar_arc(
+    factory: &ID2D1Factory1,
+    rt: &ID2D1RenderTarget,
+    rect: RectF,
+    arc_progress: f32,
+    is_daytime: bool,
+    horizon_color: ColorRgba,
+    day_color: ColorRgba,
+    night_color: ColorRgba,
+    show_fill: bool,
+) {
+    if rect.width < 12.0 || rect.height < 10.0 {
+        return;
+    }
+    let hy = rect.y + rect.height * 0.78;
+    let cx = rect.x + rect.width * 0.5;
+    let rx = (rect.width * 0.5 - 4.0).max(4.0);
+    let ry = (hy - rect.y - 4.0).max(4.0);
+    let p = arc_progress.clamp(0.0, 1.0);
+    let active_col = if is_daytime { day_color } else { night_color };
+    let stroke = round_stroke_style(factory);
+    let stroke_w = (rect.height * 0.06).clamp(1.6, 2.6);
+
+    let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(horizon_color.with_alpha(0.38)), None)
+    else {
+        return;
+    };
+
+    // Soft translucent dome tint under the solar arch.
+    if show_fill {
+        if let Ok(geo) = factory.CreatePathGeometry() {
+            if let Ok(sink) = geo.Open() {
+                sink.BeginFigure(
+                    D2D_POINT_2F { x: cx - rx, y: hy },
+                    D2D1_FIGURE_BEGIN_FILLED,
+                );
+                sink.AddArc(&D2D1_ARC_SEGMENT {
+                    point: D2D_POINT_2F { x: cx + rx, y: hy },
+                    size: D2D_SIZE_F {
+                        width: rx,
+                        height: ry,
+                    },
+                    rotationAngle: 0.0,
+                    sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                    arcSize: D2D1_ARC_SIZE_SMALL,
+                });
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                if sink.Close().is_ok() {
+                    let fill_alpha = if is_daytime { 0.14 } else { 0.10 };
+                    br.SetColor(&d2d_color(active_col.with_alpha(fill_alpha)));
+                    rt.FillGeometry(&geo, &br, None);
+                }
+            }
+        }
+    }
+
+    // Horizon baseline.
+    br.SetColor(&d2d_color(horizon_color.with_alpha(0.45)));
+    rt.DrawLine(
+        D2D_POINT_2F {
+            x: rect.x + 2.0,
+            y: hy,
+        },
+        D2D_POINT_2F {
+            x: rect.right() - 2.0,
+            y: hy,
+        },
+        &br,
+        1.1,
+        stroke.as_ref(),
+    );
+
+    // Full background arch track.
+    if let Ok(geo) = factory.CreatePathGeometry() {
+        if let Ok(sink) = geo.Open() {
+            sink.BeginFigure(
+                D2D_POINT_2F { x: cx - rx, y: hy },
+                D2D1_FIGURE_BEGIN_HOLLOW,
+            );
+            sink.AddArc(&D2D1_ARC_SEGMENT {
+                point: D2D_POINT_2F { x: cx + rx, y: hy },
+                size: D2D_SIZE_F {
+                    width: rx,
+                    height: ry,
+                },
+                rotationAngle: 0.0,
+                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                arcSize: D2D1_ARC_SIZE_SMALL,
+            });
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            if sink.Close().is_ok() {
+                br.SetColor(&d2d_color(horizon_color.with_alpha(0.32)));
+                rt.DrawGeometry(&geo, &br, stroke_w, stroke.as_ref());
+            }
+        }
+    }
+
+    // Progressed arch portion up to the sun/moon position.
+    let angle = PI * (1.0 - p);
+    let sun_x = cx + rx * angle.cos();
+    let sun_y = hy - ry * angle.sin();
+    if p > 0.01 {
+        if let Ok(geo) = factory.CreatePathGeometry() {
+            if let Ok(sink) = geo.Open() {
+                sink.BeginFigure(
+                    D2D_POINT_2F { x: cx - rx, y: hy },
+                    D2D1_FIGURE_BEGIN_HOLLOW,
+                );
+                sink.AddArc(&D2D1_ARC_SEGMENT {
+                    point: D2D_POINT_2F { x: sun_x, y: sun_y },
+                    size: D2D_SIZE_F {
+                        width: rx,
+                        height: ry,
+                    },
+                    rotationAngle: 0.0,
+                    sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                    arcSize: D2D1_ARC_SIZE_SMALL,
+                });
+                sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                if sink.Close().is_ok() {
+                    br.SetColor(&d2d_color(active_col));
+                    rt.DrawGeometry(&geo, &br, stroke_w, stroke.as_ref());
+                }
+            }
+        }
+    }
+
+    // Sunrise / sunset horizon anchor dots.
+    br.SetColor(&d2d_color(horizon_color.with_alpha(0.65)));
+    for ax in [cx - rx, cx + rx] {
+        rt.FillEllipse(
+            &D2D1_ELLIPSE {
+                point: D2D_POINT_2F { x: ax, y: hy },
+                radiusX: 1.5,
+                radiusY: 1.5,
+            },
+            &br,
+        );
+    }
+
+    // Live Sun / Moon orb with soft halo.
+    let halo_r = (rect.height * 0.16).clamp(3.8, 7.5);
+    let core_r = (rect.height * 0.095).clamp(2.2, 4.2);
+    br.SetColor(&d2d_color(active_col.with_alpha(0.28)));
+    rt.FillEllipse(
+        &D2D1_ELLIPSE {
+            point: D2D_POINT_2F { x: sun_x, y: sun_y },
+            radiusX: halo_r,
+            radiusY: halo_r,
+        },
+        &br,
+    );
+    br.SetColor(&d2d_color(active_col));
+    rt.FillEllipse(
+        &D2D1_ELLIPSE {
+            point: D2D_POINT_2F { x: sun_x, y: sun_y },
+            radiusX: core_r,
+            radiusY: core_r,
+        },
+        &br,
+    );
 }
 
 /// Fallback folder tile used when the shell cannot provide a folder icon.

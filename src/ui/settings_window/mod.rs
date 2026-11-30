@@ -1011,10 +1011,18 @@ fn apply_row_click(st: &mut SettingsState, id: &str, click_frac: Option<f32>) {
             }
             return;
         }
+        "hk_launcher_enabled" => {
+            s.launcher_hotkey = if s.launcher_hotkey == HotkeyChoice::Disabled {
+                HotkeyChoice::AltSpace
+            } else {
+                HotkeyChoice::Disabled
+            };
+        }
         "hk_launcher" => {
             s.launcher_hotkey = match s.launcher_hotkey {
                 HotkeyChoice::AltSpace => HotkeyChoice::CtrlSpace,
                 HotkeyChoice::CtrlSpace => HotkeyChoice::CtrlAltSpace,
+                HotkeyChoice::CtrlAltSpace => HotkeyChoice::Disabled,
                 _ => HotkeyChoice::AltSpace,
             };
         }

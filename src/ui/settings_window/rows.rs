@@ -1172,16 +1172,28 @@ pub(super) fn build_rows_for_state(st: &SettingsState) -> Vec<SettingRow> {
     push_all(
         SettingsSection::Hotkeys,
         vec![
+            SettingRow::toggle(
+                loc.get_or(
+                    "SetTitle_hk_launcher_enabled",
+                    "Enable Launcher Hotkey (Alt+Space)",
+                ),
+                loc.get_or(
+                    "SetSub_hk_launcher_enabled",
+                    "Turn off to avoid conflicts with Flow Launcher or PowerToys Run",
+                ),
+                s.launcher_hotkey != crate::config::HotkeyChoice::Disabled,
+                "hk_launcher_enabled",
+            ),
             SettingRow::cycle(
                 loc.get_or("SetTitle_hk_launcher", "Launcher Hotkey"),
                 loc.get_or("SetSub_hk_launcher", "Global shortcut to open App Launcher"),
-                format!("{:?}", s.launcher_hotkey),
+                s.launcher_hotkey.label().to_string(),
                 "hk_launcher",
             ),
             SettingRow::cycle(
                 loc.get_or("SetTitle_hk_dock", "Dock Toggle Hotkey"),
                 loc.get_or("SetSub_hk_dock", "Global shortcut to reveal/hide dock"),
-                format!("{:?}", s.dock_hotkey),
+                s.dock_hotkey.label().to_string(),
                 "hk_dock",
             ),
             SettingRow::cycle(

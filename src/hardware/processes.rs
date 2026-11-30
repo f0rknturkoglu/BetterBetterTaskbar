@@ -15,6 +15,24 @@ pub struct TopProcessStats {
     pub top_cpu_percent: f32,
     pub top_ram_name: String,
     pub top_ram_mb: u64,
+    pub top_cpu_list: Vec<(String, u32, f32)>,
+    pub top_ram_list: Vec<(String, u32, u64)>,
+}
+
+pub fn format_ram_mb(mb: u64) -> String {
+    if mb >= 1024 {
+        format!("{:.1} GB", mb as f64 / 1024.0)
+    } else {
+        format!("{mb} MB")
+    }
+}
+
+pub fn format_ram_compact(mb: u64) -> String {
+    if mb >= 1024 {
+        format!("{:.1}G", mb as f64 / 1024.0)
+    } else {
+        format!("{mb}M")
+    }
 }
 
 pub struct ProcessSampler {
@@ -45,6 +63,8 @@ impl ProcessSampler {
             .unwrap_or(4.0);
 
         let mut next_times = HashMap::new();
+        let mut cpu_entries: Vec<(String, u32, f32)> = Vec::new();
+        let mut ram_entries: Vec<(String, u32, u64)> = Vec::new();
 
         unsafe {
             let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
@@ -80,6 +100,9 @@ impl ProcessSampler {
                                     out.top_ram_mb = mb;
                                     out.top_ram_name = name.clone();
                                 }
+                                if mb > 0 {
+                                    ram_entries.push((name.clone(), pid, mb));
+                                }
                             }
 
                             let (mut cr, mut ex, mut kt, mut ut) = Default::default();
@@ -97,6 +120,9 @@ impl ProcessSampler {
                                         out.top_cpu_percent = pct;
                                         out.top_cpu_name = name.clone();
                                     }
+                                    if pct > 0.05 {
+                                        cpu_entries.push((name.clone(), pid, pct));
+                                    }
                                 }
                                 next_times.insert(pid, total);
                             }
@@ -112,6 +138,12 @@ impl ProcessSampler {
             let _ = CloseHandle(snap);
         }
 
+        cpu_entries.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+        cpu_entries.truncate(5);
+        ram_entries.sort_by_key(|a| std::cmp::Reverse(a.2));
+        ram_entries.truncate(5);
+        out.top_cpu_list = cpu_entries;
+        out.top_ram_list = ram_entries;
         self.prev_times = next_times;
         out
     }

@@ -1,6 +1,6 @@
 use bettertaskbar::config::{
     profiles, AppSettings, AppTheme, AutoHideMode, DockEdge, DockLayout, DockWidthMode,
-    Localization, SettingsStore, SurfaceKind,
+    HotkeyChoice, Localization, SettingsStore, SurfaceKind,
 };
 use bettertaskbar::layout::autohide::AutoHideState;
 use bettertaskbar::layout::{AutoHideController, DockMetrics, FisheyeLayout, RectF};
@@ -35,6 +35,8 @@ fn settings_roundtrip_and_validation_clamp() {
         media_flyout_duration_ms: 999_999,
         taskbar_visualizer_bar_count: 100,
         pin_order: vec!["C:\\Windows\\notepad.exe".to_string()],
+        launcher_hotkey: HotkeyChoice::Disabled,
+        powertoys_always_awake: true,
         ..Default::default()
     };
     let mut s = s;
@@ -49,6 +51,10 @@ fn settings_roundtrip_and_validation_clamp() {
     assert_eq!(loaded.taskbar_visualizer_bar_count, 32);
     assert!((loaded.dock_surface.opacity - 1.0).abs() < 0.001);
     assert_eq!(loaded.pin_order, vec!["C:\\Windows\\notepad.exe"]);
+    assert_eq!(loaded.launcher_hotkey, HotkeyChoice::Disabled);
+    assert_eq!(HotkeyChoice::Disabled.label(), "Disabled");
+    assert_eq!(HotkeyChoice::AltSpace.label(), "Alt+Space");
+    assert!(loaded.powertoys_always_awake);
 
     let _ = fs::remove_dir_all(&dir);
 }

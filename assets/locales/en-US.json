@@ -507,5 +507,10 @@
   "SetTitle_top_bar_height": "Top status bar height",
   "SetSub_top_bar_height": "Adjust vertical thickness of the independent top status bar",
   "SetTitle_top_bar_hide_bottom": "Auto-hide bottom dock widgets",
-  "SetSub_top_bar_hide_bottom": "Move clock/tray widgets to the top bar when dual-bar mode is active"
+  "SetSub_top_bar_hide_bottom": "Move clock/tray widgets to the top bar when dual-bar mode is active",
+  "SetTitle_hk_launcher_enabled": "Enable Launcher Hotkey (Alt+Space)",
+  "SetSub_hk_launcher_enabled": "Turn off to avoid conflicts with Flow Launcher or PowerToys Run",
+  "PowerToysAwake": "Always Awake",
+  "PowerToysAwakeOn": "Active · Keep PC awake",
+  "PowerToysAwakeOff": "Keep PC & screen awake"
 }

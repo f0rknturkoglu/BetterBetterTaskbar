@@ -2,8 +2,9 @@ use crate::config::{ClockStyle, DockEdge, DockLayout, DockSize, OpenIndicatorSty
 use crate::layout::{FisheyeLayout, RectF};
 use crate::render::engine::{d2d_color, d2d_rect, rgba_to_premul_bgra, TextAlign, TextWeight};
 use crate::render::primitives::{
-    draw_analog_clock, draw_button_bg, draw_fallback_plate, draw_folder_tile, draw_glass_surface,
-    draw_glyph, draw_radial_spotlight, draw_ring_meter, draw_visualizer_bars, lighten, GlyphKind,
+    draw_analog_clock, draw_battery_gauge, draw_button_bg, draw_fallback_plate, draw_folder_tile,
+    draw_glass_surface, draw_glyph, draw_radial_spotlight, draw_ring_meter, draw_solar_arc,
+    draw_visualizer_bars, lighten, GlyphKind,
 };
 use crate::theme::{ColorRgba, ThemeTokens};
 use crate::ui::window_base::draw_text;
@@ -348,11 +349,12 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                 progress,
                 glyph,
                 columns,
+                visual,
                 ..
             } if top_bar => {
                 paint_widget_compact(
                     st, &rt, slot.rect, is_hovered, id, primary, secondary, *progress, *glyph,
-                    columns,
+                    columns, visual,
                 );
             }
             SlotKind::Start => {
@@ -998,6 +1000,7 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                 media_active,
                 media_playing,
                 viz_active,
+                visual,
             } => {
                 let card = widget_card_rect(slot.rect);
                 if is_hovered || vis {
@@ -1024,44 +1027,1784 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                         .get(slot.key.strip_prefix("widget:").unwrap_or(id.as_str()))
                         .is_some_and(|v| v == "small");
                 if small {
-                    // Icon-only tile (e.g. a moon / sun for Night light).
-                    if let Some(gk) = glyph {
-                        let sz = (card.height * 0.6).min(card.width * 0.7);
-                        let col = if id == "NightLight" {
-                            st.tokens.accent
-                        } else {
-                            st.tokens.text_primary
-                        };
-                        draw_glyph(
-                            &st.ctx.d2d_factory,
-                            &rt,
-                            RectF::new(
-                                card.x + (card.width - sz) / 2.0,
-                                card.y + (card.height - sz) / 2.0,
-                                sz,
-                                sz,
-                            ),
-                            *gk,
-                            col,
-                        );
-                    } else {
-                        draw_text(
-                            &mut st.ctx,
-                            &rt,
-                            primary,
-                            card,
-                            &font,
-                            11.0,
-                            TextWeight::SemiBold,
-                            TextAlign::Center,
-                            st.tokens.text_primary,
-                        );
+                    let fs = widget_font_scale(st.settings.size);
+                    match visual {
+                        WidgetVisual::SunriseSunset {
+                            arc_progress,
+                            is_daytime,
+                            next_time,
+                            ..
+                        } => {
+                            let arc_rect = RectF::new(
+                                card.x + 4.0,
+                                card.y + 4.0,
+                                (card.width - 8.0).max(16.0),
+                                (card.height * 0.54).max(14.0),
+                            );
+                            draw_solar_arc(
+                                &st.ctx.d2d_factory,
+                                &rt,
+                                arc_rect,
+                                *arc_progress,
+                                *is_daytime,
+                                st.tokens.text_secondary,
+                                st.tokens.warning,
+                                st.tokens.accent,
+                                true,
+                            );
+                            let time_rect = RectF::new(
+                                card.x + 2.0,
+                                card.y + card.height * 0.55,
+                                (card.width - 4.0).max(12.0),
+                                card.height * 0.41,
+                            );
+                            draw_text(
+                                &mut st.ctx,
+                                &rt,
+                                next_time,
+                                time_rect,
+                                &font,
+                                9.5 * fs,
+                                TextWeight::SemiBold,
+                                TextAlign::Center,
+                                st.tokens.text_primary,
+                            );
+                        }
+                        WidgetVisual::DayProgress {
+                            day_frac,
+                            pct_label,
+                            ..
+                        } => {
+                            let cx = card.x + card.width * 0.5;
+                            let cy = card.y + card.height * 0.5;
+                            let ring_r = (card.width.min(card.height) * 0.37).clamp(13.0, 22.0);
+                            draw_ring_meter(
+                                &st.ctx.d2d_factory,
+                                &rt,
+                                cx,
+                                cy,
+                                ring_r,
+                                2.8,
+                                *day_frac,
+                                st.tokens.text_secondary.with_alpha(0.22),
+                                st.tokens.accent,
+                            );
+                            draw_text(
+                                &mut st.ctx,
+                                &rt,
+                                pct_label,
+                                card,
+                                &font,
+                                (ring_r * 0.56).clamp(9.0, 12.0),
+                                TextWeight::SemiBold,
+                                TextAlign::Center,
+                                st.tokens.text_primary,
+                            );
+                        }
+                        WidgetVisual::Stopwatch {
+                            running,
+                            elapsed_sec,
+                            sweep_frac,
+                            short_time,
+                            ..
+                        } => {
+                            let cx = card.x + card.width * 0.5;
+                            let cy = card.y + card.height * 0.5;
+                            let ring_r = (card.width.min(card.height) * 0.37).clamp(13.0, 22.0);
+                            let ring_col = stopwatch_ring_color(&st.tokens, *running, *elapsed_sec);
+                            let frac = if *elapsed_sec > 0 {
+                                (*sweep_frac).max(0.03)
+                            } else {
+                                0.0
+                            };
+                            draw_ring_meter(
+                                &st.ctx.d2d_factory,
+                                &rt,
+                                cx,
+                                cy,
+                                ring_r,
+                                2.8,
+                                frac,
+                                st.tokens.text_secondary.with_alpha(0.22),
+                                ring_col,
+                            );
+                            if *elapsed_sec > 0 {
+                                draw_text(
+                                    &mut st.ctx,
+                                    &rt,
+                                    short_time,
+                                    card,
+                                    &font,
+                                    (ring_r * 0.46).clamp(8.0, 11.0),
+                                    TextWeight::SemiBold,
+                                    TextAlign::Center,
+                                    st.tokens.text_primary,
+                                );
+                                draw_state_dot(&rt, card, ring_col);
+                            } else {
+                                let sz = (ring_r * 1.05).clamp(14.0, 20.0);
+                                draw_glyph(
+                                    &st.ctx.d2d_factory,
+                                    &rt,
+                                    RectF::new(cx - sz * 0.5, cy - sz * 0.5, sz, sz),
+                                    GlyphKind::Timer,
+                                    st.tokens.text_primary,
+                                );
+                            }
+                        }
+                        WidgetVisual::Countdown {
+                            running,
+                            finished,
+                            remaining_sec,
+                            total_sec,
+                            remaining_frac,
+                            short_time,
+                            ..
+                        } => {
+                            let cx = card.x + card.width * 0.5;
+                            let cy = card.y + card.height * 0.5;
+                            let ring_r = (card.width.min(card.height) * 0.37).clamp(13.0, 22.0);
+                            let ring_col = countdown_ring_color(
+                                &st.tokens,
+                                *running,
+                                *finished,
+                                *remaining_sec,
+                                *total_sec,
+                                *remaining_frac,
+                            );
+                            let frac = if *finished { 1.0 } else { *remaining_frac };
+                            draw_ring_meter(
+                                &st.ctx.d2d_factory,
+                                &rt,
+                                cx,
+                                cy,
+                                ring_r,
+                                2.8,
+                                frac,
+                                st.tokens.text_secondary.with_alpha(0.22),
+                                ring_col,
+                            );
+                            draw_text(
+                                &mut st.ctx,
+                                &rt,
+                                short_time,
+                                card,
+                                &font,
+                                (ring_r * 0.46).clamp(8.0, 11.0),
+                                TextWeight::SemiBold,
+                                TextAlign::Center,
+                                if *finished {
+                                    st.tokens.danger
+                                } else {
+                                    st.tokens.text_primary
+                                },
+                            );
+                            if *running || *finished {
+                                draw_state_dot(&rt, card, ring_col);
+                            }
+                        }
+                        WidgetVisual::SystemStats {
+                            cpu_pct, ram_pct, ..
+                        } => {
+                            let pad_x = 6.0;
+                            let rw = (card.width - pad_x * 2.0).max(16.0);
+                            let mid_y = card.y + card.height * 0.5;
+                            for (row_idx, (lbl, pct)) in [("C", *cpu_pct), ("R", *ram_pct)].iter().enumerate() {
+                                let ry = if row_idx == 0 {
+                                    card.y + 5.0
+                                } else {
+                                    mid_y + 1.0
+                                };
+                                let frac = (*pct / 100.0).clamp(0.0, 1.0);
+                                let col = load_color(&st.tokens, frac, "SystemStats");
+                                draw_text(
+                                    &mut st.ctx,
+                                    &rt,
+                                    &format!("{lbl}{:.0}", pct.clamp(0.0, 99.0)),
+                                    RectF::new(card.x + pad_x, ry, rw, 13.0),
+                                    &font,
+                                    9.0 * fs,
+                                    TextWeight::SemiBold,
+                                    TextAlign::Center,
+                                    st.tokens.text_primary,
+                                );
+                                let by = ry + 13.0;
+                                if let Ok(br) = rt.CreateSolidColorBrush(
+                                    &d2d_color(st.tokens.text_secondary.with_alpha(0.22)),
+                                    None,
+                                ) {
+                                    let tr = D2D1_ROUNDED_RECT {
+                                        rect: d2d_rect(card.x + pad_x, by, rw, 2.5),
+                                        radiusX: 1.25,
+                                        radiusY: 1.25,
+                                    };
+                                    rt.FillRoundedRectangle(&tr, &br);
+                                    br.SetColor(&d2d_color(col));
+                                    let fr = D2D1_ROUNDED_RECT {
+                                        rect: d2d_rect(
+                                            card.x + pad_x,
+                                            by,
+                                            (rw * frac).max(2.5),
+                                            2.5,
+                                        ),
+                                        radiusX: 1.25,
+                                        radiusY: 1.25,
+                                    };
+                                    rt.FillRoundedRectangle(&fr, &br);
+                                }
+                            }
+                        }
+                        WidgetVisual::TopCpu { pct, .. } => {
+                            let cx = card.x + card.width * 0.5;
+                            let cy = card.y + card.height * 0.5;
+                            let ring_r = (card.width.min(card.height) * 0.37).clamp(13.0, 22.0);
+                            let frac = (*pct / 100.0).clamp(0.0, 1.0);
+                            let col = load_color(&st.tokens, frac, "TopCpu");
+                            draw_ring_meter(
+                                &st.ctx.d2d_factory,
+                                &rt,
+                                cx,
+                                cy,
+                                ring_r,
+                                2.8,
+                                frac,
+                                st.tokens.text_secondary.with_alpha(0.22),
+                                col,
+                            );
+                            draw_text(
+                                &mut st.ctx,
+                                &rt,
+                                &format!("{:.0}%", pct.clamp(0.0, 100.0)),
+                                card,
+                                &font,
+                                (ring_r * 0.54).clamp(8.5, 11.5),
+                                TextWeight::SemiBold,
+                                TextAlign::Center,
+                                st.tokens.text_primary,
+                            );
+                        }
+                        WidgetVisual::TopRam {
+                            frac, compact_val, ..
+                        } => {
+                            let cx = card.x + card.width * 0.5;
+                            let cy = card.y + card.height * 0.5;
+                            let ring_r = (card.width.min(card.height) * 0.37).clamp(13.0, 22.0);
+                            let col = load_color(&st.tokens, *frac, "TopRam");
+                            draw_ring_meter(
+                                &st.ctx.d2d_factory,
+                                &rt,
+                                cx,
+                                cy,
+                                ring_r,
+                                2.8,
+                                *frac,
+                                st.tokens.text_secondary.with_alpha(0.22),
+                                col,
+                            );
+                            draw_text(
+                                &mut st.ctx,
+                                &rt,
+                                compact_val,
+                                card,
+                                &font,
+                                (ring_r * 0.48).clamp(8.0, 11.0),
+                                TextWeight::SemiBold,
+                                TextAlign::Center,
+                                st.tokens.text_primary,
+                            );
+                        }
+                        WidgetVisual::Brightness { pct, .. } => {
+                            let cx = card.x + card.width * 0.5;
+                            let cy = card.y + card.height * 0.5;
+                            let ring_r = (card.width.min(card.height) * 0.37).clamp(13.0, 22.0);
+                            draw_ring_meter(
+                                &st.ctx.d2d_factory,
+                                &rt,
+                                cx,
+                                cy,
+                                ring_r,
+                                2.8,
+                                *pct as f32 / 100.0,
+                                st.tokens.text_secondary.with_alpha(0.22),
+                                st.tokens.warning,
+                            );
+                            draw_text(
+                                &mut st.ctx,
+                                &rt,
+                                &format!("{pct}%"),
+                                card,
+                                &font,
+                                (ring_r * 0.52).clamp(8.5, 11.5),
+                                TextWeight::SemiBold,
+                                TextAlign::Center,
+                                st.tokens.text_primary,
+                            );
+                        }
+                        WidgetVisual::NetSpeed {
+                            down_compact,
+                            up_compact,
+                            down_active,
+                            up_active,
+                            ..
+                        } => {
+                            let mid = card.y + card.height * 0.5;
+                            draw_text(
+                                &mut st.ctx,
+                                &rt,
+                                &format!("↓{down_compact}"),
+                                RectF::new(card.x + 2.0, card.y + 4.0, card.width - 4.0, (mid - card.y - 3.0).max(12.0)),
+                                &font,
+                                9.5 * fs,
+                                TextWeight::SemiBold,
+                                TextAlign::Center,
+                                if *down_active {
+                                    st.tokens.accent
+                                } else {
+                                    st.tokens.text_primary
+                                },
+                            );
+                            draw_text(
+                                &mut st.ctx,
+                                &rt,
+                                &format!("↑{up_compact}"),
+                                RectF::new(card.x + 2.0, mid - 1.0, card.width - 4.0, (card.bottom() - mid - 3.0).max(12.0)),
+                                &font,
+                                9.0 * fs,
+                                TextWeight::Normal,
+                                TextAlign::Center,
+                                if *up_active {
+                                    st.tokens.success
+                                } else {
+                                    st.tokens.text_secondary
+                                },
+                            );
+                        }
+                        WidgetVisual::Battery {
+                            pct,
+                            charging,
+                            energy_saver,
+                            ..
+                        } => {
+                            let col = battery_color(&st.tokens, *pct, *charging, *energy_saver);
+                            if let Some(p) = pct {
+                                let cx = card.x + card.width * 0.5;
+                                let cy = card.y + card.height * 0.5;
+                                let ring_r = (card.width.min(card.height) * 0.37).clamp(13.0, 22.0);
+                                draw_ring_meter(
+                                    &st.ctx.d2d_factory,
+                                    &rt,
+                                    cx,
+                                    cy,
+                                    ring_r,
+                                    2.8,
+                                    *p as f32 / 100.0,
+                                    st.tokens.text_secondary.with_alpha(0.22),
+                                    col,
+                                );
+                                draw_text(
+                                    &mut st.ctx,
+                                    &rt,
+                                    &format!("{p}%"),
+                                    card,
+                                    &font,
+                                    (ring_r * 0.52).clamp(8.5, 11.5),
+                                    TextWeight::SemiBold,
+                                    TextAlign::Center,
+                                    st.tokens.text_primary,
+                                );
+                                if *charging || *energy_saver || *p <= 20 {
+                                    draw_state_dot(&rt, card, col);
+                                }
+                            } else {
+                                let gw = (card.width * 0.58).clamp(22.0, 28.0);
+                                let gh = 13.0;
+                                draw_battery_gauge(
+                                    &st.ctx.d2d_factory,
+                                    &rt,
+                                    RectF::new(
+                                        card.x + (card.width - gw) * 0.5,
+                                        card.y + card.height * 0.24,
+                                        gw,
+                                        gh,
+                                    ),
+                                    None,
+                                    false,
+                                    st.tokens.text_primary,
+                                    st.tokens.accent,
+                                );
+                                draw_text(
+                                    &mut st.ctx,
+                                    &rt,
+                                    "AC",
+                                    RectF::new(card.x + 2.0, card.y + card.height * 0.56, card.width - 4.0, card.height * 0.36),
+                                    &font,
+                                    9.5 * fs,
+                                    TextWeight::SemiBold,
+                                    TextAlign::Center,
+                                    st.tokens.text_secondary,
+                                );
+                            }
+                        }
+                        WidgetVisual::BluetoothBattery {
+                            pct,
+                            is_low,
+                            kind_glyph,
+                            count,
+                            ..
+                        } => {
+                            let cx = card.x + card.width * 0.5;
+                            if let Some(p) = pct {
+                                let cy = card.y + card.height * 0.5;
+                                let ring_r = (card.width.min(card.height) * 0.37).clamp(13.0, 22.0);
+                                let col = crate::widgets::wireless_ring_color(&st.tokens, *p, *is_low);
+                                draw_ring_meter(
+                                    &st.ctx.d2d_factory,
+                                    &rt,
+                                    cx,
+                                    cy,
+                                    ring_r,
+                                    2.8,
+                                    *p as f32 / 100.0,
+                                    st.tokens.text_secondary.with_alpha(0.22),
+                                    col,
+                                );
+                                let gs = (ring_r * 0.62).clamp(9.0, 12.0);
+                                draw_glyph(
+                                    &st.ctx.d2d_factory,
+                                    &rt,
+                                    RectF::new(cx - gs * 0.5, cy - ring_r * 0.56, gs, gs),
+                                    *kind_glyph,
+                                    st.tokens.text_primary,
+                                );
+                                draw_text(
+                                    &mut st.ctx,
+                                    &rt,
+                                    &format!("{p}%"),
+                                    RectF::new(cx - ring_r, cy + 1.0, ring_r * 2.0, ring_r * 0.72),
+                                    &font,
+                                    (ring_r * 0.44).clamp(7.5, 10.0),
+                                    TextWeight::SemiBold,
+                                    TextAlign::Center,
+                                    if *is_low {
+                                        st.tokens.danger
+                                    } else {
+                                        st.tokens.text_primary
+                                    },
+                                );
+                                if *count > 1 {
+                                    draw_state_dot(&rt, card, st.tokens.accent);
+                                }
+                            } else {
+                                let sz = (card.height * 0.48).clamp(16.0, 22.0);
+                                draw_glyph(
+                                    &st.ctx.d2d_factory,
+                                    &rt,
+                                    RectF::new(cx - sz * 0.5, card.y + (card.height - sz) * 0.5, sz, sz),
+                                    GlyphKind::Bluetooth,
+                                    st.tokens.text_secondary,
+                                );
+                            }
+                        }
+                        WidgetVisual::Storage {
+                            used_frac,
+                            free_compact,
+                            ..
+                        } => {
+                            let cx = card.x + card.width * 0.5;
+                            let cy = card.y + card.height * 0.5;
+                            let ring_r = (card.width.min(card.height) * 0.37).clamp(13.0, 22.0);
+                            let col = load_color(&st.tokens, *used_frac, "Storage");
+                            draw_ring_meter(
+                                &st.ctx.d2d_factory,
+                                &rt,
+                                cx,
+                                cy,
+                                ring_r,
+                                2.8,
+                                *used_frac,
+                                st.tokens.text_secondary.with_alpha(0.22),
+                                col,
+                            );
+                            draw_text(
+                                &mut st.ctx,
+                                &rt,
+                                free_compact,
+                                card,
+                                &font,
+                                (ring_r * 0.46).clamp(8.0, 11.0),
+                                TextWeight::SemiBold,
+                                TextAlign::Center,
+                                st.tokens.text_primary,
+                            );
+                        }
+                        WidgetVisual::UsbEject {
+                            count,
+                            first_letter,
+                            ..
+                        } => {
+                            let cx = card.x + card.width * 0.5;
+                            let active = *count > 0;
+                            let col = if active {
+                                st.tokens.accent
+                            } else {
+                                st.tokens.text_secondary
+                            };
+                            if active {
+                                let sz = (card.height * 0.36).clamp(13.0, 18.0);
+                                draw_glyph(
+                                    &st.ctx.d2d_factory,
+                                    &rt,
+                                    RectF::new(cx - sz * 0.5, card.y + 6.0, sz, sz),
+                                    GlyphKind::Eject,
+                                    col,
+                                );
+                                let tag = if *count > 1 {
+                                    format!("{count} USB")
+                                } else {
+                                    first_letter.clone()
+                                };
+                                draw_text(
+                                    &mut st.ctx,
+                                    &rt,
+                                    &tag,
+                                    RectF::new(card.x + 2.0, card.y + card.height * 0.55, card.width - 4.0, card.height * 0.38),
+                                    &font,
+                                    9.5 * fs,
+                                    TextWeight::SemiBold,
+                                    TextAlign::Center,
+                                    st.tokens.text_primary,
+                                );
+                                draw_state_dot(&rt, card, st.tokens.accent);
+                            } else {
+                                let sz = (card.height * 0.46).clamp(16.0, 22.0);
+                                draw_glyph(
+                                    &st.ctx.d2d_factory,
+                                    &rt,
+                                    RectF::new(cx - sz * 0.5, card.y + (card.height - sz) * 0.5, sz, sz),
+                                    GlyphKind::Eject,
+                                    col,
+                                );
+                            }
+                        }
+                        WidgetVisual::OnScreenKeyboard { open, .. } => {
+                            let sz = (card.height * 0.52).clamp(18.0, 24.0);
+                            draw_glyph(
+                                &st.ctx.d2d_factory,
+                                &rt,
+                                RectF::new(
+                                    card.x + (card.width - sz) * 0.5,
+                                    card.y + (card.height - sz) * 0.5,
+                                    sz,
+                                    sz,
+                                ),
+                                GlyphKind::Keyboard,
+                                if *open {
+                                    st.tokens.accent
+                                } else {
+                                    st.tokens.text_primary
+                                },
+                            );
+                            if *open {
+                                draw_state_dot(&rt, card, st.tokens.accent);
+                            }
+                        }
+                        WidgetVisual::Notifications { dnd_on, .. } => {
+                            let sz = (card.height * 0.50).clamp(18.0, 24.0);
+                            draw_glyph(
+                                &st.ctx.d2d_factory,
+                                &rt,
+                                RectF::new(
+                                    card.x + (card.width - sz) * 0.5,
+                                    card.y + (card.height - sz) * 0.5,
+                                    sz,
+                                    sz,
+                                ),
+                                GlyphKind::Bell,
+                                if *dnd_on {
+                                    st.tokens.warning
+                                } else {
+                                    st.tokens.text_primary
+                                },
+                            );
+                            if *dnd_on {
+                                draw_state_dot(&rt, card, st.tokens.warning);
+                            }
+                        }
+                        WidgetVisual::VirtualDesktops { index, count, .. } => {
+                            let fw = (card.width - 14.0).clamp(22.0, 32.0);
+                            let fh = (card.height * 0.46).clamp(16.0, 24.0);
+                            let fx = card.x + (card.width - fw) * 0.5;
+                            let fy = card.y + 7.0;
+                            if let Ok(br) = rt.CreateSolidColorBrush(
+                                &d2d_color(st.tokens.accent.with_alpha(0.22)),
+                                None,
+                            ) {
+                                let rr = D2D1_ROUNDED_RECT {
+                                    rect: d2d_rect(fx, fy, fw, fh),
+                                    radiusX: 4.5,
+                                    radiusY: 4.5,
+                                };
+                                rt.FillRoundedRectangle(&rr, &br);
+                                br.SetColor(&d2d_color(st.tokens.accent));
+                                rt.DrawRoundedRectangle(&rr, &br, 1.3, None);
+                            }
+                            draw_text(
+                                &mut st.ctx,
+                                &rt,
+                                &index.to_string(),
+                                RectF::new(fx, fy, fw, fh),
+                                &font,
+                                11.5 * fs,
+                                TextWeight::Bold,
+                                TextAlign::Center,
+                                st.tokens.text_primary,
+                            );
+                            draw_desktop_dots(
+                                &rt,
+                                card.x + card.width * 0.5,
+                                fy + fh + 6.0,
+                                *index,
+                                *count,
+                                st.tokens.accent,
+                                st.tokens.text_secondary,
+                            );
+                        }
+                        WidgetVisual::PowerMenu { .. } => {
+                            let cx = card.x + card.width * 0.5;
+                            let cy = card.y + card.height * 0.5;
+                            let plate_r = (card.width.min(card.height) * 0.34).clamp(13.0, 18.0);
+                            if let Ok(br) = rt.CreateSolidColorBrush(
+                                &d2d_color(if is_hovered {
+                                    st.tokens.danger.with_alpha(0.24)
+                                } else {
+                                    st.tokens.text_secondary.with_alpha(0.14)
+                                }),
+                                None,
+                            ) {
+                                rt.FillEllipse(
+                                    &D2D1_ELLIPSE {
+                                        point: D2D_POINT_2F { x: cx, y: cy },
+                                        radiusX: plate_r,
+                                        radiusY: plate_r,
+                                    },
+                                    &br,
+                                );
+                            }
+                            let sz = (plate_r * 1.15).clamp(15.0, 20.0);
+                            draw_glyph(
+                                &st.ctx.d2d_factory,
+                                &rt,
+                                RectF::new(cx - sz * 0.5, cy - sz * 0.5, sz, sz),
+                                GlyphKind::Power,
+                                if is_hovered {
+                                    st.tokens.danger
+                                } else {
+                                    st.tokens.text_primary
+                                },
+                            );
+                        }
+                        WidgetVisual::AiLimits {
+                            peak_pct,
+                            active_count,
+                            ..
+                        } => {
+                            let cx = card.x + card.width * 0.5;
+                            let cy = card.y + card.height * 0.5;
+                            let ring_r = (card.width.min(card.height) * 0.37).clamp(13.0, 22.0);
+                            let col = ai_ring_color(
+                                &st.tokens,
+                                st.tokens.accent,
+                                *active_count > 0,
+                                *peak_pct,
+                            );
+                            draw_ring_meter(
+                                &st.ctx.d2d_factory,
+                                &rt,
+                                cx,
+                                cy,
+                                ring_r,
+                                2.8,
+                                if *active_count > 0 {
+                                    (*peak_pct / 100.0).clamp(0.0, 1.0)
+                                } else {
+                                    0.0
+                                },
+                                st.tokens.text_secondary.with_alpha(0.22),
+                                col,
+                            );
+                            let lbl = if *active_count > 0 {
+                                format!("{peak_pct:.0}%")
+                            } else {
+                                "AI".into()
+                            };
+                            draw_text(
+                                &mut st.ctx,
+                                &rt,
+                                &lbl,
+                                card,
+                                &font,
+                                (ring_r * 0.52).clamp(8.5, 11.0),
+                                TextWeight::SemiBold,
+                                TextAlign::Center,
+                                if *active_count > 0 {
+                                    st.tokens.text_primary
+                                } else {
+                                    st.tokens.text_secondary
+                                },
+                            );
+                            if *active_count > 0 {
+                                draw_state_dot(&rt, card, col);
+                            }
+                        }
+                        WidgetVisual::AiQuota {
+                            code,
+                            brand,
+                            configured,
+                            pct,
+                            ..
+                        } => {
+                            let cx = card.x + card.width * 0.5;
+                            let cy = card.y + card.height * 0.5;
+                            let ring_r = (card.width.min(card.height) * 0.37).clamp(13.0, 22.0);
+                            let col = ai_ring_color(&st.tokens, *brand, *configured, *pct);
+                            draw_ring_meter(
+                                &st.ctx.d2d_factory,
+                                &rt,
+                                cx,
+                                cy,
+                                ring_r,
+                                2.8,
+                                if *configured {
+                                    (*pct / 100.0).clamp(0.0, 1.0)
+                                } else {
+                                    0.0
+                                },
+                                st.tokens.text_secondary.with_alpha(0.22),
+                                col,
+                            );
+                            draw_text(
+                                &mut st.ctx,
+                                &rt,
+                                code,
+                                RectF::new(card.x + 2.0, cy - 9.5, card.width - 4.0, 10.0),
+                                &font,
+                                7.5 * fs,
+                                TextWeight::Bold,
+                                TextAlign::Center,
+                                if *configured {
+                                    *brand
+                                } else {
+                                    st.tokens.text_secondary
+                                },
+                            );
+                            let val = if *configured {
+                                format!("{pct:.0}%")
+                            } else {
+                                "—".into()
+                            };
+                            draw_text(
+                                &mut st.ctx,
+                                &rt,
+                                &val,
+                                RectF::new(card.x + 2.0, cy + 0.5, card.width - 4.0, 10.0),
+                                &font,
+                                7.5 * fs,
+                                TextWeight::SemiBold,
+                                TextAlign::Center,
+                                if *configured {
+                                    st.tokens.text_primary
+                                } else {
+                                    st.tokens.text_secondary
+                                },
+                            );
+                            if *configured {
+                                draw_state_dot(&rt, card, col);
+                            }
+                        }
+                        WidgetVisual::Media {
+                            active,
+                            playing,
+                            progress,
+                            ..
+                        } => {
+                            let inset = 4.0;
+                            let art = RectF::new(
+                                card.x + inset,
+                                card.y + inset,
+                                card.width - inset * 2.0,
+                                card.height - inset * 2.0,
+                            );
+                            let art_r = (st.tokens.widget_radius - 3.0).clamp(4.0, 8.0);
+                            let rr = D2D1_ROUNDED_RECT {
+                                rect: d2d_rect(art.x, art.y, art.width, art.height),
+                                radiusX: art_r,
+                                radiusY: art_r,
+                            };
+                            let mut art_drawn = false;
+                            if *active {
+                                if let Some((tw, th, ref rgba)) = st.media_thumb_rgba {
+                                    if let Some(ref mut t) = st.target {
+                                        let bmp = t.get_cached_bitmap("dock_media_art").or_else(|| {
+                                            let bgra = rgba_to_premul_bgra(rgba);
+                                            t.upload_bgra_bitmap("dock_media_art", tw, th, &bgra)
+                                        });
+                                        if let Some(bmp) = bmp {
+                                            let props = D2D1_BITMAP_BRUSH_PROPERTIES {
+                                                extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                                                extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                                                interpolationMode:
+                                                    windows::Win32::Graphics::Direct2D::D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                                            };
+                                            if let Ok(bb) = rt.CreateBitmapBrush(&bmp, Some(&props), None) {
+                                                let sc = (art.width / tw.max(1) as f32)
+                                                    .max(art.height / th.max(1) as f32);
+                                                bb.SetTransform(&Matrix3x2 {
+                                                    M11: sc,
+                                                    M12: 0.0,
+                                                    M21: 0.0,
+                                                    M22: sc,
+                                                    M31: art.x + (art.width - tw as f32 * sc) * 0.5,
+                                                    M32: art.y + (art.height - th as f32 * sc) * 0.5,
+                                                });
+                                                rt.FillRoundedRectangle(&rr, &bb);
+                                                art_drawn = true;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if !art_drawn {
+                                if let Ok(br) = rt.CreateSolidColorBrush(
+                                    &d2d_color(st.tokens.accent.with_alpha(if *active {
+                                        0.24
+                                    } else {
+                                        0.12
+                                    })),
+                                    None,
+                                ) {
+                                    rt.FillRoundedRectangle(&rr, &br);
+                                }
+                                let gs = (art.width * 0.52).clamp(14.0, 20.0);
+                                draw_glyph(
+                                    &st.ctx.d2d_factory,
+                                    &rt,
+                                    RectF::new(
+                                        art.x + (art.width - gs) * 0.5,
+                                        art.y + (art.height - gs) * 0.5,
+                                        gs,
+                                        gs,
+                                    ),
+                                    GlyphKind::Music,
+                                    if *active {
+                                        st.tokens.accent
+                                    } else {
+                                        st.tokens.text_secondary
+                                    },
+                                );
+                            }
+                            if let Some(f) = progress {
+                                let bw = (art.width - 6.0).max(8.0);
+                                let bx = art.x + 3.0;
+                                let by = art.bottom() - 3.5;
+                                if let Ok(br) = rt.CreateSolidColorBrush(
+                                    &d2d_color(ColorRgba::new(0.0, 0.0, 0.0, 0.35)),
+                                    None,
+                                ) {
+                                    let tr = D2D1_ROUNDED_RECT {
+                                        rect: d2d_rect(bx, by, bw, 2.4),
+                                        radiusX: 1.2,
+                                        radiusY: 1.2,
+                                    };
+                                    rt.FillRoundedRectangle(&tr, &br);
+                                    let fv = f.clamp(0.0, 1.0);
+                                    if fv > 0.01 {
+                                        br.SetColor(&d2d_color(st.tokens.accent));
+                                        let fr = D2D1_ROUNDED_RECT {
+                                            rect: d2d_rect(bx, by, (bw * fv).max(2.4), 2.4),
+                                            radiusX: 1.2,
+                                            radiusY: 1.2,
+                                        };
+                                        rt.FillRoundedRectangle(&fr, &br);
+                                    }
+                                }
+                            }
+                            if *active {
+                                draw_state_dot(
+                                    &rt,
+                                    card,
+                                    if *playing {
+                                        st.tokens.success
+                                    } else {
+                                        st.tokens.warning
+                                    },
+                                );
+                            }
+                        }
+                        WidgetVisual::Audio {
+                            volume,
+                            muted,
+                            mic_muted,
+                            ..
+                        } => {
+                            let cx = card.x + card.width * 0.5;
+                            let cy = card.y + card.height * 0.5;
+                            let ring_r = (card.width.min(card.height) * 0.37).clamp(13.0, 22.0);
+                            let col = if *muted {
+                                st.tokens.danger
+                            } else {
+                                st.tokens.accent
+                            };
+                            draw_ring_meter(
+                                &st.ctx.d2d_factory,
+                                &rt,
+                                cx,
+                                cy,
+                                ring_r,
+                                2.8,
+                                if *muted { 0.0 } else { *volume },
+                                st.tokens.text_secondary.with_alpha(0.22),
+                                col,
+                            );
+                            if *muted {
+                                let sz = (ring_r * 0.95).clamp(12.0, 17.0);
+                                draw_glyph(
+                                    &st.ctx.d2d_factory,
+                                    &rt,
+                                    RectF::new(cx - sz * 0.5, cy - sz * 0.5, sz, sz),
+                                    GlyphKind::Muted,
+                                    st.tokens.danger,
+                                );
+                                draw_state_dot(&rt, card, st.tokens.danger);
+                            } else {
+                                let pct = (volume * 100.0).round() as i32;
+                                draw_text(
+                                    &mut st.ctx,
+                                    &rt,
+                                    &format!("{pct}%"),
+                                    card,
+                                    &font,
+                                    (ring_r * 0.50).clamp(8.5, 11.0),
+                                    TextWeight::SemiBold,
+                                    TextAlign::Center,
+                                    st.tokens.text_primary,
+                                );
+                                if *mic_muted {
+                                    draw_state_dot(&rt, card, st.tokens.warning);
+                                }
+                            }
+                        }
+                        WidgetVisual::Microphone { muted, .. } => {
+                            let cx = card.x + card.width * 0.5;
+                            let cy = card.y + card.height * 0.5;
+                            let plate_r = (card.width.min(card.height) * 0.35).clamp(13.0, 18.0);
+                            let col = if *muted {
+                                st.tokens.danger
+                            } else {
+                                st.tokens.success
+                            };
+                            if let Ok(br) =
+                                rt.CreateSolidColorBrush(&d2d_color(col.with_alpha(0.18)), None)
+                            {
+                                rt.FillEllipse(
+                                    &D2D1_ELLIPSE {
+                                        point: D2D_POINT_2F { x: cx, y: cy },
+                                        radiusX: plate_r,
+                                        radiusY: plate_r,
+                                    },
+                                    &br,
+                                );
+                            }
+                            let sz = (plate_r * 1.1).clamp(14.0, 19.0);
+                            draw_glyph(
+                                &st.ctx.d2d_factory,
+                                &rt,
+                                RectF::new(cx - sz * 0.5, cy - sz * 0.5, sz, sz),
+                                if *muted {
+                                    GlyphKind::MicOff
+                                } else {
+                                    GlyphKind::Mic
+                                },
+                                col,
+                            );
+                            draw_state_dot(&rt, card, col);
+                        }
+                        WidgetVisual::QuickSettings {
+                            night_light_on,
+                            dnd_on,
+                            master_muted,
+                            ..
+                        } => {
+                            let cy = card.y + card.height * 0.5;
+                            let cx = card.x + card.width * 0.5;
+                            let gs = 13.0;
+                            draw_glyph(
+                                &st.ctx.d2d_factory,
+                                &rt,
+                                RectF::new(cx - gs - 1.5, cy - gs * 0.5, gs, gs),
+                                GlyphKind::Wifi,
+                                st.tokens.text_primary,
+                            );
+                            draw_glyph(
+                                &st.ctx.d2d_factory,
+                                &rt,
+                                RectF::new(cx + 1.5, cy - gs * 0.5, gs, gs),
+                                if *master_muted {
+                                    GlyphKind::Muted
+                                } else {
+                                    GlyphKind::Speaker
+                                },
+                                if *master_muted {
+                                    st.tokens.danger
+                                } else {
+                                    st.tokens.text_primary
+                                },
+                            );
+                            if *night_light_on || *dnd_on || *master_muted {
+                                let col = if *night_light_on {
+                                    st.tokens.warning
+                                } else if *dnd_on {
+                                    st.tokens.accent
+                                } else {
+                                    st.tokens.danger
+                                };
+                                draw_state_dot(&rt, card, col);
+                            }
+                        }
+                        WidgetVisual::NightLight { enabled, .. } => {
+                            let cx = card.x + card.width * 0.5;
+                            let cy = card.y + card.height * 0.5;
+                            let plate_r = (card.width.min(card.height) * 0.35).clamp(13.0, 18.0);
+                            let bg = if *enabled {
+                                st.tokens.warning.with_alpha(0.22)
+                            } else {
+                                st.tokens.text_secondary.with_alpha(0.12)
+                            };
+                            if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(bg), None) {
+                                rt.FillEllipse(
+                                    &D2D1_ELLIPSE {
+                                        point: D2D_POINT_2F { x: cx, y: cy },
+                                        radiusX: plate_r,
+                                        radiusY: plate_r,
+                                    },
+                                    &br,
+                                );
+                            }
+                            let sz = (plate_r * 1.1).clamp(14.0, 19.0);
+                            draw_glyph(
+                                &st.ctx.d2d_factory,
+                                &rt,
+                                RectF::new(cx - sz * 0.5, cy - sz * 0.5, sz, sz),
+                                if *enabled {
+                                    GlyphKind::NightLight
+                                } else {
+                                    GlyphKind::Weather
+                                },
+                                if *enabled {
+                                    st.tokens.warning
+                                } else {
+                                    st.tokens.text_secondary
+                                },
+                            );
+                            if *enabled {
+                                draw_state_dot(&rt, card, st.tokens.warning);
+                            }
+                        }
+                        WidgetVisual::DoNotDisturb { enabled, .. } => {
+                            let cx = card.x + card.width * 0.5;
+                            let cy = card.y + card.height * 0.5;
+                            let plate_r = (card.width.min(card.height) * 0.35).clamp(13.0, 18.0);
+                            let bg = if *enabled {
+                                st.tokens.accent.with_alpha(0.22)
+                            } else {
+                                st.tokens.text_secondary.with_alpha(0.12)
+                            };
+                            if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(bg), None) {
+                                rt.FillEllipse(
+                                    &D2D1_ELLIPSE {
+                                        point: D2D_POINT_2F { x: cx, y: cy },
+                                        radiusX: plate_r,
+                                        radiusY: plate_r,
+                                    },
+                                    &br,
+                                );
+                            }
+                            let sz = (plate_r * 1.1).clamp(14.0, 19.0);
+                            draw_dnd_glyph(
+                                &st.ctx.d2d_factory,
+                                &rt,
+                                RectF::new(cx - sz * 0.5, cy - sz * 0.5, sz, sz),
+                                *enabled,
+                                if *enabled {
+                                    st.tokens.accent
+                                } else {
+                                    st.tokens.text_secondary
+                                },
+                            );
+                            if *enabled {
+                                draw_state_dot(&rt, card, st.tokens.accent);
+                            }
+                        }
+                        WidgetVisual::KeyboardLayout { code, .. } => {
+                            let kw = (card.width - 10.0).clamp(24.0, 36.0);
+                            let kh = (card.height * 0.56).clamp(18.0, 24.0);
+                            let kx = card.x + (card.width - kw) * 0.5;
+                            let ky = card.y + (card.height - kh) * 0.5;
+                            if let Ok(br) = rt.CreateSolidColorBrush(
+                                &d2d_color(st.tokens.accent.with_alpha(0.18)),
+                                None,
+                            ) {
+                                let rr = D2D1_ROUNDED_RECT {
+                                    rect: d2d_rect(kx, ky, kw, kh),
+                                    radiusX: 5.0,
+                                    radiusY: 5.0,
+                                };
+                                rt.FillRoundedRectangle(&rr, &br);
+                                br.SetColor(&d2d_color(st.tokens.accent.with_alpha(0.75)));
+                                rt.DrawRoundedRectangle(&rr, &br, 1.2, None);
+                            }
+                            draw_text(
+                                &mut st.ctx,
+                                &rt,
+                                code,
+                                RectF::new(kx, ky, kw, kh),
+                                &font,
+                                9.5 * fs,
+                                TextWeight::Bold,
+                                TextAlign::Center,
+                                st.tokens.text_primary,
+                            );
+                        }
+                        WidgetVisual::Focus {
+                            running,
+                            is_break,
+                            progress,
+                            short_time,
+                            ..
+                        } => {
+                            let cx = card.x + card.width * 0.5;
+                            let cy = card.y + card.height * 0.5;
+                            let ring_r = (card.width.min(card.height) * 0.37).clamp(13.0, 22.0);
+                            let col = if *is_break {
+                                st.tokens.success
+                            } else if *running {
+                                st.tokens.accent
+                            } else if *progress > 0.01 {
+                                st.tokens.warning
+                            } else {
+                                st.tokens.text_secondary.with_alpha(0.65)
+                            };
+                            draw_ring_meter(
+                                &st.ctx.d2d_factory,
+                                &rt,
+                                cx,
+                                cy,
+                                ring_r,
+                                2.8,
+                                *progress,
+                                st.tokens.text_secondary.with_alpha(0.22),
+                                col,
+                            );
+                            draw_text(
+                                &mut st.ctx,
+                                &rt,
+                                short_time,
+                                card,
+                                &font,
+                                (ring_r * 0.46).clamp(8.0, 11.0),
+                                TextWeight::SemiBold,
+                                TextAlign::Center,
+                                st.tokens.text_primary,
+                            );
+                            if *running || *is_break {
+                                draw_state_dot(&rt, card, col);
+                            }
+                        }
+                        WidgetVisual::ScreenTime {
+                            daily_frac,
+                            compact_total,
+                            ..
+                        } => {
+                            let cx = card.x + card.width * 0.5;
+                            let cy = card.y + card.height * 0.5;
+                            let ring_r = (card.width.min(card.height) * 0.37).clamp(13.0, 22.0);
+                            draw_ring_meter(
+                                &st.ctx.d2d_factory,
+                                &rt,
+                                cx,
+                                cy,
+                                ring_r,
+                                2.8,
+                                *daily_frac,
+                                st.tokens.text_secondary.with_alpha(0.22),
+                                st.tokens.accent,
+                            );
+                            draw_text(
+                                &mut st.ctx,
+                                &rt,
+                                compact_total,
+                                card,
+                                &font,
+                                (ring_r * 0.46).clamp(8.0, 10.5),
+                                TextWeight::SemiBold,
+                                TextAlign::Center,
+                                st.tokens.text_primary,
+                            );
+                        }
+                        WidgetVisual::Todos {
+                            open, total, frac, ..
+                        } => {
+                            let cx = card.x + card.width * 0.5;
+                            let cy = card.y + card.height * 0.5;
+                            let ring_r = (card.width.min(card.height) * 0.37).clamp(13.0, 22.0);
+                            let all_done = *total > 0 && *open == 0;
+                            let col = if all_done {
+                                st.tokens.success
+                            } else {
+                                st.tokens.accent
+                            };
+                            draw_ring_meter(
+                                &st.ctx.d2d_factory,
+                                &rt,
+                                cx,
+                                cy,
+                                ring_r,
+                                2.8,
+                                *frac,
+                                st.tokens.text_secondary.with_alpha(0.22),
+                                col,
+                            );
+                            let lbl = if all_done {
+                                "✓".into()
+                            } else {
+                                open.to_string()
+                            };
+                            draw_text(
+                                &mut st.ctx,
+                                &rt,
+                                &lbl,
+                                card,
+                                &font,
+                                (ring_r * 0.56).clamp(9.0, 12.0),
+                                TextWeight::Bold,
+                                TextAlign::Center,
+                                if all_done {
+                                    st.tokens.success
+                                } else {
+                                    st.tokens.text_primary
+                                },
+                            );
+                            if *open > 0 {
+                                draw_state_dot(&rt, card, st.tokens.accent);
+                            }
+                        }
+                        WidgetVisual::Notes { count, .. } => {
+                            let cx = card.x + card.width * 0.5;
+                            let cy = card.y + card.height * 0.5;
+                            let plate_r = (card.width.min(card.height) * 0.35).clamp(13.0, 18.0);
+                            if let Ok(br) = rt.CreateSolidColorBrush(
+                                &d2d_color(st.tokens.warning.with_alpha(0.18)),
+                                None,
+                            ) {
+                                rt.FillEllipse(
+                                    &D2D1_ELLIPSE {
+                                        point: D2D_POINT_2F { x: cx, y: cy },
+                                        radiusX: plate_r,
+                                        radiusY: plate_r,
+                                    },
+                                    &br,
+                                );
+                            }
+                            let sz = (plate_r * 1.1).clamp(14.0, 19.0);
+                            draw_glyph(
+                                &st.ctx.d2d_factory,
+                                &rt,
+                                RectF::new(cx - sz * 0.5, cy - sz * 0.5, sz, sz),
+                                GlyphKind::Note,
+                                st.tokens.warning,
+                            );
+                            if *count > 0 {
+                                draw_state_dot(&rt, card, st.tokens.warning);
+                            }
+                        }
+                        WidgetVisual::Calendar {
+                            has_event,
+                            happening_now,
+                            soon,
+                            day_num,
+                            ..
+                        } => {
+                            let bw = (card.width - 10.0).clamp(22.0, 30.0);
+                            let bh = (card.height - 10.0).clamp(22.0, 30.0);
+                            let hcol = if *happening_now {
+                                st.tokens.success
+                            } else if *soon {
+                                st.tokens.warning
+                            } else {
+                                st.tokens.danger
+                            };
+                            draw_calendar_badge(
+                                st,
+                                &rt,
+                                &font,
+                                RectF::new(
+                                    card.x + (card.width - bw) * 0.5,
+                                    card.y + (card.height - bh) * 0.5,
+                                    bw,
+                                    bh,
+                                ),
+                                *day_num,
+                                hcol,
+                            );
+                            if *has_event {
+                                draw_state_dot(
+                                    &rt,
+                                    card,
+                                    if *happening_now {
+                                        st.tokens.success
+                                    } else if *soon {
+                                        st.tokens.warning
+                                    } else {
+                                        st.tokens.accent
+                                    },
+                                );
+                            }
+                        }
+                        WidgetVisual::RecentFiles { .. } => {
+                            let cx = card.x + card.width * 0.5;
+                            let cy = card.y + card.height * 0.5;
+                            let plate_r = (card.width.min(card.height) * 0.35).clamp(13.0, 18.0);
+                            if let Ok(br) = rt.CreateSolidColorBrush(
+                                &d2d_color(st.tokens.accent.with_alpha(0.16)),
+                                None,
+                            ) {
+                                rt.FillEllipse(
+                                    &D2D1_ELLIPSE {
+                                        point: D2D_POINT_2F { x: cx, y: cy },
+                                        radiusX: plate_r,
+                                        radiusY: plate_r,
+                                    },
+                                    &br,
+                                );
+                            }
+                            let sz = (plate_r * 1.1).clamp(14.0, 19.0);
+                            draw_glyph(
+                                &st.ctx.d2d_factory,
+                                &rt,
+                                RectF::new(cx - sz * 0.5, cy - sz * 0.5, sz, sz),
+                                GlyphKind::Folder,
+                                st.tokens.accent,
+                            );
+                        }
+                        WidgetVisual::ActiveWindow {
+                            monogram,
+                            is_desktop,
+                            ..
+                        } => {
+                            let kw = (card.width - 10.0).clamp(24.0, 34.0);
+                            let kh = (card.height * 0.58).clamp(18.0, 26.0);
+                            let kx = card.x + (card.width - kw) * 0.5;
+                            let ky = card.y + (card.height - kh) * 0.5;
+                            if let Ok(br) = rt.CreateSolidColorBrush(
+                                &d2d_color(if *is_desktop {
+                                    st.tokens.text_secondary.with_alpha(0.14)
+                                } else {
+                                    st.tokens.accent.with_alpha(0.18)
+                                }),
+                                None,
+                            ) {
+                                let rr = D2D1_ROUNDED_RECT {
+                                    rect: d2d_rect(kx, ky, kw, kh),
+                                    radiusX: 5.0,
+                                    radiusY: 5.0,
+                                };
+                                rt.FillRoundedRectangle(&rr, &br);
+                                br.SetColor(&d2d_color(if *is_desktop {
+                                    st.tokens.border_rim
+                                } else {
+                                    st.tokens.accent.with_alpha(0.75)
+                                }));
+                                rt.DrawRoundedRectangle(&rr, &br, 1.1, None);
+                            }
+                            if *is_desktop {
+                                draw_glyph(
+                                    &st.ctx.d2d_factory,
+                                    &rt,
+                                    RectF::new(kx + (kw - 13.0) * 0.5, ky + (kh - 13.0) * 0.5, 13.0, 13.0),
+                                    GlyphKind::ShowDesktop,
+                                    st.tokens.text_secondary,
+                                );
+                            } else {
+                                draw_text(
+                                    &mut st.ctx,
+                                    &rt,
+                                    monogram,
+                                    RectF::new(kx, ky, kw, kh),
+                                    &font,
+                                    9.5 * fs,
+                                    TextWeight::Bold,
+                                    TextAlign::Center,
+                                    st.tokens.text_primary,
+                                );
+                            }
+                        }
+                        WidgetVisual::ClipboardQuick { has_text, .. } => {
+                            let cx = card.x + card.width * 0.5;
+                            let cy = card.y + card.height * 0.5;
+                            let plate_r = (card.width.min(card.height) * 0.35).clamp(13.0, 18.0);
+                            if let Ok(br) = rt.CreateSolidColorBrush(
+                                &d2d_color(if *has_text {
+                                    st.tokens.accent.with_alpha(0.20)
+                                } else {
+                                    st.tokens.text_secondary.with_alpha(0.12)
+                                }),
+                                None,
+                            ) {
+                                rt.FillEllipse(
+                                    &D2D1_ELLIPSE {
+                                        point: D2D_POINT_2F { x: cx, y: cy },
+                                        radiusX: plate_r,
+                                        radiusY: plate_r,
+                                    },
+                                    &br,
+                                );
+                            }
+                            let sz = (plate_r * 1.1).clamp(14.0, 19.0);
+                            draw_glyph(
+                                &st.ctx.d2d_factory,
+                                &rt,
+                                RectF::new(cx - sz * 0.5, cy - sz * 0.5, sz, sz),
+                                GlyphKind::Clipboard,
+                                if *has_text {
+                                    st.tokens.accent
+                                } else {
+                                    st.tokens.text_secondary
+                                },
+                            );
+                            if *has_text {
+                                draw_state_dot(&rt, card, st.tokens.accent);
+                            }
+                        }
+                        WidgetVisual::Screenshot { .. } => {
+                            let cx = card.x + card.width * 0.5;
+                            let cy = card.y + card.height * 0.5;
+                            let plate_r = (card.width.min(card.height) * 0.35).clamp(13.0, 18.0);
+                            if let Ok(br) = rt.CreateSolidColorBrush(
+                                &d2d_color(if is_hovered {
+                                    st.tokens.accent.with_alpha(0.24)
+                                } else {
+                                    st.tokens.text_secondary.with_alpha(0.14)
+                                }),
+                                None,
+                            ) {
+                                rt.FillEllipse(
+                                    &D2D1_ELLIPSE {
+                                        point: D2D_POINT_2F { x: cx, y: cy },
+                                        radiusX: plate_r,
+                                        radiusY: plate_r,
+                                    },
+                                    &br,
+                                );
+                            }
+                            let sz = (plate_r * 1.1).clamp(14.0, 19.0);
+                            draw_glyph(
+                                &st.ctx.d2d_factory,
+                                &rt,
+                                RectF::new(cx - sz * 0.5, cy - sz * 0.5, sz, sz),
+                                GlyphKind::Camera,
+                                if is_hovered {
+                                    st.tokens.accent
+                                } else {
+                                    st.tokens.text_primary
+                                },
+                            );
+                        }
+                        WidgetVisual::PowerToys {
+                            installed,
+                            awake_on,
+                            ..
+                        } => {
+                            let cx = card.x + card.width * 0.5;
+                            let cy = card.y + card.height * 0.5;
+                            let sz = (card.height * 0.56).clamp(16.0, 22.0);
+                            let exe = st
+                                .powertoys_exe
+                                .get_or_insert_with(|| {
+                                    crate::platform::powertoys::detect_powertoys_exe()
+                                        .map(|p| p.to_string_lossy().into_owned())
+                                })
+                                .clone();
+                            let r = RectF::new(cx - sz * 0.5, cy - sz * 0.5, sz, sz);
+                            if !exe.is_some_and(|e| draw_exe_icon(st, &rt, dc.as_ref(), &e, r)) {
+                                draw_glyph(
+                                    &st.ctx.d2d_factory,
+                                    &rt,
+                                    r,
+                                    GlyphKind::Focus,
+                                    st.tokens.accent,
+                                );
+                            }
+                            draw_state_dot(
+                                &rt,
+                                card,
+                                if *awake_on || *installed {
+                                    st.tokens.success
+                                } else {
+                                    st.tokens.warning
+                                },
+                            );
+                        }
+                        WidgetVisual::Crypto {
+                            sym,
+                            price_short,
+                            change_pct,
+                            has_data,
+                            ..
+                        } => {
+                            let col = if !has_data {
+                                st.tokens.warning
+                            } else if *change_pct >= 0.0 {
+                                st.tokens.success
+                            } else {
+                                st.tokens.danger
+                            };
+                            let mid = card.y + card.height * 0.5;
+                            draw_text(
+                                &mut st.ctx,
+                                &rt,
+                                sym,
+                                RectF::new(card.x + 2.0, card.y + 4.0, card.width - 4.0, (mid - card.y - 3.0).max(12.0)),
+                                &font,
+                                9.0 * fs,
+                                TextWeight::Bold,
+                                TextAlign::Center,
+                                st.tokens.text_primary,
+                            );
+                            let sub = if *has_data && change_pct.abs() > 0.001 {
+                                format!("{:+.1}%", change_pct)
+                            } else {
+                                price_short.clone()
+                            };
+                            draw_text(
+                                &mut st.ctx,
+                                &rt,
+                                &sub,
+                                RectF::new(card.x + 2.0, mid - 1.0, card.width - 4.0, (card.bottom() - mid - 3.0).max(12.0)),
+                                &font,
+                                8.5 * fs,
+                                TextWeight::SemiBold,
+                                TextAlign::Center,
+                                col,
+                            );
+                            if *has_data {
+                                draw_state_dot(&rt, card, col);
+                            }
+                        }
+                        WidgetVisual::Currency {
+                            from,
+                            converted_short,
+                            has_rate,
+                            ..
+                        } => {
+                            let mid = card.y + card.height * 0.5;
+                            draw_text(
+                                &mut st.ctx,
+                                &rt,
+                                from,
+                                RectF::new(card.x + 2.0, card.y + 4.0, card.width - 4.0, (mid - card.y - 3.0).max(12.0)),
+                                &font,
+                                9.0 * fs,
+                                TextWeight::Bold,
+                                TextAlign::Center,
+                                st.tokens.accent,
+                            );
+                            draw_text(
+                                &mut st.ctx,
+                                &rt,
+                                converted_short,
+                                RectF::new(card.x + 2.0, mid - 1.0, card.width - 4.0, (card.bottom() - mid - 3.0).max(12.0)),
+                                &font,
+                                9.0 * fs,
+                                TextWeight::SemiBold,
+                                TextAlign::Center,
+                                if *has_rate {
+                                    st.tokens.text_primary
+                                } else {
+                                    st.tokens.text_secondary
+                                },
+                            );
+                        }
+                        WidgetVisual::GitHubActivity {
+                            connected,
+                            push_count,
+                            ..
+                        } => {
+                            let cx = card.x + card.width * 0.5;
+                            let cy = card.y + card.height * 0.5;
+                            let col = if *push_count > 0 {
+                                st.tokens.success
+                            } else if *connected {
+                                st.tokens.accent
+                            } else {
+                                st.tokens.text_secondary
+                            };
+                            let plate_r = (card.width.min(card.height) * 0.35).clamp(13.0, 18.0);
+                            if let Ok(br) =
+                                rt.CreateSolidColorBrush(&d2d_color(col.with_alpha(0.18)), None)
+                            {
+                                rt.FillEllipse(
+                                    &D2D1_ELLIPSE {
+                                        point: D2D_POINT_2F { x: cx, y: cy },
+                                        radiusX: plate_r,
+                                        radiusY: plate_r,
+                                    },
+                                    &br,
+                                );
+                            }
+                            let sz = (plate_r * 1.1).clamp(14.0, 19.0);
+                            draw_glyph(
+                                &st.ctx.d2d_factory,
+                                &rt,
+                                RectF::new(cx - sz * 0.5, cy - sz * 0.5, sz, sz),
+                                GlyphKind::Chart,
+                                col,
+                            );
+                            if *connected {
+                                draw_state_dot(&rt, card, col);
+                            }
+                        }
+                        WidgetVisual::ColorPicker { swatch, .. } => {
+                            let cx = card.x + card.width * 0.5;
+                            let cy = card.y + card.height * 0.5;
+                            let plate_r = (card.width.min(card.height) * 0.35).clamp(13.0, 18.0);
+                            let fill = swatch.unwrap_or(st.tokens.accent.with_alpha(0.18));
+                            if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(fill), None) {
+                                rt.FillEllipse(
+                                    &D2D1_ELLIPSE {
+                                        point: D2D_POINT_2F { x: cx, y: cy },
+                                        radiusX: plate_r,
+                                        radiusY: plate_r,
+                                    },
+                                    &br,
+                                );
+                                if swatch.is_some() {
+                                    br.SetColor(&d2d_color(st.tokens.border_rim));
+                                    rt.DrawEllipse(
+                                        &D2D1_ELLIPSE {
+                                            point: D2D_POINT_2F { x: cx, y: cy },
+                                            radiusX: plate_r,
+                                            radiusY: plate_r,
+                                        },
+                                        &br,
+                                        1.2,
+                                        None,
+                                    );
+                                }
+                            }
+                            let sz = (plate_r * 1.05).clamp(13.0, 18.0);
+                            let icon_col = if let Some(s) = swatch {
+                                let lum = 0.299 * s.r + 0.587 * s.g + 0.114 * s.b;
+                                if lum > 0.6 {
+                                    ColorRgba::new(0.08, 0.08, 0.10, 1.0)
+                                } else {
+                                    ColorRgba::new(0.98, 0.98, 0.99, 1.0)
+                                }
+                            } else {
+                                st.tokens.accent
+                            };
+                            draw_glyph(
+                                &st.ctx.d2d_factory,
+                                &rt,
+                                RectF::new(cx - sz * 0.5, cy - sz * 0.5, sz, sz),
+                                GlyphKind::Eyedropper,
+                                icon_col,
+                            );
+                        }
+                        WidgetVisual::CustomScript {
+                            accent,
+                            has_error,
+                            progress: cprog,
+                            ..
+                        } => {
+                            let cx = card.x + card.width * 0.5;
+                            let cy = card.y + card.height * 0.5;
+                            let col = if *has_error {
+                                st.tokens.danger
+                            } else {
+                                accent.unwrap_or(st.tokens.accent)
+                            };
+                            if let Some(f) = cprog {
+                                let ring_r =
+                                    (card.width.min(card.height) * 0.37).clamp(13.0, 22.0);
+                                draw_ring_meter(
+                                    &st.ctx.d2d_factory,
+                                    &rt,
+                                    cx,
+                                    cy,
+                                    ring_r,
+                                    2.8,
+                                    f.clamp(0.0, 1.0),
+                                    st.tokens.text_secondary.with_alpha(0.22),
+                                    col,
+                                );
+                            }
+                            let sz = (card.height * 0.48).clamp(14.0, 18.0);
+                            draw_glyph(
+                                &st.ctx.d2d_factory,
+                                &rt,
+                                RectF::new(cx - sz * 0.5, cy - sz * 0.5, sz, sz),
+                                GlyphKind::Spark,
+                                col,
+                            );
+                            if *has_error || accent.is_some() {
+                                draw_state_dot(&rt, card, col);
+                            }
+                        }
+                        WidgetVisual::None => {
+                            // Icon-only tile (e.g. a moon / sun for Night light).
+                            if let Some(gk) = glyph {
+                                let sz = (card.height * 0.6).min(card.width * 0.7);
+                                let col = if id == "NightLight" {
+                                    st.tokens.accent
+                                } else {
+                                    st.tokens.text_primary
+                                };
+                                draw_glyph(
+                                    &st.ctx.d2d_factory,
+                                    &rt,
+                                    RectF::new(
+                                        card.x + (card.width - sz) / 2.0,
+                                        card.y + (card.height - sz) / 2.0,
+                                        sz,
+                                        sz,
+                                    ),
+                                    *gk,
+                                    col,
+                                );
+                            } else {
+                                draw_text(
+                                    &mut st.ctx,
+                                    &rt,
+                                    primary,
+                                    card,
+                                    &font,
+                                    11.0,
+                                    TextWeight::SemiBold,
+                                    TextAlign::Center,
+                                    st.tokens.text_primary,
+                                );
+                            }
+                        }
                     }
                 } else if g.is_vertical {
                     paint_widget_vertical(
                         st, &rt, &font, card, id, primary, secondary, *progress, *glyph, columns,
+                        visual,
                     );
                 } else if id == "Media" {
+                    let media_prog = match visual {
+                        WidgetVisual::Media { progress, .. } => *progress,
+                        _ => *progress,
+                    };
                     paint_media_tile(
                         st,
                         &rt,
@@ -1071,6 +2814,7 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                         *media_active,
                         *media_playing,
                         *viz_active,
+                        media_prog,
                     );
                 } else if id == "Clock" && st.settings.clock_style == ClockStyle::AnalogMinimal {
                     let dial_r = (card.height * 0.34).clamp(9.0, 14.0);
@@ -1160,6 +2904,2166 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                     );
                 } else if !columns.is_empty() {
                     paint_columns(st, &rt, &font, card, *glyph, columns);
+                } else if let WidgetVisual::SunriseSunset {
+                    arc_progress,
+                    is_daytime,
+                    ..
+                } = visual
+                {
+                    let arc_h = (card.height - 14.0).clamp(22.0, 30.0);
+                    let arc_rect = RectF::new(
+                        card.x + W_PAD,
+                        card.y + (card.height - arc_h) * 0.5,
+                        SOLAR_LEAD_W,
+                        arc_h,
+                    );
+                    draw_solar_arc(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        arc_rect,
+                        *arc_progress,
+                        *is_daytime,
+                        st.tokens.text_secondary,
+                        st.tokens.warning,
+                        st.tokens.accent,
+                        true,
+                    );
+                    let left = card.x + W_PAD + SOLAR_LEAD_W + LEAD_GAP;
+                    let tw = (card.right() - W_PAD - left).max(16.0);
+                    draw_two_lines(
+                        st,
+                        &rt,
+                        &font,
+                        left,
+                        card,
+                        tw,
+                        primary,
+                        secondary,
+                        TextAlign::Leading,
+                    );
+                } else if let WidgetVisual::DayProgress { day_frac, .. } = visual {
+                    paint_day_progress_tile(st, &rt, &font, card, *day_frac, primary, secondary);
+                } else if let WidgetVisual::Stopwatch {
+                    running,
+                    elapsed_sec,
+                    sweep_frac,
+                    ..
+                } = visual
+                {
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    let cx = left + LEAD_SIZE * 0.5;
+                    let ring_col = stopwatch_ring_color(&st.tokens, *running, *elapsed_sec);
+                    let ring_frac = if *elapsed_sec > 0 {
+                        (*sweep_frac).max(0.03)
+                    } else {
+                        0.0
+                    };
+                    draw_ring_meter(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        cx,
+                        cy,
+                        LEAD_SIZE * 0.5 - 1.5,
+                        2.6,
+                        ring_frac,
+                        st.tokens.text_secondary.with_alpha(0.22),
+                        ring_col,
+                    );
+                    draw_glyph(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(cx - 6.0, cy - 6.0, 12.0, 12.0),
+                        GlyphKind::Timer,
+                        st.tokens.text_primary,
+                    );
+                    let btns = draw_timer_buttons(
+                        st,
+                        &rt,
+                        &font,
+                        card,
+                        *running,
+                        false,
+                        *elapsed_sec > 0,
+                        true,
+                    );
+                    let text_left = left + LEAD_SIZE + LEAD_GAP;
+                    let tw = (btns[0].x - 6.0 - text_left).max(16.0);
+                    let sec_col = if *running {
+                        st.tokens.success
+                    } else if *elapsed_sec > 0 {
+                        st.tokens.warning
+                    } else {
+                        st.tokens.text_secondary
+                    };
+                    draw_two_lines_tinted(
+                        st,
+                        &rt,
+                        &font,
+                        text_left,
+                        card,
+                        tw,
+                        primary,
+                        secondary,
+                        st.tokens.text_primary,
+                        sec_col,
+                    );
+                } else if let WidgetVisual::Countdown {
+                    running,
+                    finished,
+                    remaining_sec,
+                    total_sec,
+                    remaining_frac,
+                    ..
+                } = visual
+                {
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    let cx = left + LEAD_SIZE * 0.5;
+                    let ring_col = countdown_ring_color(
+                        &st.tokens,
+                        *running,
+                        *finished,
+                        *remaining_sec,
+                        *total_sec,
+                        *remaining_frac,
+                    );
+                    let ring_frac = if *finished { 1.0 } else { *remaining_frac };
+                    draw_ring_meter(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        cx,
+                        cy,
+                        LEAD_SIZE * 0.5 - 1.5,
+                        2.6,
+                        ring_frac,
+                        st.tokens.text_secondary.with_alpha(0.22),
+                        ring_col,
+                    );
+                    draw_glyph(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(cx - 6.0, cy - 6.0, 12.0, 12.0),
+                        GlyphKind::Hourglass,
+                        if *finished {
+                            st.tokens.danger
+                        } else {
+                            st.tokens.text_primary
+                        },
+                    );
+                    let dirty = *running || *finished || *remaining_sec != *total_sec;
+                    let btns =
+                        draw_timer_buttons(st, &rt, &font, card, *running, *finished, dirty, false);
+                    let text_left = left + LEAD_SIZE + LEAD_GAP;
+                    let tw = (btns[0].x - 6.0 - text_left).max(16.0);
+                    let pri_col = if *finished {
+                        st.tokens.danger
+                    } else {
+                        st.tokens.text_primary
+                    };
+                    let sec_col = if *finished {
+                        st.tokens.danger
+                    } else if *running {
+                        ring_col
+                    } else if *remaining_sec < *total_sec {
+                        st.tokens.warning
+                    } else {
+                        st.tokens.text_secondary
+                    };
+                    draw_two_lines_tinted(
+                        st, &rt, &font, text_left, card, tw, primary, secondary, pri_col, sec_col,
+                    );
+                } else if let WidgetVisual::TopCpu { pct, .. } = visual {
+                    let frac = (*pct / 100.0).clamp(0.0, 1.0);
+                    let col = load_color(&st.tokens, frac, "TopCpu");
+                    paint_ring_bar_tile(
+                        st,
+                        &rt,
+                        &font,
+                        card,
+                        frac,
+                        frac,
+                        GlyphKind::Cpu,
+                        col,
+                        primary,
+                        secondary,
+                    );
+                } else if let WidgetVisual::TopRam { frac, .. } = visual {
+                    let col = load_color(&st.tokens, *frac, "TopRam");
+                    paint_ring_bar_tile(
+                        st,
+                        &rt,
+                        &font,
+                        card,
+                        *frac,
+                        *frac,
+                        GlyphKind::Memory,
+                        col,
+                        primary,
+                        secondary,
+                    );
+                } else if let WidgetVisual::Brightness { pct, .. } = visual {
+                    let frac = (*pct as f32 / 100.0).clamp(0.0, 1.0);
+                    paint_ring_bar_tile(
+                        st,
+                        &rt,
+                        &font,
+                        card,
+                        frac,
+                        frac,
+                        GlyphKind::Weather,
+                        st.tokens.warning,
+                        primary,
+                        secondary,
+                    );
+                } else if let WidgetVisual::Storage { used_frac, .. } = visual {
+                    let col = load_color(&st.tokens, *used_frac, "Storage");
+                    paint_ring_bar_tile(
+                        st,
+                        &rt,
+                        &font,
+                        card,
+                        *used_frac,
+                        *used_frac,
+                        GlyphKind::Disk,
+                        col,
+                        primary,
+                        secondary,
+                    );
+                } else if let WidgetVisual::NetSpeed {
+                    down_active,
+                    up_active,
+                    ..
+                } = visual
+                {
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    draw_glyph(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(left + 1.0, cy - 9.0, 16.0, 18.0),
+                        GlyphKind::Network,
+                        if *down_active || *up_active {
+                            st.tokens.accent
+                        } else {
+                            st.tokens.text_primary
+                        },
+                    );
+                    // Mini dual activity bars next to network glyph.
+                    if let Ok(br) = rt.CreateSolidColorBrush(
+                        &d2d_color(st.tokens.text_secondary.with_alpha(0.22)),
+                        None,
+                    ) {
+                        let bx = left + 19.0;
+                        let dh = if *down_active { 12.0 } else { 4.0 };
+                        let uh = if *up_active { 12.0 } else { 4.0 };
+                        br.SetColor(&d2d_color(if *down_active {
+                            st.tokens.accent
+                        } else {
+                            st.tokens.text_secondary.with_alpha(0.28)
+                        }));
+                        let rr = D2D1_ROUNDED_RECT {
+                            rect: d2d_rect(bx, cy + 7.0 - dh, 2.5, dh),
+                            radiusX: 1.2,
+                            radiusY: 1.2,
+                        };
+                        rt.FillRoundedRectangle(&rr, &br);
+                        br.SetColor(&d2d_color(if *up_active {
+                            st.tokens.success
+                        } else {
+                            st.tokens.text_secondary.with_alpha(0.28)
+                        }));
+                        let rr = D2D1_ROUNDED_RECT {
+                            rect: d2d_rect(bx + 4.0, cy + 7.0 - uh, 2.5, uh),
+                            radiusX: 1.2,
+                            radiusY: 1.2,
+                        };
+                        rt.FillRoundedRectangle(&rr, &br);
+                    }
+                    let text_left = left + LEAD_SIZE + LEAD_GAP;
+                    let tw = (card.right() - W_PAD - text_left).max(16.0);
+                    draw_two_lines_tinted(
+                        st,
+                        &rt,
+                        &font,
+                        text_left,
+                        card,
+                        tw,
+                        primary,
+                        secondary,
+                        if *down_active {
+                            st.tokens.accent
+                        } else {
+                            st.tokens.text_primary
+                        },
+                        if *up_active {
+                            st.tokens.success
+                        } else {
+                            st.tokens.text_secondary
+                        },
+                    );
+                } else if let WidgetVisual::Battery {
+                    pct,
+                    charging,
+                    energy_saver,
+                    ..
+                } = visual
+                {
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    let col = battery_color(&st.tokens, *pct, *charging, *energy_saver);
+                    draw_battery_gauge(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(left, cy - 7.5, 28.0, 15.0),
+                        *pct,
+                        *charging,
+                        st.tokens.text_primary,
+                        col,
+                    );
+                    let text_left = left + 28.0 + LEAD_GAP;
+                    let tw = (card.right() - W_PAD - text_left).max(16.0);
+                    let sec_col = if *charging {
+                        st.tokens.success
+                    } else if *energy_saver || pct.is_some_and(|p| p <= 20) {
+                        col
+                    } else {
+                        st.tokens.text_secondary
+                    };
+                    draw_two_lines_tinted(
+                        st,
+                        &rt,
+                        &font,
+                        text_left,
+                        card,
+                        tw,
+                        primary,
+                        secondary,
+                        st.tokens.text_primary,
+                        sec_col,
+                    );
+                } else if let WidgetVisual::BluetoothBattery {
+                    pct,
+                    is_low,
+                    kind_glyph,
+                    ..
+                } = visual
+                {
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    let cx = left + LEAD_SIZE * 0.5;
+                    if let Some(p) = pct {
+                        let col = crate::widgets::wireless_ring_color(&st.tokens, *p, *is_low);
+                        draw_ring_meter(
+                            &st.ctx.d2d_factory,
+                            &rt,
+                            cx,
+                            cy,
+                            LEAD_SIZE * 0.5 - 1.5,
+                            2.6,
+                            *p as f32 / 100.0,
+                            st.tokens.text_secondary.with_alpha(0.22),
+                            col,
+                        );
+                        draw_glyph(
+                            &st.ctx.d2d_factory,
+                            &rt,
+                            RectF::new(cx - 6.5, cy - 6.5, 13.0, 13.0),
+                            *kind_glyph,
+                            st.tokens.text_primary,
+                        );
+                    } else {
+                        draw_glyph(
+                            &st.ctx.d2d_factory,
+                            &rt,
+                            RectF::new(cx - 9.0, cy - 9.0, 18.0, 18.0),
+                            GlyphKind::Bluetooth,
+                            st.tokens.text_secondary,
+                        );
+                    }
+                    let text_left = left + LEAD_SIZE + LEAD_GAP;
+                    let tw = (card.right() - W_PAD - text_left).max(16.0);
+                    draw_two_lines_tinted(
+                        st,
+                        &rt,
+                        &font,
+                        text_left,
+                        card,
+                        tw,
+                        primary,
+                        secondary,
+                        st.tokens.text_primary,
+                        if *is_low {
+                            st.tokens.danger
+                        } else {
+                            st.tokens.text_secondary
+                        },
+                    );
+                } else if let WidgetVisual::UsbEject { count, .. } = visual {
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    let cx = left + LEAD_SIZE * 0.5;
+                    let active = *count > 0;
+                    draw_glyph(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(cx - 8.5, cy - 8.5, 17.0, 17.0),
+                        GlyphKind::Eject,
+                        if active {
+                            st.tokens.accent
+                        } else {
+                            st.tokens.text_secondary
+                        },
+                    );
+                    let text_left = left + LEAD_SIZE + LEAD_GAP;
+                    let tw = (card.right() - W_PAD - text_left).max(16.0);
+                    draw_two_lines_tinted(
+                        st,
+                        &rt,
+                        &font,
+                        text_left,
+                        card,
+                        tw,
+                        primary,
+                        secondary,
+                        st.tokens.text_primary,
+                        if active {
+                            st.tokens.accent
+                        } else {
+                            st.tokens.text_secondary
+                        },
+                    );
+                    if active {
+                        draw_state_dot(&rt, card, st.tokens.accent);
+                    }
+                } else if let WidgetVisual::OnScreenKeyboard { open, .. } = visual {
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    let cx = left + LEAD_SIZE * 0.5;
+                    draw_glyph(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(cx - 9.0, cy - 9.0, 18.0, 18.0),
+                        GlyphKind::Keyboard,
+                        if *open {
+                            st.tokens.accent
+                        } else {
+                            st.tokens.text_primary
+                        },
+                    );
+                    let text_left = left + LEAD_SIZE + LEAD_GAP;
+                    let tw = (card.right() - W_PAD - text_left).max(16.0);
+                    draw_two_lines_tinted(
+                        st,
+                        &rt,
+                        &font,
+                        text_left,
+                        card,
+                        tw,
+                        primary,
+                        secondary,
+                        st.tokens.text_primary,
+                        if *open {
+                            st.tokens.accent
+                        } else {
+                            st.tokens.text_secondary
+                        },
+                    );
+                } else if let WidgetVisual::Notifications { dnd_on, .. } = visual {
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    let cx = left + LEAD_SIZE * 0.5;
+                    draw_glyph(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(cx - 9.0, cy - 9.0, 18.0, 18.0),
+                        GlyphKind::Bell,
+                        if *dnd_on {
+                            st.tokens.warning
+                        } else {
+                            st.tokens.text_primary
+                        },
+                    );
+                    let text_left = left + LEAD_SIZE + LEAD_GAP;
+                    let tw = (card.right() - W_PAD - text_left).max(16.0);
+                    draw_two_lines_tinted(
+                        st,
+                        &rt,
+                        &font,
+                        text_left,
+                        card,
+                        tw,
+                        primary,
+                        secondary,
+                        st.tokens.text_primary,
+                        if *dnd_on {
+                            st.tokens.warning
+                        } else {
+                            st.tokens.text_secondary
+                        },
+                    );
+                } else if let WidgetVisual::VirtualDesktops { index, count, .. } = visual {
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    let cx = left + LEAD_SIZE * 0.5;
+                    draw_glyph(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(cx - 9.0, cy - 9.0, 18.0, 18.0),
+                        GlyphKind::TaskView,
+                        st.tokens.accent,
+                    );
+                    let btns = timer_control_rects(card);
+                    let hover = st.pointer_pos;
+                    for (i, (b, gk)) in btns
+                        .iter()
+                        .zip([GlyphKind::ChevronLeft, GlyphKind::ChevronRight])
+                        .enumerate()
+                    {
+                        let _ = i;
+                        let hov = hover.is_some_and(|(px, py)| b.contains(px, py));
+                        let (bcx, bcy) = (b.x + b.width * 0.5, b.y + b.height * 0.5);
+                        if let Ok(br) = rt.CreateSolidColorBrush(
+                            &d2d_color(if hov {
+                                st.tokens.widget_card_hover
+                            } else {
+                                st.tokens.text_secondary.with_alpha(0.12)
+                            }),
+                            None,
+                        ) {
+                            rt.FillEllipse(
+                                &D2D1_ELLIPSE {
+                                    point: D2D_POINT_2F { x: bcx, y: bcy },
+                                    radiusX: 10.0,
+                                    radiusY: 10.0,
+                                },
+                                &br,
+                            );
+                        }
+                        draw_glyph(
+                            &st.ctx.d2d_factory,
+                            &rt,
+                            RectF::new(bcx - 5.0, bcy - 5.0, 10.0, 10.0),
+                            gk,
+                            st.tokens.text_primary,
+                        );
+                    }
+                    let text_left = left + LEAD_SIZE + LEAD_GAP;
+                    let tw = (btns[0].x - 6.0 - text_left).max(16.0);
+                    let fs = widget_font_scale(st.settings.size);
+                    let p_sz = PRIMARY_SIZE * fs;
+                    let p_h = p_sz + 4.0;
+                    let top = card.y + ((card.height - p_h - 10.0) * 0.5).round();
+                    draw_text(
+                        &mut st.ctx,
+                        &rt,
+                        primary,
+                        RectF::new(text_left, top, tw, p_h),
+                        &font,
+                        p_sz,
+                        TextWeight::SemiBold,
+                        TextAlign::Leading,
+                        st.tokens.text_primary,
+                    );
+                    draw_desktop_dots_leading(
+                        &rt,
+                        text_left,
+                        top + p_h + 4.0,
+                        *index,
+                        *count,
+                        st.tokens.accent,
+                        st.tokens.text_secondary,
+                    );
+                } else if let WidgetVisual::PowerMenu { .. } = visual {
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    let cx = left + LEAD_SIZE * 0.5;
+                    if let Ok(br) = rt.CreateSolidColorBrush(
+                        &d2d_color(if is_hovered {
+                            st.tokens.danger.with_alpha(0.22)
+                        } else {
+                            st.tokens.text_secondary.with_alpha(0.12)
+                        }),
+                        None,
+                    ) {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: cx, y: cy },
+                                radiusX: 11.5,
+                                radiusY: 11.5,
+                            },
+                            &br,
+                        );
+                    }
+                    draw_glyph(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(cx - 7.5, cy - 7.5, 15.0, 15.0),
+                        GlyphKind::Power,
+                        if is_hovered {
+                            st.tokens.danger
+                        } else {
+                            st.tokens.text_primary
+                        },
+                    );
+                    let text_left = left + LEAD_SIZE + LEAD_GAP;
+                    let tw = (card.right() - W_PAD - text_left).max(16.0);
+                    draw_two_lines(
+                        st,
+                        &rt,
+                        &font,
+                        text_left,
+                        card,
+                        tw,
+                        primary,
+                        secondary,
+                        TextAlign::Leading,
+                    );
+                } else if let WidgetVisual::AiLimits {
+                    peak_pct,
+                    active_count,
+                    top_bars,
+                    ..
+                } = visual
+                {
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    let cx = left + LEAD_SIZE * 0.5;
+                    let ring_col = ai_ring_color(
+                        &st.tokens,
+                        st.tokens.accent,
+                        *active_count > 0,
+                        *peak_pct,
+                    );
+                    draw_ring_meter(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        cx,
+                        cy,
+                        LEAD_SIZE * 0.5 - 1.5,
+                        2.6,
+                        if *active_count > 0 {
+                            (*peak_pct / 100.0).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        },
+                        st.tokens.text_secondary.with_alpha(0.22),
+                        ring_col,
+                    );
+                    draw_glyph(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(cx - 6.0, cy - 6.0, 12.0, 12.0),
+                        GlyphKind::Spark,
+                        if *active_count > 0 {
+                            st.tokens.text_primary
+                        } else {
+                            st.tokens.text_secondary
+                        },
+                    );
+                    let btn = draw_ai_refresh_btn(st, &rt, card);
+                    let text_left = left + LEAD_SIZE + LEAD_GAP;
+                    let tw = (btn.x - 6.0 - text_left).max(16.0);
+                    let fs = widget_font_scale(st.settings.size);
+                    let p_sz = PRIMARY_SIZE * fs;
+                    let s_sz = SECONDARY_SIZE * fs;
+                    let p_h = p_sz + 4.0;
+                    let s_h = s_sz + 3.0;
+                    let bar_h = 2.8;
+                    let block_h = p_h + s_h + 3.0 + bar_h;
+                    let top = card.y + ((card.height - block_h) * 0.5).round();
+                    draw_text(
+                        &mut st.ctx,
+                        &rt,
+                        primary,
+                        RectF::new(text_left, top, tw, p_h),
+                        &font,
+                        p_sz,
+                        TextWeight::SemiBold,
+                        TextAlign::Leading,
+                        st.tokens.text_primary,
+                    );
+                    draw_text(
+                        &mut st.ctx,
+                        &rt,
+                        secondary,
+                        RectF::new(text_left, top + p_h - 1.0, tw, s_h),
+                        &font,
+                        s_sz,
+                        TextWeight::Normal,
+                        TextAlign::Leading,
+                        st.tokens.text_secondary,
+                    );
+                    let by = top + p_h + s_h + 1.0;
+                    let segs = top_bars.len().clamp(1, 4);
+                    let gap = 3.0;
+                    let seg_w = ((tw - gap * (segs.saturating_sub(1) as f32)) / segs as f32).max(4.0);
+                    if let Ok(br) = rt.CreateSolidColorBrush(
+                        &d2d_color(st.tokens.text_secondary.with_alpha(0.20)),
+                        None,
+                    ) {
+                        for idx in 0..segs {
+                            let sx = text_left + idx as f32 * (seg_w + gap);
+                            let rr = D2D1_ROUNDED_RECT {
+                                rect: d2d_rect(sx, by, seg_w, bar_h),
+                                radiusX: bar_h * 0.5,
+                                radiusY: bar_h * 0.5,
+                            };
+                            br.SetColor(&d2d_color(st.tokens.text_secondary.with_alpha(0.20)));
+                            rt.FillRoundedRectangle(&rr, &br);
+                            if let Some((col, frac)) = top_bars.get(idx) {
+                                let f = frac.clamp(0.0, 1.0);
+                                if f > 0.005 {
+                                    br.SetColor(&d2d_color(*col));
+                                    let frr = D2D1_ROUNDED_RECT {
+                                        rect: d2d_rect(sx, by, (seg_w * f).max(bar_h), bar_h),
+                                        radiusX: bar_h * 0.5,
+                                        radiusY: bar_h * 0.5,
+                                    };
+                                    rt.FillRoundedRectangle(&frr, &br);
+                                }
+                            }
+                        }
+                    }
+                } else if let WidgetVisual::AiQuota {
+                    code,
+                    brand,
+                    configured,
+                    pct,
+                    session_pct,
+                    weekly_pct,
+                    ..
+                } = visual
+                {
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    let cx = left + LEAD_SIZE * 0.5;
+                    let ring_col = ai_ring_color(&st.tokens, *brand, *configured, *pct);
+                    draw_ring_meter(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        cx,
+                        cy,
+                        LEAD_SIZE * 0.5 - 1.5,
+                        2.6,
+                        if *configured {
+                            (*pct / 100.0).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        },
+                        st.tokens.text_secondary.with_alpha(0.22),
+                        ring_col,
+                    );
+                    let fs = widget_font_scale(st.settings.size);
+                    draw_text(
+                        &mut st.ctx,
+                        &rt,
+                        code,
+                        RectF::new(cx - 10.0, cy - 6.0, 20.0, 12.0),
+                        &font,
+                        7.5 * fs,
+                        TextWeight::Bold,
+                        TextAlign::Center,
+                        if *configured {
+                            *brand
+                        } else {
+                            st.tokens.text_secondary
+                        },
+                    );
+                    let btn = draw_ai_refresh_btn(st, &rt, card);
+                    let text_left = left + LEAD_SIZE + LEAD_GAP;
+                    let tw = (btn.x - 6.0 - text_left).max(16.0);
+                    let p_sz = PRIMARY_SIZE * fs;
+                    let s_sz = SECONDARY_SIZE * fs;
+                    let p_h = p_sz + 4.0;
+                    let s_h = s_sz + 3.0;
+                    let bar_h = 2.4;
+                    let block_h = p_h + s_h + 4.0 + bar_h;
+                    let top = card.y + ((card.height - block_h) * 0.5).round();
+                    draw_text(
+                        &mut st.ctx,
+                        &rt,
+                        primary,
+                        RectF::new(text_left, top, tw, p_h),
+                        &font,
+                        p_sz,
+                        TextWeight::SemiBold,
+                        TextAlign::Leading,
+                        st.tokens.text_primary,
+                    );
+                    draw_text(
+                        &mut st.ctx,
+                        &rt,
+                        secondary,
+                        RectF::new(text_left, top + p_h - 1.0, tw, s_h),
+                        &font,
+                        s_sz,
+                        TextWeight::Normal,
+                        TextAlign::Leading,
+                        st.tokens.text_secondary,
+                    );
+                    let by = top + p_h + s_h + 1.0;
+                    if let Ok(br) = rt.CreateSolidColorBrush(
+                        &d2d_color(st.tokens.text_secondary.with_alpha(0.20)),
+                        None,
+                    ) {
+                        let half_w = ((tw - 3.0) * 0.5).max(8.0);
+                        for (idx, frac) in [
+                            (*session_pct / 100.0).clamp(0.0, 1.0),
+                            (*weekly_pct / 100.0).clamp(0.0, 1.0),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            let bx = text_left + idx as f32 * (half_w + 3.0);
+                            let rr = D2D1_ROUNDED_RECT {
+                                rect: d2d_rect(bx, by, half_w, bar_h),
+                                radiusX: bar_h * 0.5,
+                                radiusY: bar_h * 0.5,
+                            };
+                            br.SetColor(&d2d_color(st.tokens.text_secondary.with_alpha(0.20)));
+                            rt.FillRoundedRectangle(&rr, &br);
+                            if *configured && frac > 0.005 {
+                                let bar_col = if idx == 0 {
+                                    ring_col
+                                } else {
+                                    st.tokens.accent
+                                };
+                                br.SetColor(&d2d_color(bar_col));
+                                let frr = D2D1_ROUNDED_RECT {
+                                    rect: d2d_rect(bx, by, (half_w * frac).max(bar_h), bar_h),
+                                    radiusX: bar_h * 0.5,
+                                    radiusY: bar_h * 0.5,
+                                };
+                                rt.FillRoundedRectangle(&frr, &br);
+                            }
+                        }
+                    }
+                } else if let WidgetVisual::Audio {
+                    volume,
+                    muted,
+                    mic_muted,
+                    bt_device_name,
+                    bt_battery_pct,
+                    bt_is_low,
+                    ..
+                } = visual
+                {
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    let cx = left + LEAD_SIZE * 0.5;
+                    let ring_col = if *muted {
+                        st.tokens.danger
+                    } else {
+                        st.tokens.accent
+                    };
+                    draw_ring_meter(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        cx,
+                        cy,
+                        LEAD_SIZE * 0.5 - 1.5,
+                        2.6,
+                        if *muted { 0.0 } else { *volume },
+                        st.tokens.text_secondary.with_alpha(0.22),
+                        ring_col,
+                    );
+                    let gk = if *muted {
+                        GlyphKind::Muted
+                    } else if *volume < 0.45 {
+                        GlyphKind::SpeakerLow
+                    } else {
+                        GlyphKind::Speaker
+                    };
+                    draw_glyph(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(cx - 6.0, cy - 6.0, 12.0, 12.0),
+                        gk,
+                        if *muted {
+                            st.tokens.danger
+                        } else {
+                            st.tokens.text_primary
+                        },
+                    );
+
+                    // Inline Mute / Unmute button on the right
+                    let btn = audio_mute_rect(card);
+                    let hov = st.pointer_pos.is_some_and(|(px, py)| btn.contains(px, py));
+                    let (bcx, bcy) = (btn.x + btn.width * 0.5, btn.y + btn.height * 0.5);
+                    let bbg = if *muted {
+                        st.tokens.danger.with_alpha(if hov { 0.30 } else { 0.20 })
+                    } else if hov {
+                        st.tokens.widget_card_hover
+                    } else {
+                        st.tokens.text_secondary.with_alpha(0.10)
+                    };
+                    if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(bbg), None) {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: bcx, y: bcy },
+                                radiusX: 10.0,
+                                radiusY: 10.0,
+                            },
+                            &br,
+                        );
+                    }
+                    draw_glyph(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(bcx - 5.5, bcy - 5.5, 11.0, 11.0),
+                        if *muted {
+                            GlyphKind::Speaker
+                        } else {
+                            GlyphKind::Muted
+                        },
+                        if *muted {
+                            st.tokens.danger
+                        } else {
+                            st.tokens.text_secondary
+                        },
+                    );
+
+                    let text_left = left + LEAD_SIZE + LEAD_GAP;
+                    let tw = (btn.x - 6.0 - text_left).max(16.0);
+                    let fs = widget_font_scale(st.settings.size);
+                    let p_sz = PRIMARY_SIZE * fs;
+                    let s_sz = SECONDARY_SIZE * fs;
+                    let p_h = p_sz + 4.0;
+                    let s_h = s_sz + 3.0;
+                    let bar_h = 2.4;
+                    let block_h = p_h + s_h + 3.0 + bar_h;
+                    let top = card.y + ((card.height - block_h) * 0.5).round();
+                    draw_text(
+                        &mut st.ctx,
+                        &rt,
+                        primary,
+                        RectF::new(text_left, top, tw, p_h),
+                        &font,
+                        p_sz,
+                        TextWeight::SemiBold,
+                        TextAlign::Leading,
+                        if *muted {
+                            st.tokens.danger
+                        } else {
+                            st.tokens.text_primary
+                        },
+                    );
+                    let sec_owned = match (bt_device_name, bt_battery_pct) {
+                        (Some(name), Some(pct)) => {
+                            let short: String = name.chars().take(10).collect();
+                            if *mic_muted {
+                                format!("{short} {pct}% · Mic Off")
+                            } else {
+                                format!("{short} · {pct}%")
+                            }
+                        }
+                        _ if *mic_muted => "Mic Muted".to_string(),
+                        _ => secondary.to_string(),
+                    };
+                    let sec_col = if *bt_is_low {
+                        st.tokens.danger
+                    } else if *mic_muted {
+                        st.tokens.warning
+                    } else {
+                        st.tokens.text_secondary
+                    };
+                    draw_text(
+                        &mut st.ctx,
+                        &rt,
+                        &sec_owned,
+                        RectF::new(text_left, top + p_h - 1.0, tw, s_h),
+                        &font,
+                        s_sz,
+                        TextWeight::Normal,
+                        TextAlign::Leading,
+                        sec_col,
+                    );
+                    let by = top + p_h + s_h + 1.0;
+                    if let Ok(br) = rt.CreateSolidColorBrush(
+                        &d2d_color(st.tokens.text_secondary.with_alpha(0.20)),
+                        None,
+                    ) {
+                        let tr = D2D1_ROUNDED_RECT {
+                            rect: d2d_rect(text_left, by, tw, bar_h),
+                            radiusX: bar_h * 0.5,
+                            radiusY: bar_h * 0.5,
+                        };
+                        rt.FillRoundedRectangle(&tr, &br);
+                        if !*muted && *volume > 0.005 {
+                            br.SetColor(&d2d_color(st.tokens.accent));
+                            let fr = D2D1_ROUNDED_RECT {
+                                rect: d2d_rect(
+                                    text_left,
+                                    by,
+                                    (tw * volume.clamp(0.0, 1.0)).max(bar_h),
+                                    bar_h,
+                                ),
+                                radiusX: bar_h * 0.5,
+                                radiusY: bar_h * 0.5,
+                            };
+                            rt.FillRoundedRectangle(&fr, &br);
+                        }
+                    }
+                } else if let WidgetVisual::Microphone { muted, .. } = visual {
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    let cx = left + LEAD_SIZE * 0.5;
+                    let col = if *muted {
+                        st.tokens.danger
+                    } else {
+                        st.tokens.success
+                    };
+                    if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(col.with_alpha(0.18)), None)
+                    {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: cx, y: cy },
+                                radiusX: 11.5,
+                                radiusY: 11.5,
+                            },
+                            &br,
+                        );
+                    }
+                    draw_glyph(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(cx - 7.0, cy - 7.0, 14.0, 14.0),
+                        if *muted {
+                            GlyphKind::MicOff
+                        } else {
+                            GlyphKind::Mic
+                        },
+                        col,
+                    );
+                    let pill_w = draw_status_pill(
+                        st,
+                        &rt,
+                        &font,
+                        card.right() - 6.0,
+                        cy,
+                        if *muted { "MUTE" } else { "LIVE" },
+                        col.with_alpha(0.18),
+                        col,
+                    );
+                    let text_left = left + LEAD_SIZE + LEAD_GAP;
+                    let tw = (card.right() - 6.0 - pill_w - 6.0 - text_left).max(16.0);
+                    draw_two_lines(
+                        st,
+                        &rt,
+                        &font,
+                        text_left,
+                        card,
+                        tw,
+                        primary,
+                        secondary,
+                        TextAlign::Leading,
+                    );
+                } else if let WidgetVisual::QuickSettings {
+                    night_light_on,
+                    dnd_on,
+                    master_muted,
+                    ..
+                } = visual
+                {
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    let cx = left + LEAD_SIZE * 0.5;
+                    let has_flag = *night_light_on || *dnd_on || *master_muted;
+                    if let Ok(br) = rt.CreateSolidColorBrush(
+                        &d2d_color(if has_flag {
+                            st.tokens.accent.with_alpha(0.20)
+                        } else {
+                            st.tokens.text_secondary.with_alpha(0.12)
+                        }),
+                        None,
+                    ) {
+                        let rr = D2D1_ROUNDED_RECT {
+                            rect: d2d_rect(left, cy - 11.5, LEAD_SIZE, 23.0),
+                            radiusX: 6.5,
+                            radiusY: 6.5,
+                        };
+                        rt.FillRoundedRectangle(&rr, &br);
+                    }
+                    draw_glyph(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(cx - 7.0, cy - 7.0, 14.0, 14.0),
+                        GlyphKind::Wifi,
+                        if has_flag {
+                            st.tokens.accent
+                        } else {
+                            st.tokens.text_primary
+                        },
+                    );
+                    let text_left = left + LEAD_SIZE + LEAD_GAP;
+                    let tw = (card.right() - W_PAD - text_left).max(16.0);
+                    draw_two_lines(
+                        st,
+                        &rt,
+                        &font,
+                        text_left,
+                        card,
+                        tw,
+                        primary,
+                        secondary,
+                        TextAlign::Leading,
+                    );
+                    // Active status mini dots at top-right corner
+                    let mut dx = card.right() - 7.5;
+                    for (on, col) in [
+                        (*master_muted, st.tokens.danger),
+                        (*dnd_on, st.tokens.accent),
+                        (*night_light_on, st.tokens.warning),
+                    ] {
+                        if on {
+                            if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(col), None) {
+                                rt.FillEllipse(
+                                    &D2D1_ELLIPSE {
+                                        point: D2D_POINT_2F { x: dx, y: card.y + 6.5 },
+                                        radiusX: 2.3,
+                                        radiusY: 2.3,
+                                    },
+                                    &br,
+                                );
+                            }
+                            dx -= 6.5;
+                        }
+                    }
+                } else if let WidgetVisual::NightLight { enabled, .. } = visual {
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    let cx = left + LEAD_SIZE * 0.5;
+                    let bg = if *enabled {
+                        st.tokens.warning.with_alpha(0.22)
+                    } else {
+                        st.tokens.text_secondary.with_alpha(0.12)
+                    };
+                    if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(bg), None) {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: cx, y: cy },
+                                radiusX: 11.5,
+                                radiusY: 11.5,
+                            },
+                            &br,
+                        );
+                    }
+                    draw_glyph(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(cx - 7.0, cy - 7.0, 14.0, 14.0),
+                        if *enabled {
+                            GlyphKind::NightLight
+                        } else {
+                            GlyphKind::Weather
+                        },
+                        if *enabled {
+                            st.tokens.warning
+                        } else {
+                            st.tokens.text_secondary
+                        },
+                    );
+                    let pill_w = draw_status_pill(
+                        st,
+                        &rt,
+                        &font,
+                        card.right() - 6.0,
+                        cy,
+                        if *enabled { "ON" } else { "OFF" },
+                        if *enabled {
+                            st.tokens.warning.with_alpha(0.20)
+                        } else {
+                            st.tokens.text_secondary.with_alpha(0.12)
+                        },
+                        if *enabled {
+                            st.tokens.warning
+                        } else {
+                            st.tokens.text_secondary
+                        },
+                    );
+                    let text_left = left + LEAD_SIZE + LEAD_GAP;
+                    let tw = (card.right() - 6.0 - pill_w - 6.0 - text_left).max(16.0);
+                    draw_two_lines(
+                        st,
+                        &rt,
+                        &font,
+                        text_left,
+                        card,
+                        tw,
+                        primary,
+                        secondary,
+                        TextAlign::Leading,
+                    );
+                } else if let WidgetVisual::DoNotDisturb { enabled, .. } = visual {
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    let cx = left + LEAD_SIZE * 0.5;
+                    let bg = if *enabled {
+                        st.tokens.accent.with_alpha(0.22)
+                    } else {
+                        st.tokens.text_secondary.with_alpha(0.12)
+                    };
+                    if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(bg), None) {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: cx, y: cy },
+                                radiusX: 11.5,
+                                radiusY: 11.5,
+                            },
+                            &br,
+                        );
+                    }
+                    draw_dnd_glyph(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(cx - 7.0, cy - 7.0, 14.0, 14.0),
+                        *enabled,
+                        if *enabled {
+                            st.tokens.accent
+                        } else {
+                            st.tokens.text_secondary
+                        },
+                    );
+                    let pill_w = draw_status_pill(
+                        st,
+                        &rt,
+                        &font,
+                        card.right() - 6.0,
+                        cy,
+                        if *enabled { "ON" } else { "OFF" },
+                        if *enabled {
+                            st.tokens.accent.with_alpha(0.20)
+                        } else {
+                            st.tokens.text_secondary.with_alpha(0.12)
+                        },
+                        if *enabled {
+                            st.tokens.accent
+                        } else {
+                            st.tokens.text_secondary
+                        },
+                    );
+                    let text_left = left + LEAD_SIZE + LEAD_GAP;
+                    let tw = (card.right() - 6.0 - pill_w - 6.0 - text_left).max(16.0);
+                    draw_two_lines(
+                        st,
+                        &rt,
+                        &font,
+                        text_left,
+                        card,
+                        tw,
+                        primary,
+                        secondary,
+                        TextAlign::Leading,
+                    );
+                } else if let WidgetVisual::KeyboardLayout { code, .. } = visual {
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    let kw = 32.0;
+                    let kh = 21.0;
+                    let kr = RectF::new(left, cy - kh * 0.5, kw, kh);
+                    if let Ok(br) = rt.CreateSolidColorBrush(
+                        &d2d_color(st.tokens.accent.with_alpha(0.18)),
+                        None,
+                    ) {
+                        let rr = D2D1_ROUNDED_RECT {
+                            rect: d2d_rect(kr.x, kr.y, kr.width, kr.height),
+                            radiusX: 5.0,
+                            radiusY: 5.0,
+                        };
+                        rt.FillRoundedRectangle(&rr, &br);
+                        br.SetColor(&d2d_color(st.tokens.accent.with_alpha(0.70)));
+                        rt.DrawRoundedRectangle(&rr, &br, 1.1, None);
+                    }
+                    let fs = widget_font_scale(st.settings.size);
+                    draw_text(
+                        &mut st.ctx,
+                        &rt,
+                        code,
+                        kr,
+                        &font,
+                        9.5 * fs,
+                        TextWeight::Bold,
+                        TextAlign::Center,
+                        st.tokens.text_primary,
+                    );
+                    let text_left = left + kw + LEAD_GAP;
+                    let tw = (card.right() - W_PAD - text_left).max(16.0);
+                    draw_two_lines(
+                        st,
+                        &rt,
+                        &font,
+                        text_left,
+                        card,
+                        tw,
+                        secondary,
+                        "Layout · Scroll",
+                        TextAlign::Leading,
+                    );
+                } else if let WidgetVisual::Focus {
+                    running,
+                    is_break,
+                    progress: fprog,
+                    session_index,
+                    total_sessions,
+                    ..
+                } = visual
+                {
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    let cx = left + LEAD_SIZE * 0.5;
+                    let ring_col = if *is_break {
+                        st.tokens.success
+                    } else if *running {
+                        st.tokens.accent
+                    } else if *fprog > 0.01 {
+                        st.tokens.warning
+                    } else {
+                        st.tokens.accent
+                    };
+                    draw_ring_meter(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        cx,
+                        cy,
+                        LEAD_SIZE * 0.5 - 1.5,
+                        2.6,
+                        *fprog,
+                        st.tokens.text_secondary.with_alpha(0.22),
+                        ring_col,
+                    );
+                    draw_glyph(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(cx - 5.5, cy - 5.5, 11.0, 11.0),
+                        GlyphKind::Focus,
+                        ring_col,
+                    );
+                    let btns = draw_focus_buttons(
+                        st,
+                        &rt,
+                        card,
+                        *running,
+                        *is_break,
+                        *fprog > 0.01 || *is_break,
+                    );
+                    let text_left = left + LEAD_SIZE + LEAD_GAP;
+                    let tw = (btns[0].x - 6.0 - text_left).max(16.0);
+                    let fs = widget_font_scale(st.settings.size);
+                    let p_sz = PRIMARY_SIZE * fs;
+                    let s_sz = SECONDARY_SIZE * fs;
+                    let p_h = p_sz + 4.0;
+                    let s_h = s_sz + 3.0;
+                    let dots_h = 5.0;
+                    let top = card.y + ((card.height - (p_h + s_h + dots_h)) * 0.5).round();
+                    draw_text(
+                        &mut st.ctx,
+                        &rt,
+                        primary,
+                        RectF::new(text_left, top, tw, p_h),
+                        &font,
+                        p_sz,
+                        TextWeight::SemiBold,
+                        TextAlign::Leading,
+                        st.tokens.text_primary,
+                    );
+                    draw_text(
+                        &mut st.ctx,
+                        &rt,
+                        secondary,
+                        RectF::new(text_left, top + p_h - 1.0, tw, s_h),
+                        &font,
+                        s_sz,
+                        TextWeight::Normal,
+                        TextAlign::Leading,
+                        if *is_break {
+                            st.tokens.success
+                        } else {
+                            st.tokens.text_secondary
+                        },
+                    );
+                    draw_desktop_dots_leading(
+                        &rt,
+                        text_left,
+                        top + p_h + s_h + 1.5,
+                        *session_index,
+                        *total_sessions,
+                        ring_col,
+                        st.tokens.text_secondary,
+                    );
+                } else if let WidgetVisual::ScreenTime { daily_frac, .. } = visual {
+                    let col = st.tokens.accent;
+                    paint_ring_bar_tile(
+                        st,
+                        &rt,
+                        &font,
+                        card,
+                        *daily_frac,
+                        *daily_frac,
+                        GlyphKind::Clock,
+                        col,
+                        primary,
+                        secondary,
+                    );
+                } else if let WidgetVisual::Todos {
+                    open, total, frac, ..
+                } = visual
+                {
+                    let all_done = *total > 0 && *open == 0;
+                    let col = if all_done {
+                        st.tokens.success
+                    } else {
+                        st.tokens.accent
+                    };
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    let cx = left + LEAD_SIZE * 0.5;
+                    draw_ring_meter(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        cx,
+                        cy,
+                        LEAD_SIZE * 0.5 - 1.5,
+                        2.6,
+                        *frac,
+                        st.tokens.text_secondary.with_alpha(0.22),
+                        col,
+                    );
+                    draw_glyph(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(cx - 6.0, cy - 6.0, 12.0, 12.0),
+                        GlyphKind::Check,
+                        col,
+                    );
+                    let badge_txt = if all_done {
+                        "DONE".to_string()
+                    } else {
+                        open.to_string()
+                    };
+                    let pw = draw_status_pill(
+                        st,
+                        &rt,
+                        &font,
+                        card.right() - 6.0,
+                        cy,
+                        &badge_txt,
+                        col.with_alpha(0.18),
+                        col,
+                    );
+                    let text_left = left + LEAD_SIZE + LEAD_GAP;
+                    let tw = (card.right() - 6.0 - pw - 6.0 - text_left).max(16.0);
+                    let fs = widget_font_scale(st.settings.size);
+                    let p_sz = PRIMARY_SIZE * fs;
+                    let s_sz = SECONDARY_SIZE * fs;
+                    let p_h = p_sz + 4.0;
+                    let s_h = s_sz + 3.0;
+                    let bar_h = 2.4;
+                    let block_h = p_h + s_h + 3.0 + bar_h;
+                    let top = card.y + ((card.height - block_h) * 0.5).round();
+                    draw_text(
+                        &mut st.ctx,
+                        &rt,
+                        primary,
+                        RectF::new(text_left, top, tw, p_h),
+                        &font,
+                        p_sz,
+                        TextWeight::SemiBold,
+                        TextAlign::Leading,
+                        st.tokens.text_primary,
+                    );
+                    draw_text(
+                        &mut st.ctx,
+                        &rt,
+                        secondary,
+                        RectF::new(text_left, top + p_h - 1.0, tw, s_h),
+                        &font,
+                        s_sz,
+                        TextWeight::Normal,
+                        TextAlign::Leading,
+                        st.tokens.text_secondary,
+                    );
+                    let by = top + p_h + s_h + 1.0;
+                    if let Ok(br) = rt.CreateSolidColorBrush(
+                        &d2d_color(st.tokens.text_secondary.with_alpha(0.20)),
+                        None,
+                    ) {
+                        let tr = D2D1_ROUNDED_RECT {
+                            rect: d2d_rect(text_left, by, tw, bar_h),
+                            radiusX: bar_h * 0.5,
+                            radiusY: bar_h * 0.5,
+                        };
+                        rt.FillRoundedRectangle(&tr, &br);
+                        if *frac > 0.005 {
+                            br.SetColor(&d2d_color(col));
+                            let fr = D2D1_ROUNDED_RECT {
+                                rect: d2d_rect(text_left, by, (tw * *frac).max(bar_h), bar_h),
+                                radiusX: bar_h * 0.5,
+                                radiusY: bar_h * 0.5,
+                            };
+                            rt.FillRoundedRectangle(&fr, &br);
+                        }
+                    }
+                } else if let WidgetVisual::Notes { count, .. } = visual {
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    let cx = left + LEAD_SIZE * 0.5;
+                    if let Ok(br) = rt.CreateSolidColorBrush(
+                        &d2d_color(st.tokens.warning.with_alpha(0.18)),
+                        None,
+                    ) {
+                        let rr = D2D1_ROUNDED_RECT {
+                            rect: d2d_rect(left, cy - 11.5, LEAD_SIZE, 23.0),
+                            radiusX: 6.5,
+                            radiusY: 6.5,
+                        };
+                        rt.FillRoundedRectangle(&rr, &br);
+                    }
+                    draw_glyph(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(cx - 7.0, cy - 7.0, 14.0, 14.0),
+                        GlyphKind::Note,
+                        st.tokens.warning,
+                    );
+                    let text_left = left + LEAD_SIZE + LEAD_GAP;
+                    let tw = (card.right() - W_PAD - text_left).max(16.0);
+                    draw_two_lines(
+                        st,
+                        &rt,
+                        &font,
+                        text_left,
+                        card,
+                        tw,
+                        primary,
+                        secondary,
+                        TextAlign::Leading,
+                    );
+                    if *count > 0 {
+                        draw_state_dot(&rt, card, st.tokens.warning);
+                    }
+                } else if let WidgetVisual::Calendar {
+                    has_event,
+                    happening_now,
+                    soon,
+                    day_num,
+                    ..
+                } = visual
+                {
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    let hcol = if *happening_now {
+                        st.tokens.success
+                    } else if *soon {
+                        st.tokens.warning
+                    } else {
+                        st.tokens.danger
+                    };
+                    draw_calendar_badge(
+                        st,
+                        &rt,
+                        &font,
+                        RectF::new(left, cy - 12.0, LEAD_SIZE, 24.0),
+                        *day_num,
+                        hcol,
+                    );
+                    let text_left = left + LEAD_SIZE + LEAD_GAP;
+                    let tw = (card.right() - W_PAD - text_left).max(16.0);
+                    draw_two_lines(
+                        st,
+                        &rt,
+                        &font,
+                        text_left,
+                        card,
+                        tw,
+                        primary,
+                        secondary,
+                        TextAlign::Leading,
+                    );
+                    if *has_event {
+                        draw_state_dot(
+                            &rt,
+                            card,
+                            if *happening_now {
+                                st.tokens.success
+                            } else if *soon {
+                                st.tokens.warning
+                            } else {
+                                st.tokens.accent
+                            },
+                        );
+                    }
+                } else if let WidgetVisual::RecentFiles { .. } = visual {
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    let cx = left + LEAD_SIZE * 0.5;
+                    if let Ok(br) = rt.CreateSolidColorBrush(
+                        &d2d_color(st.tokens.accent.with_alpha(0.16)),
+                        None,
+                    ) {
+                        let rr = D2D1_ROUNDED_RECT {
+                            rect: d2d_rect(left, cy - 11.5, LEAD_SIZE, 23.0),
+                            radiusX: 6.5,
+                            radiusY: 6.5,
+                        };
+                        rt.FillRoundedRectangle(&rr, &br);
+                    }
+                    draw_glyph(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(cx - 7.0, cy - 7.0, 14.0, 14.0),
+                        GlyphKind::Folder,
+                        st.tokens.accent,
+                    );
+                    let text_left = left + LEAD_SIZE + LEAD_GAP;
+                    let tw = (card.right() - W_PAD - text_left).max(16.0);
+                    draw_two_lines(
+                        st,
+                        &rt,
+                        &font,
+                        text_left,
+                        card,
+                        tw,
+                        primary,
+                        secondary,
+                        TextAlign::Leading,
+                    );
+                } else if let WidgetVisual::ActiveWindow {
+                    monogram,
+                    is_desktop,
+                    ..
+                } = visual
+                {
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    let box_r = RectF::new(left, cy - 11.0, 26.0, 22.0);
+                    if let Ok(br) = rt.CreateSolidColorBrush(
+                        &d2d_color(if *is_desktop {
+                            st.tokens.text_secondary.with_alpha(0.12)
+                        } else {
+                            st.tokens.accent.with_alpha(0.18)
+                        }),
+                        None,
+                    ) {
+                        let rr = D2D1_ROUNDED_RECT {
+                            rect: d2d_rect(box_r.x, box_r.y, box_r.width, box_r.height),
+                            radiusX: 5.0,
+                            radiusY: 5.0,
+                        };
+                        rt.FillRoundedRectangle(&rr, &br);
+                        br.SetColor(&d2d_color(if *is_desktop {
+                            st.tokens.border_rim
+                        } else {
+                            st.tokens.accent.with_alpha(0.65)
+                        }));
+                        rt.DrawRoundedRectangle(&rr, &br, 1.0, None);
+                    }
+                    if *is_desktop {
+                        draw_glyph(
+                            &st.ctx.d2d_factory,
+                            &rt,
+                            RectF::new(box_r.x + 6.5, box_r.y + 4.5, 13.0, 13.0),
+                            GlyphKind::ShowDesktop,
+                            st.tokens.text_secondary,
+                        );
+                    } else {
+                        let fs = widget_font_scale(st.settings.size);
+                        draw_text(
+                            &mut st.ctx,
+                            &rt,
+                            monogram,
+                            box_r,
+                            &font,
+                            9.0 * fs,
+                            TextWeight::Bold,
+                            TextAlign::Center,
+                            st.tokens.accent,
+                        );
+                    }
+                    let text_left = left + 26.0 + LEAD_GAP;
+                    let tw = (card.right() - W_PAD - text_left).max(16.0);
+                    draw_two_lines(
+                        st,
+                        &rt,
+                        &font,
+                        text_left,
+                        card,
+                        tw,
+                        primary,
+                        secondary,
+                        TextAlign::Leading,
+                    );
+                } else if let WidgetVisual::ClipboardQuick { has_text, .. } = visual {
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    let cx = left + LEAD_SIZE * 0.5;
+                    if let Ok(br) = rt.CreateSolidColorBrush(
+                        &d2d_color(if *has_text {
+                            st.tokens.accent.with_alpha(0.18)
+                        } else {
+                            st.tokens.text_secondary.with_alpha(0.12)
+                        }),
+                        None,
+                    ) {
+                        let rr = D2D1_ROUNDED_RECT {
+                            rect: d2d_rect(left, cy - 11.5, LEAD_SIZE, 23.0),
+                            radiusX: 6.5,
+                            radiusY: 6.5,
+                        };
+                        rt.FillRoundedRectangle(&rr, &br);
+                    }
+                    draw_glyph(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(cx - 7.0, cy - 7.0, 14.0, 14.0),
+                        GlyphKind::Clipboard,
+                        if *has_text {
+                            st.tokens.accent
+                        } else {
+                            st.tokens.text_secondary
+                        },
+                    );
+                    let text_left = left + LEAD_SIZE + LEAD_GAP;
+                    let tw = (card.right() - W_PAD - text_left).max(16.0);
+                    draw_two_lines(
+                        st,
+                        &rt,
+                        &font,
+                        text_left,
+                        card,
+                        tw,
+                        primary,
+                        secondary,
+                        TextAlign::Leading,
+                    );
+                    if *has_text {
+                        draw_state_dot(&rt, card, st.tokens.accent);
+                    }
+                } else if let WidgetVisual::Screenshot { .. } = visual {
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    let cx = left + LEAD_SIZE * 0.5;
+                    if let Ok(br) = rt.CreateSolidColorBrush(
+                        &d2d_color(if is_hovered {
+                            st.tokens.accent.with_alpha(0.22)
+                        } else {
+                            st.tokens.text_secondary.with_alpha(0.14)
+                        }),
+                        None,
+                    ) {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: cx, y: cy },
+                                radiusX: 11.5,
+                                radiusY: 11.5,
+                            },
+                            &br,
+                        );
+                    }
+                    draw_glyph(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(cx - 7.0, cy - 7.0, 14.0, 14.0),
+                        GlyphKind::Camera,
+                        if is_hovered {
+                            st.tokens.accent
+                        } else {
+                            st.tokens.text_primary
+                        },
+                    );
+                    let text_left = left + LEAD_SIZE + LEAD_GAP;
+                    let tw = (card.right() - W_PAD - text_left).max(16.0);
+                    draw_two_lines(
+                        st,
+                        &rt,
+                        &font,
+                        text_left,
+                        card,
+                        tw,
+                        primary,
+                        secondary,
+                        TextAlign::Leading,
+                    );
+                } else if let WidgetVisual::PowerToys {
+                    installed,
+                    awake_on,
+                    ..
+                } = visual
+                {
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    let exe = st
+                        .powertoys_exe
+                        .get_or_insert_with(|| {
+                            crate::platform::powertoys::detect_powertoys_exe()
+                                .map(|p| p.to_string_lossy().into_owned())
+                        })
+                        .clone();
+                    let icon_r = RectF::new(left + 1.0, cy - 11.0, 22.0, 22.0);
+                    if !exe.is_some_and(|e| draw_exe_icon(st, &rt, dc.as_ref(), &e, icon_r)) {
+                        draw_glyph(
+                            &st.ctx.d2d_factory,
+                            &rt,
+                            icon_r,
+                            GlyphKind::Focus,
+                            st.tokens.accent,
+                        );
+                    }
+                    let text_left = left + LEAD_SIZE + LEAD_GAP;
+                    let tw = (card.right() - W_PAD - text_left).max(16.0);
+                    let sec = if *awake_on { "Awake ON" } else { secondary };
+                    draw_two_lines(
+                        st,
+                        &rt,
+                        &font,
+                        text_left,
+                        card,
+                        tw,
+                        primary,
+                        sec,
+                        TextAlign::Leading,
+                    );
+                    draw_state_dot(
+                        &rt,
+                        card,
+                        if *awake_on || *installed {
+                            st.tokens.success
+                        } else {
+                            st.tokens.warning
+                        },
+                    );
+                } else if let WidgetVisual::Crypto {
+                    change_pct,
+                    has_data,
+                    ..
+                } = visual
+                {
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    let cx = left + LEAD_SIZE * 0.5;
+                    let col = if !has_data {
+                        st.tokens.warning
+                    } else if *change_pct >= 0.0 {
+                        st.tokens.success
+                    } else {
+                        st.tokens.danger
+                    };
+                    if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(col.with_alpha(0.18)), None)
+                    {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: cx, y: cy },
+                                radiusX: 11.5,
+                                radiusY: 11.5,
+                            },
+                            &br,
+                        );
+                    }
+                    draw_glyph(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(cx - 7.0, cy - 7.0, 14.0, 14.0),
+                        GlyphKind::Coin,
+                        col,
+                    );
+                    let mut text_right = card.right() - W_PAD;
+                    if *has_data && change_pct.abs() > 0.001 {
+                        let pw = draw_status_pill(
+                            st,
+                            &rt,
+                            &font,
+                            card.right() - 6.0,
+                            cy,
+                            &format!("{:+.1}%", change_pct),
+                            col.with_alpha(0.18),
+                            col,
+                        );
+                        text_right = card.right() - 6.0 - pw - 6.0;
+                    }
+                    let text_left = left + LEAD_SIZE + LEAD_GAP;
+                    let tw = (text_right - text_left).max(16.0);
+                    draw_two_lines(
+                        st,
+                        &rt,
+                        &font,
+                        text_left,
+                        card,
+                        tw,
+                        primary,
+                        secondary,
+                        TextAlign::Leading,
+                    );
+                } else if let WidgetVisual::Currency { has_rate, .. } = visual {
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    let cx = left + LEAD_SIZE * 0.5;
+                    let col = if *has_rate {
+                        st.tokens.accent
+                    } else {
+                        st.tokens.text_secondary
+                    };
+                    if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(col.with_alpha(0.16)), None)
+                    {
+                        let rr = D2D1_ROUNDED_RECT {
+                            rect: d2d_rect(left, cy - 11.5, LEAD_SIZE, 23.0),
+                            radiusX: 6.5,
+                            radiusY: 6.5,
+                        };
+                        rt.FillRoundedRectangle(&rr, &br);
+                    }
+                    draw_glyph(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(cx - 7.0, cy - 7.0, 14.0, 14.0),
+                        GlyphKind::Globe,
+                        col,
+                    );
+                    let text_left = left + LEAD_SIZE + LEAD_GAP;
+                    let tw = (card.right() - W_PAD - text_left).max(16.0);
+                    draw_two_lines(
+                        st,
+                        &rt,
+                        &font,
+                        text_left,
+                        card,
+                        tw,
+                        primary,
+                        secondary,
+                        TextAlign::Leading,
+                    );
+                } else if let WidgetVisual::GitHubActivity {
+                    connected,
+                    push_count,
+                    ..
+                } = visual
+                {
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    let cx = left + LEAD_SIZE * 0.5;
+                    let col = if *push_count > 0 {
+                        st.tokens.success
+                    } else if *connected {
+                        st.tokens.accent
+                    } else {
+                        st.tokens.text_secondary
+                    };
+                    if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(col.with_alpha(0.18)), None)
+                    {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: cx, y: cy },
+                                radiusX: 11.5,
+                                radiusY: 11.5,
+                            },
+                            &br,
+                        );
+                    }
+                    draw_glyph(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(cx - 7.0, cy - 7.0, 14.0, 14.0),
+                        GlyphKind::Chart,
+                        col,
+                    );
+                    let mut text_right = card.right() - W_PAD;
+                    if *push_count > 0 {
+                        let pw = draw_status_pill(
+                            st,
+                            &rt,
+                            &font,
+                            card.right() - 6.0,
+                            cy,
+                            &format!("{push_count}P"),
+                            col.with_alpha(0.18),
+                            col,
+                        );
+                        text_right = card.right() - 6.0 - pw - 6.0;
+                    }
+                    let text_left = left + LEAD_SIZE + LEAD_GAP;
+                    let tw = (text_right - text_left).max(16.0);
+                    draw_two_lines(
+                        st,
+                        &rt,
+                        &font,
+                        text_left,
+                        card,
+                        tw,
+                        primary,
+                        secondary,
+                        TextAlign::Leading,
+                    );
+                } else if let WidgetVisual::ColorPicker { swatch, .. } = visual {
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    let cx = left + LEAD_SIZE * 0.5;
+                    let fill = swatch.unwrap_or(st.tokens.accent.with_alpha(0.18));
+                    if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(fill), None) {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: cx, y: cy },
+                                radiusX: 11.5,
+                                radiusY: 11.5,
+                            },
+                            &br,
+                        );
+                        if swatch.is_some() {
+                            br.SetColor(&d2d_color(st.tokens.border_rim));
+                            rt.DrawEllipse(
+                                &D2D1_ELLIPSE {
+                                    point: D2D_POINT_2F { x: cx, y: cy },
+                                    radiusX: 11.5,
+                                    radiusY: 11.5,
+                                },
+                                &br,
+                                1.2,
+                                None,
+                            );
+                        }
+                    }
+                    let icon_col = if let Some(s) = swatch {
+                        let lum = 0.299 * s.r + 0.587 * s.g + 0.114 * s.b;
+                        if lum > 0.6 {
+                            ColorRgba::new(0.08, 0.08, 0.10, 1.0)
+                        } else {
+                            ColorRgba::new(0.98, 0.98, 0.99, 1.0)
+                        }
+                    } else {
+                        st.tokens.accent
+                    };
+                    draw_glyph(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(cx - 6.5, cy - 6.5, 13.0, 13.0),
+                        GlyphKind::Eyedropper,
+                        icon_col,
+                    );
+                    let text_left = left + LEAD_SIZE + LEAD_GAP;
+                    let tw = (card.right() - W_PAD - text_left).max(16.0);
+                    draw_two_lines(
+                        st,
+                        &rt,
+                        &font,
+                        text_left,
+                        card,
+                        tw,
+                        primary,
+                        secondary,
+                        TextAlign::Leading,
+                    );
+                } else if let WidgetVisual::CustomScript {
+                    accent,
+                    has_error,
+                    progress: cprog,
+                    ..
+                } = visual
+                {
+                    let left = card.x + W_PAD;
+                    let cy = card.y + card.height * 0.5;
+                    let cx = left + LEAD_SIZE * 0.5;
+                    let col = if *has_error {
+                        st.tokens.danger
+                    } else {
+                        accent.unwrap_or(st.tokens.accent)
+                    };
+                    if let Some(f) = cprog {
+                        draw_ring_meter(
+                            &st.ctx.d2d_factory,
+                            &rt,
+                            cx,
+                            cy,
+                            LEAD_SIZE * 0.5 - 1.5,
+                            2.6,
+                            f.clamp(0.0, 1.0),
+                            st.tokens.text_secondary.with_alpha(0.22),
+                            col,
+                        );
+                    } else if let Ok(br) =
+                        rt.CreateSolidColorBrush(&d2d_color(col.with_alpha(0.18)), None)
+                    {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: cx, y: cy },
+                                radiusX: 11.5,
+                                radiusY: 11.5,
+                            },
+                            &br,
+                        );
+                    }
+                    draw_glyph(
+                        &st.ctx.d2d_factory,
+                        &rt,
+                        RectF::new(cx - 6.5, cy - 6.5, 13.0, 13.0),
+                        GlyphKind::Spark,
+                        col,
+                    );
+                    let btn = draw_ai_refresh_btn(st, &rt, card);
+                    let text_left = left + LEAD_SIZE + LEAD_GAP;
+                    let tw = (btn.x - 6.0 - text_left).max(16.0);
+                    let fs = widget_font_scale(st.settings.size);
+                    let p_sz = PRIMARY_SIZE * fs;
+                    let s_sz = SECONDARY_SIZE * fs;
+                    if let Some(f) = cprog {
+                        let p_h = p_sz + 4.0;
+                        let s_h = s_sz + 3.0;
+                        let bar_h = 2.4;
+                        let top = card.y + ((card.height - (p_h + s_h + 3.0 + bar_h)) * 0.5).round();
+                        draw_text(
+                            &mut st.ctx,
+                            &rt,
+                            primary,
+                            RectF::new(text_left, top, tw, p_h),
+                            &font,
+                            p_sz,
+                            TextWeight::SemiBold,
+                            TextAlign::Leading,
+                            st.tokens.text_primary,
+                        );
+                        draw_text(
+                            &mut st.ctx,
+                            &rt,
+                            secondary,
+                            RectF::new(text_left, top + p_h - 1.0, tw, s_h),
+                            &font,
+                            s_sz,
+                            TextWeight::Normal,
+                            TextAlign::Leading,
+                            st.tokens.text_secondary,
+                        );
+                        let by = top + p_h + s_h + 1.0;
+                        if let Ok(br) = rt.CreateSolidColorBrush(
+                            &d2d_color(st.tokens.text_secondary.with_alpha(0.20)),
+                            None,
+                        ) {
+                            let tr = D2D1_ROUNDED_RECT {
+                                rect: d2d_rect(text_left, by, tw, bar_h),
+                                radiusX: bar_h * 0.5,
+                                radiusY: bar_h * 0.5,
+                            };
+                            rt.FillRoundedRectangle(&tr, &br);
+                            let fv = f.clamp(0.0, 1.0);
+                            if fv > 0.005 {
+                                br.SetColor(&d2d_color(col));
+                                let fr = D2D1_ROUNDED_RECT {
+                                    rect: d2d_rect(text_left, by, (tw * fv).max(bar_h), bar_h),
+                                    radiusX: bar_h * 0.5,
+                                    radiusY: bar_h * 0.5,
+                                };
+                                rt.FillRoundedRectangle(&fr, &br);
+                            }
+                        }
+                    } else {
+                        draw_two_lines(
+                            st,
+                            &rt,
+                            &font,
+                            text_left,
+                            card,
+                            tw,
+                            primary,
+                            secondary,
+                            TextAlign::Leading,
+                        );
+                    }
                 } else {
                     let mut left = card.x + W_PAD;
                     let cy = card.y + card.height * 0.5;
@@ -1364,13 +5268,61 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                         }
                     }
                     SlotKind::AppTitle { .. } => None,
-                    SlotKind::Widget { id, .. } => {
+                    SlotKind::Widget { id, visual, .. } => {
                         let compact = st
                             .settings
                             .widget_sizes
-                            .get(id.as_str())
+                            .get(slot.key.strip_prefix("widget:").unwrap_or(id.as_str()))
                             .is_some_and(|v| v == "small");
-                        compact.then(|| id.clone())
+                        if compact {
+                            let rich = match visual {
+                                WidgetVisual::SunriseSunset { tooltip, .. }
+                                | WidgetVisual::DayProgress { tooltip, .. }
+                                | WidgetVisual::Stopwatch { tooltip, .. }
+                                | WidgetVisual::Countdown { tooltip, .. }
+                                | WidgetVisual::SystemStats { tooltip, .. }
+                                | WidgetVisual::TopCpu { tooltip, .. }
+                                | WidgetVisual::TopRam { tooltip, .. }
+                                | WidgetVisual::Brightness { tooltip, .. }
+                                | WidgetVisual::NetSpeed { tooltip, .. }
+                                | WidgetVisual::Battery { tooltip, .. }
+                                | WidgetVisual::BluetoothBattery { tooltip, .. }
+                                | WidgetVisual::Storage { tooltip, .. }
+                                | WidgetVisual::UsbEject { tooltip, .. }
+                                | WidgetVisual::OnScreenKeyboard { tooltip, .. }
+                                | WidgetVisual::Notifications { tooltip, .. }
+                                | WidgetVisual::VirtualDesktops { tooltip, .. }
+                                | WidgetVisual::PowerMenu { tooltip, .. }
+                                | WidgetVisual::AiLimits { tooltip, .. }
+                                | WidgetVisual::AiQuota { tooltip, .. }
+                                | WidgetVisual::Media { tooltip, .. }
+                                | WidgetVisual::Audio { tooltip, .. }
+                                | WidgetVisual::Microphone { tooltip, .. }
+                                | WidgetVisual::QuickSettings { tooltip, .. }
+                                | WidgetVisual::NightLight { tooltip, .. }
+                                | WidgetVisual::DoNotDisturb { tooltip, .. }
+                                | WidgetVisual::KeyboardLayout { tooltip, .. }
+                                | WidgetVisual::Focus { tooltip, .. }
+                                | WidgetVisual::ScreenTime { tooltip, .. }
+                                | WidgetVisual::Todos { tooltip, .. }
+                                | WidgetVisual::Notes { tooltip, .. }
+                                | WidgetVisual::Calendar { tooltip, .. }
+                                | WidgetVisual::RecentFiles { tooltip, .. }
+                                | WidgetVisual::ActiveWindow { tooltip, .. }
+                                | WidgetVisual::ClipboardQuick { tooltip, .. }
+                                | WidgetVisual::Screenshot { tooltip, .. }
+                                | WidgetVisual::PowerToys { tooltip, .. }
+                                | WidgetVisual::Crypto { tooltip, .. }
+                                | WidgetVisual::Currency { tooltip, .. }
+                                | WidgetVisual::GitHubActivity { tooltip, .. }
+                                | WidgetVisual::ColorPicker { tooltip, .. }
+                                | WidgetVisual::CustomScript { tooltip, .. } => Some(tooltip.clone()),
+                                WidgetVisual::None => None,
+                            };
+                            Some(rich.unwrap_or_else(|| id.clone()))
+                        } else {
+                            None
+                        }
                     }
                 };
                 if let Some(label) = tip {
@@ -1380,7 +5332,7 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                             .ctx
                             .measure_text(&label, &font, 11.0, TextWeight::SemiBold)
                             + 16.0)
-                            .min(180.0);
+                            .min(260.0);
                         let th = 22.0;
                         let tx = (slot.rect.x + (slot.rect.width - tw) * 0.5)
                             .clamp(4.0, (sz.width - tw - 4.0).max(4.0));
@@ -1471,6 +5423,670 @@ const LABEL_SIZE: f32 = 9.0;
 const MEDIA_TEXT_MIN: f32 = 72.0;
 const MEDIA_TEXT_MAX: f32 = 168.0;
 const MEDIA_BTN: f32 = 26.0;
+const SOLAR_LEAD_W: f32 = 34.0;
+const TIMER_BTN: f32 = 22.0;
+const TIMER_BTN_GAP: f32 = 4.0;
+const AI_BTN: f32 = 22.0;
+
+pub(super) fn ai_refresh_rect(card: RectF) -> RectF {
+    let y = card.y + (card.height - AI_BTN) * 0.5;
+    RectF::new(card.right() - 6.0 - AI_BTN, y, AI_BTN, AI_BTN)
+}
+
+pub(super) fn audio_mute_rect(card: RectF) -> RectF {
+    ai_refresh_rect(card)
+}
+
+unsafe fn draw_calendar_badge(
+    st: &mut DockState,
+    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    font: &str,
+    rect: RectF,
+    day_num: u32,
+    header_col: ColorRgba,
+) {
+    if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(st.tokens.widget_card), None) {
+        let rr = D2D1_ROUNDED_RECT {
+            rect: d2d_rect(rect.x, rect.y, rect.width, rect.height),
+            radiusX: 4.5,
+            radiusY: 4.5,
+        };
+        rt.FillRoundedRectangle(&rr, &br);
+        br.SetColor(&d2d_color(st.tokens.border_rim));
+        rt.DrawRoundedRectangle(&rr, &br, 1.0, None);
+
+        let bar_h = (rect.height * 0.28).clamp(5.0, 8.0);
+        br.SetColor(&d2d_color(header_col));
+        let hrr = D2D1_ROUNDED_RECT {
+            rect: d2d_rect(rect.x + 1.0, rect.y + 1.0, rect.width - 2.0, bar_h),
+            radiusX: 3.0,
+            radiusY: 3.0,
+        };
+        rt.FillRoundedRectangle(&hrr, &br);
+    }
+    let top_off = (rect.height * 0.25).clamp(5.0, 8.0);
+    draw_text(
+        &mut st.ctx,
+        rt,
+        &day_num.to_string(),
+        RectF::new(rect.x, rect.y + top_off, rect.width, rect.height - top_off),
+        font,
+        (rect.height * 0.44).clamp(9.5, 13.0),
+        TextWeight::Bold,
+        TextAlign::Center,
+        st.tokens.text_primary,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_focus_buttons(
+    st: &mut DockState,
+    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    card: RectF,
+    running: bool,
+    is_break: bool,
+    dirty: bool,
+) -> [RectF; 2] {
+    let btns = timer_control_rects(card);
+    let hover = st.pointer_pos;
+    let b0 = btns[0];
+    let hov0 = hover.is_some_and(|(px, py)| b0.contains(px, py));
+    let (cx0, cy0) = (b0.x + b0.width * 0.5, b0.y + b0.height * 0.5);
+    let base_col = if is_break {
+        st.tokens.success
+    } else {
+        st.tokens.accent
+    };
+    let bg0 = if running {
+        if hov0 {
+            lighten(base_col, 0.14)
+        } else {
+            base_col
+        }
+    } else if hov0 {
+        st.tokens.widget_card_hover
+    } else {
+        st.tokens.text_secondary.with_alpha(0.14)
+    };
+    if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(bg0), None) {
+        rt.FillEllipse(
+            &D2D1_ELLIPSE {
+                point: D2D_POINT_2F { x: cx0, y: cy0 },
+                radiusX: 10.0,
+                radiusY: 10.0,
+            },
+            &br,
+        );
+    }
+    let (gk0, fg0) = if running {
+        (GlyphKind::Pause, ColorRgba::new(1.0, 1.0, 1.0, 1.0))
+    } else {
+        (GlyphKind::Play, st.tokens.text_primary)
+    };
+    let nudge0 = if gk0 == GlyphKind::Play { 0.8 } else { 0.0 };
+    draw_glyph(
+        &st.ctx.d2d_factory,
+        rt,
+        RectF::new(cx0 - 5.0 + nudge0, cy0 - 5.0, 10.0, 10.0),
+        gk0,
+        fg0,
+    );
+
+    let b1 = btns[1];
+    let hov1 = hover.is_some_and(|(px, py)| b1.contains(px, py));
+    let (cx1, cy1) = (b1.x + b1.width * 0.5, b1.y + b1.height * 0.5);
+    let bg1 = if hov1 {
+        st.tokens.widget_card_hover
+    } else {
+        st.tokens.text_secondary.with_alpha(0.10)
+    };
+    if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(bg1), None) {
+        rt.FillEllipse(
+            &D2D1_ELLIPSE {
+                point: D2D_POINT_2F { x: cx1, y: cy1 },
+                radiusX: 10.0,
+                radiusY: 10.0,
+            },
+            &br,
+        );
+    }
+    let gk1 = if running {
+        GlyphKind::Next
+    } else {
+        GlyphKind::Reset
+    };
+    let fg1 = if running || dirty {
+        st.tokens.text_primary
+    } else {
+        st.tokens.text_secondary.with_alpha(0.45)
+    };
+    draw_glyph(
+        &st.ctx.d2d_factory,
+        rt,
+        RectF::new(cx1 - 5.0, cy1 - 5.0, 10.0, 10.0),
+        gk1,
+        fg1,
+    );
+    btns
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_status_pill(
+    st: &mut DockState,
+    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    font: &str,
+    right_x: f32,
+    cy: f32,
+    label: &str,
+    bg: ColorRgba,
+    fg: ColorRgba,
+) -> f32 {
+    let pw = (st
+        .ctx
+        .measure_text(label, font, 8.5, TextWeight::Bold)
+        + 10.0)
+        .max(26.0);
+    let ph = 15.0;
+    let r = RectF::new(right_x - pw, cy - ph * 0.5, pw, ph);
+    if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(bg), None) {
+        let rr = D2D1_ROUNDED_RECT {
+            rect: d2d_rect(r.x, r.y, r.width, r.height),
+            radiusX: ph * 0.5,
+            radiusY: ph * 0.5,
+        };
+        rt.FillRoundedRectangle(&rr, &br);
+    }
+    draw_text(
+        &mut st.ctx,
+        rt,
+        label,
+        r,
+        font,
+        8.5,
+        TextWeight::Bold,
+        TextAlign::Center,
+        fg,
+    );
+    pw
+}
+
+unsafe fn draw_dnd_glyph(
+    factory: &windows::Win32::Graphics::Direct2D::ID2D1Factory1,
+    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    rect: RectF,
+    enabled: bool,
+    col: ColorRgba,
+) {
+    draw_glyph(factory, rt, rect, GlyphKind::Bell, col);
+    if enabled {
+        if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(col), None) {
+            rt.DrawLine(
+                D2D_POINT_2F {
+                    x: rect.x + 1.5,
+                    y: rect.bottom() - 1.5,
+                },
+                D2D_POINT_2F {
+                    x: rect.right() - 1.5,
+                    y: rect.y + 1.5,
+                },
+                &br,
+                1.5,
+                None,
+            );
+        }
+    }
+}
+
+fn ai_ring_color(
+    tokens: &ThemeTokens,
+    base: ColorRgba,
+    configured: bool,
+    pct: f32,
+) -> ColorRgba {
+    if !configured {
+        tokens.text_secondary.with_alpha(0.32)
+    } else if pct >= 85.0 {
+        tokens.danger
+    } else if pct >= 65.0 {
+        tokens.warning
+    } else {
+        base
+    }
+}
+
+unsafe fn draw_ai_refresh_btn(
+    st: &mut DockState,
+    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    card: RectF,
+) -> RectF {
+    let btn = ai_refresh_rect(card);
+    let hov = st.pointer_pos.is_some_and(|(px, py)| btn.contains(px, py));
+    let (cx, cy) = (btn.x + btn.width * 0.5, btn.y + btn.height * 0.5);
+    let bg = if hov {
+        st.tokens.widget_card_hover
+    } else {
+        st.tokens.text_secondary.with_alpha(0.10)
+    };
+    if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(bg), None) {
+        rt.FillEllipse(
+            &D2D1_ELLIPSE {
+                point: D2D_POINT_2F { x: cx, y: cy },
+                radiusX: 10.0,
+                radiusY: 10.0,
+            },
+            &br,
+        );
+    }
+    draw_glyph(
+        &st.ctx.d2d_factory,
+        rt,
+        RectF::new(cx - 5.5, cy - 5.5, 11.0, 11.0),
+        GlyphKind::Reset,
+        if hov {
+            st.tokens.accent
+        } else {
+            st.tokens.text_secondary
+        },
+    );
+    btn
+}
+
+pub(super) fn timer_control_rects(card: RectF) -> [RectF; 2] {
+    let y = card.y + (card.height - TIMER_BTN) * 0.5;
+    let right = card.right() - 6.0;
+    [
+        RectF::new(
+            right - TIMER_BTN * 2.0 - TIMER_BTN_GAP,
+            y,
+            TIMER_BTN,
+            TIMER_BTN,
+        ),
+        RectF::new(right - TIMER_BTN, y, TIMER_BTN, TIMER_BTN),
+    ]
+}
+
+fn stopwatch_ring_color(tokens: &ThemeTokens, running: bool, elapsed_sec: u32) -> ColorRgba {
+    if running {
+        tokens.success
+    } else if elapsed_sec > 0 {
+        tokens.warning
+    } else {
+        tokens.accent
+    }
+}
+
+fn countdown_ring_color(
+    tokens: &ThemeTokens,
+    running: bool,
+    finished: bool,
+    remaining_sec: u32,
+    total_sec: u32,
+    remaining_frac: f32,
+) -> ColorRgba {
+    if finished || (running && remaining_sec <= 10) {
+        tokens.danger
+    } else if (!running && remaining_sec < total_sec) || (running && remaining_frac <= 0.2) {
+        tokens.warning
+    } else {
+        tokens.accent
+    }
+}
+
+unsafe fn draw_state_dot(
+    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    card: RectF,
+    color: ColorRgba,
+) {
+    if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(color), None) {
+        rt.FillEllipse(
+            &D2D1_ELLIPSE {
+                point: D2D_POINT_2F {
+                    x: card.right() - 6.5,
+                    y: card.y + 6.5,
+                },
+                radiusX: 2.6,
+                radiusY: 2.6,
+            },
+            &br,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_timer_buttons(
+    st: &mut DockState,
+    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    font: &str,
+    card: RectF,
+    running: bool,
+    finished: bool,
+    dirty: bool,
+    is_stopwatch: bool,
+) -> [RectF; 2] {
+    let btns = timer_control_rects(card);
+    let hover = st.pointer_pos;
+    // Button 0: Play / Pause / Restart.
+    let b0 = btns[0];
+    let hov0 = hover.is_some_and(|(px, py)| b0.contains(px, py));
+    let (cx0, cy0) = (b0.x + b0.width * 0.5, b0.y + b0.height * 0.5);
+    let bg0 = if finished {
+        Some(if hov0 {
+            lighten(st.tokens.danger, 0.14)
+        } else {
+            st.tokens.danger
+        })
+    } else if running {
+        Some(if hov0 {
+            lighten(st.tokens.accent, 0.14)
+        } else {
+            st.tokens.accent
+        })
+    } else if hov0 {
+        Some(st.tokens.widget_card_hover)
+    } else {
+        Some(st.tokens.text_secondary.with_alpha(0.14))
+    };
+    if let Some(col) = bg0 {
+        if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(col), None) {
+            rt.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F { x: cx0, y: cy0 },
+                    radiusX: 10.0,
+                    radiusY: 10.0,
+                },
+                &br,
+            );
+        }
+    }
+    let (gk0, fg0) = if running {
+        (GlyphKind::Pause, ColorRgba::new(1.0, 1.0, 1.0, 1.0))
+    } else if finished {
+        (GlyphKind::Reset, ColorRgba::new(1.0, 1.0, 1.0, 1.0))
+    } else {
+        (GlyphKind::Play, st.tokens.text_primary)
+    };
+    let nudge0 = if gk0 == GlyphKind::Play { 0.8 } else { 0.0 };
+    draw_glyph(
+        &st.ctx.d2d_factory,
+        rt,
+        RectF::new(cx0 - 5.0 + nudge0, cy0 - 5.0, 10.0, 10.0),
+        gk0,
+        fg0,
+    );
+
+    // Button 1: Stopwatch -> Lap (while running) / Reset (while paused); Countdown -> Reset (when dirty) / +1m (when ready).
+    let b1 = btns[1];
+    let hov1 = hover.is_some_and(|(px, py)| b1.contains(px, py));
+    let (cx1, cy1) = (b1.x + b1.width * 0.5, b1.y + b1.height * 0.5);
+    let bg1 = if hov1 {
+        st.tokens.widget_card_hover
+    } else {
+        st.tokens.text_secondary.with_alpha(0.10)
+    };
+    if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(bg1), None) {
+        rt.FillEllipse(
+            &D2D1_ELLIPSE {
+                point: D2D_POINT_2F { x: cx1, y: cy1 },
+                radiusX: 10.0,
+                radiusY: 10.0,
+            },
+            &br,
+        );
+    }
+    if is_stopwatch {
+        let gk1 = if running {
+            GlyphKind::Flag
+        } else {
+            GlyphKind::Reset
+        };
+        let fg1 = if running || dirty {
+            st.tokens.text_primary
+        } else {
+            st.tokens.text_secondary.with_alpha(0.40)
+        };
+        draw_glyph(
+            &st.ctx.d2d_factory,
+            rt,
+            RectF::new(cx1 - 5.0, cy1 - 5.0, 10.0, 10.0),
+            gk1,
+            fg1,
+        );
+    } else if dirty {
+        draw_glyph(
+            &st.ctx.d2d_factory,
+            rt,
+            RectF::new(cx1 - 5.0, cy1 - 5.0, 10.0, 10.0),
+            GlyphKind::Reset,
+            st.tokens.text_primary,
+        );
+    } else {
+        draw_text(
+            &mut st.ctx,
+            rt,
+            "+1",
+            b1,
+            font,
+            9.5,
+            TextWeight::SemiBold,
+            TextAlign::Center,
+            st.tokens.text_primary,
+        );
+    }
+    btns
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn paint_day_progress_tile(
+    st: &mut DockState,
+    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    font: &str,
+    card: RectF,
+    day_frac: f32,
+    primary: &str,
+    secondary: &str,
+) {
+    let col = st.tokens.accent;
+    paint_ring_bar_tile(
+        st,
+        rt,
+        font,
+        card,
+        day_frac,
+        day_frac,
+        GlyphKind::Clock,
+        col,
+        primary,
+        secondary,
+    );
+}
+
+fn battery_color(
+    tokens: &ThemeTokens,
+    pct: Option<u8>,
+    charging: bool,
+    energy_saver: bool,
+) -> ColorRgba {
+    if charging {
+        tokens.success
+    } else if let Some(p) = pct {
+        if p <= 10 {
+            tokens.danger
+        } else if p <= 20 || energy_saver {
+            tokens.warning
+        } else {
+            tokens.success
+        }
+    } else {
+        tokens.accent
+    }
+}
+
+unsafe fn draw_desktop_dots(
+    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    center_x: f32,
+    cy: f32,
+    index: u32,
+    count: u32,
+    accent: ColorRgba,
+    muted: ColorRgba,
+) {
+    let n = count.clamp(1, 6);
+    let active = index.clamp(1, n);
+    let mut total_w = 0.0f32;
+    for i in 1..=n {
+        total_w += if i == active { 10.0 } else { 4.0 };
+        if i < n {
+            total_w += 3.0;
+        }
+    }
+    draw_desktop_dots_leading(
+        rt,
+        center_x - total_w * 0.5,
+        cy,
+        index,
+        count,
+        accent,
+        muted,
+    );
+}
+
+unsafe fn draw_desktop_dots_leading(
+    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    start_x: f32,
+    cy: f32,
+    index: u32,
+    count: u32,
+    accent: ColorRgba,
+    muted: ColorRgba,
+) {
+    let n = count.clamp(1, 6);
+    let active = index.clamp(1, n);
+    let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(muted.with_alpha(0.35)), None) else {
+        return;
+    };
+    let mut x = start_x;
+    for i in 1..=n {
+        let is_act = i == active;
+        let w = if is_act { 10.0 } else { 4.0 };
+        let h = 4.0;
+        br.SetColor(&d2d_color(if is_act {
+            accent
+        } else {
+            muted.with_alpha(0.35)
+        }));
+        let rr = D2D1_ROUNDED_RECT {
+            rect: d2d_rect(x, cy - h * 0.5, w, h),
+            radiusX: 2.0,
+            radiusY: 2.0,
+        };
+        rt.FillRoundedRectangle(&rr, &br);
+        x += w + 3.0;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn paint_ring_bar_tile(
+    st: &mut DockState,
+    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    font: &str,
+    card: RectF,
+    ring_frac: f32,
+    bar_frac: f32,
+    glyph: GlyphKind,
+    ring_col: ColorRgba,
+    primary: &str,
+    secondary: &str,
+) {
+    let mut left = card.x + W_PAD;
+    let cy = card.y + card.height * 0.5;
+    let cx = left + LEAD_SIZE * 0.5;
+    draw_ring_meter(
+        &st.ctx.d2d_factory,
+        rt,
+        cx,
+        cy,
+        LEAD_SIZE * 0.5 - 1.5,
+        2.6,
+        ring_frac,
+        st.tokens.text_secondary.with_alpha(0.22),
+        ring_col,
+    );
+    draw_glyph(
+        &st.ctx.d2d_factory,
+        rt,
+        RectF::new(cx - 6.0, cy - 6.0, 12.0, 12.0),
+        glyph,
+        st.tokens.text_primary,
+    );
+    left += LEAD_SIZE + LEAD_GAP;
+    let tw = (card.right() - W_PAD - left).max(20.0);
+    let fs = widget_font_scale(st.settings.size);
+    let p_sz = PRIMARY_SIZE * fs;
+    let s_sz = SECONDARY_SIZE * fs;
+    if secondary.is_empty() {
+        draw_text(
+            &mut st.ctx,
+            rt,
+            primary,
+            RectF::new(left, card.y, tw, card.height - 5.0),
+            font,
+            p_sz,
+            TextWeight::SemiBold,
+            TextAlign::Leading,
+            st.tokens.text_primary,
+        );
+    } else {
+        let p_h = p_sz + 4.0;
+        let s_h = s_sz + 3.0;
+        let bar_h = 2.5;
+        let block_h = p_h + s_h + 3.0 + bar_h;
+        let top = card.y + ((card.height - block_h) * 0.5).round();
+        draw_text(
+            &mut st.ctx,
+            rt,
+            primary,
+            RectF::new(left, top, tw, p_h),
+            font,
+            p_sz,
+            TextWeight::SemiBold,
+            TextAlign::Leading,
+            st.tokens.text_primary,
+        );
+        draw_text(
+            &mut st.ctx,
+            rt,
+            secondary,
+            RectF::new(left, top + p_h - 1.0, tw, s_h),
+            font,
+            s_sz,
+            TextWeight::Normal,
+            TextAlign::Leading,
+            st.tokens.text_secondary,
+        );
+        let by = top + p_h + s_h + 1.0;
+        if let Ok(tb) = rt.CreateSolidColorBrush(
+            &d2d_color(st.tokens.text_secondary.with_alpha(0.22)),
+            None,
+        ) {
+            let rr = D2D1_ROUNDED_RECT {
+                rect: d2d_rect(left, by, tw, bar_h),
+                radiusX: bar_h * 0.5,
+                radiusY: bar_h * 0.5,
+            };
+            rt.FillRoundedRectangle(&rr, &tb);
+            let f = bar_frac.clamp(0.0, 1.0);
+            if f > 0.005 {
+                tb.SetColor(&d2d_color(ring_col));
+                let rr = D2D1_ROUNDED_RECT {
+                    rect: d2d_rect(left, by, (tw * f).max(bar_h), bar_h),
+                    radiusX: bar_h * 0.5,
+                    radiusY: bar_h * 0.5,
+                };
+                rt.FillRoundedRectangle(&rr, &tb);
+            }
+        }
+    }
+}
 
 /// The card rectangle a widget occupies inside its slot.
 pub(super) fn widget_card_rect(slot: RectF) -> RectF {
@@ -1533,8 +6149,21 @@ pub(super) fn widget_glyph(id: &str, data: &WidgetDataContext<'_>) -> Option<Gly
                 GlyphKind::Mic
             }
         }
-        "Weather" | "SunriseSunset" | "Brightness" | "DayProgress" => GlyphKind::Weather,
-        "Stopwatch" | "Countdown" | "Focus" => GlyphKind::Timer,
+        "Weather" | "Brightness" => GlyphKind::Weather,
+        "SunriseSunset" => {
+            let snap = crate::productivity::sunrise::today_solar_snapshot(
+                data.settings.sunrise_lat,
+                data.settings.sunrise_lon,
+            );
+            if snap.is_daytime {
+                GlyphKind::Sunrise
+            } else {
+                GlyphKind::NightLight
+            }
+        }
+        "DayProgress" => GlyphKind::Clock,
+        "Stopwatch" | "Focus" => GlyphKind::Timer,
+        "Countdown" => GlyphKind::Hourglass,
         "ScreenTime" => GlyphKind::Clock,
         "TopCpu" => GlyphKind::Cpu,
         "TopRam" => GlyphKind::Memory,
@@ -1546,7 +6175,7 @@ pub(super) fn widget_glyph(id: &str, data: &WidgetDataContext<'_>) -> Option<Gly
             .map(|d| crate::widgets::wireless_glyph(d.kind))
             .unwrap_or(GlyphKind::Bluetooth),
         "Storage" => GlyphKind::Disk,
-        "UsbEject" => GlyphKind::Usb,
+        "UsbEject" => GlyphKind::Eject,
         "OnScreenKeyboard" | "KeyboardLayout" => GlyphKind::Keyboard,
         "Notifications" | "DoNotDisturb" => GlyphKind::Bell,
         "QuickSettings" => GlyphKind::Wifi,
@@ -1572,7 +6201,7 @@ pub(super) fn widget_glyph(id: &str, data: &WidgetDataContext<'_>) -> Option<Gly
 
 /// Strips decorative symbol prefixes ("⏻ Power", "☀ 40%") when a real glyph is drawn.
 fn display_primary(id: &str, primary: &str, has_glyph: bool) -> String {
-    if !has_glyph || id == "NetSpeed" {
+    if !has_glyph || id == "NetSpeed" || id == "SunriseSunset" {
         return primary.to_string();
     }
     let trimmed = primary.trim_start_matches(|c: char| {
@@ -1751,6 +6380,7 @@ unsafe fn paint_widget_compact(
     progress: Option<f32>,
     glyph: Option<GlyphKind>,
     columns: &[WidgetColumn],
+    visual: &WidgetVisual,
 ) {
     if hovered {
         fill_compact_hover(rt, st, r);
@@ -1775,45 +6405,115 @@ unsafe fn paint_widget_compact(
         return;
     }
     let mut x = r.x + C_PAD;
-    match (progress, glyph) {
-        (Some(frac), _) => {
-            let col = if id == "BluetoothBattery" {
-                crate::widgets::wireless_ring_color(&st.tokens, (frac * 100.0).round() as u8, false)
-            } else {
-                load_color(&st.tokens, frac, id)
-            };
-            draw_ring_meter(
-                &st.ctx.d2d_factory,
-                rt,
-                x + C_LEAD * 0.5,
-                cy,
-                C_LEAD * 0.5 - 1.0,
-                1.8,
-                frac,
-                fg2.with_alpha(0.25),
-                col,
-            );
-            x += C_LEAD + C_LEAD_GAP;
+    if let (WidgetVisual::SunriseSunset { is_daytime, .. }, Some(gk)) = (visual, glyph) {
+        let col = if *is_daytime {
+            st.tokens.warning
+        } else {
+            st.tokens.accent
+        };
+        draw_glyph(
+            &st.ctx.d2d_factory,
+            rt,
+            RectF::new(x, cy - C_LEAD * 0.5, C_LEAD, C_LEAD),
+            gk,
+            col,
+        );
+        x += C_LEAD + C_LEAD_GAP;
+    } else if let WidgetVisual::Battery {
+        pct,
+        charging,
+        energy_saver,
+        ..
+    } = visual
+    {
+        let col = battery_color(&st.tokens, *pct, *charging, *energy_saver);
+        draw_battery_gauge(
+            &st.ctx.d2d_factory,
+            rt,
+            RectF::new(x, cy - 5.5, 20.0, 11.0),
+            *pct,
+            *charging,
+            fg,
+            col,
+        );
+        x += 20.0 + C_LEAD_GAP;
+    } else {
+        match (progress, glyph) {
+            (Some(frac), _) => {
+                let col = match visual {
+                    WidgetVisual::Stopwatch {
+                        running,
+                        elapsed_sec,
+                        ..
+                    } => stopwatch_ring_color(&st.tokens, *running, *elapsed_sec),
+                    WidgetVisual::Countdown {
+                        running,
+                        finished,
+                        remaining_sec,
+                        total_sec,
+                        remaining_frac,
+                        ..
+                    } => countdown_ring_color(
+                        &st.tokens,
+                        *running,
+                        *finished,
+                        *remaining_sec,
+                        *total_sec,
+                        *remaining_frac,
+                    ),
+                    WidgetVisual::Brightness { .. } => st.tokens.warning,
+                    _ if id == "BluetoothBattery" => crate::widgets::wireless_ring_color(
+                        &st.tokens,
+                        (frac * 100.0).round() as u8,
+                        false,
+                    ),
+                    _ => load_color(&st.tokens, frac, id),
+                };
+                draw_ring_meter(
+                    &st.ctx.d2d_factory,
+                    rt,
+                    x + C_LEAD * 0.5,
+                    cy,
+                    C_LEAD * 0.5 - 1.0,
+                    1.8,
+                    frac,
+                    fg2.with_alpha(0.25),
+                    col,
+                );
+                x += C_LEAD + C_LEAD_GAP;
+            }
+            (None, Some(gk)) => {
+                let solo = columns.is_empty()
+                    && display_primary(id, primary, true).is_empty()
+                    && secondary.trim().is_empty();
+                let gx = if solo {
+                    r.x + (r.width - C_LEAD) * 0.5
+                } else {
+                    x
+                };
+                let gcol = match visual {
+                    WidgetVisual::UsbEject { count, .. } => {
+                        if *count > 0 {
+                            st.tokens.accent
+                        } else {
+                            fg2
+                        }
+                    }
+                    WidgetVisual::OnScreenKeyboard { open, .. } if *open => st.tokens.accent,
+                    WidgetVisual::Notifications { dnd_on, .. } if *dnd_on => st.tokens.warning,
+                    _ => fg,
+                };
+                draw_glyph(
+                    &st.ctx.d2d_factory,
+                    rt,
+                    RectF::new(gx, cy - C_LEAD * 0.5, C_LEAD, C_LEAD),
+                    gk,
+                    gcol,
+                );
+                x += C_LEAD + C_LEAD_GAP;
+            }
+            (None, None) => {}
         }
-        (None, Some(gk)) => {
-            let solo = columns.is_empty()
-                && display_primary(id, primary, true).is_empty()
-                && secondary.trim().is_empty();
-            let gx = if solo {
-                r.x + (r.width - C_LEAD) * 0.5
-            } else {
-                x
-            };
-            draw_glyph(
-                &st.ctx.d2d_factory,
-                rt,
-                RectF::new(gx, cy - C_LEAD * 0.5, C_LEAD, C_LEAD),
-                gk,
-                fg,
-            );
-            x += C_LEAD + C_LEAD_GAP;
-        }
-        (None, None) => {}
     }
     let right = r.right() - C_PAD;
     if !columns.is_empty() {
@@ -1863,6 +6563,7 @@ unsafe fn paint_widget_compact(
         }
         return;
     }
+
     let p = display_primary(id, primary, glyph.is_some());
     let mut pw = st
         .ctx
@@ -1969,13 +6670,70 @@ pub(super) fn measure_widget_width(
             0.0
         };
         W_PAD * 2.0 + 4.0 + lead + total
+    } else if tile.id == "SunriseSunset" {
+        let pw = ctx.measure_text(&digit_template(&tile.primary), &font, p_sz, TextWeight::SemiBold);
+        let sw = ctx.measure_text(&digit_template(&tile.secondary), &font, s_sz, TextWeight::Normal);
+        W_PAD * 2.0 + SOLAR_LEAD_W + LEAD_GAP + pw.max(sw).min(200.0)
+    } else if tile.id == "Stopwatch"
+        || tile.id == "Countdown"
+        || tile.id == "VirtualDesktops"
+        || tile.id == "Focus"
+    {
+        let pw = ctx.measure_text(&digit_template(&tile.primary), &font, p_sz, TextWeight::SemiBold);
+        let sw = ctx.measure_text(&digit_template(&tile.secondary), &font, s_sz, TextWeight::Normal);
+        let body = pw.max(sw).clamp(66.0, 150.0);
+        W_PAD + LEAD_SIZE + LEAD_GAP + body + 8.0 + TIMER_BTN * 2.0 + TIMER_BTN_GAP + 6.0
+    } else if tile.id == "Todos" {
+        let pw = ctx.measure_text(&digit_template(&tile.primary), &font, p_sz, TextWeight::SemiBold);
+        let sw = ctx.measure_text(&digit_template(&tile.secondary), &font, s_sz, TextWeight::Normal);
+        let body = pw.max(sw).clamp(64.0, 148.0);
+        W_PAD + LEAD_SIZE + LEAD_GAP + body + 36.0
+    } else if tile.id == "Crypto" {
+        let pw = ctx.measure_text(&digit_template(&tile.primary), &font, p_sz, TextWeight::SemiBold);
+        let sw = ctx.measure_text(&digit_template(&tile.secondary), &font, s_sz, TextWeight::Normal);
+        let body = pw.max(sw).clamp(68.0, 152.0);
+        W_PAD + LEAD_SIZE + LEAD_GAP + body + 48.0
+    } else if tile.id == "GitHubActivity" {
+        let pw = ctx.measure_text(&digit_template(&tile.primary), &font, p_sz, TextWeight::SemiBold);
+        let sw = ctx.measure_text(&digit_template(&tile.secondary), &font, s_sz, TextWeight::Normal);
+        let body = pw.max(sw).clamp(64.0, 148.0);
+        W_PAD + LEAD_SIZE + LEAD_GAP + body + 34.0
+    } else if tile.id == "CustomScript" {
+        let pw = ctx.measure_text(&digit_template(&tile.primary), &font, p_sz, TextWeight::SemiBold);
+        let sw = ctx.measure_text(&digit_template(&tile.secondary), &font, s_sz, TextWeight::Normal);
+        let body = pw.max(sw).clamp(68.0, 156.0);
+        W_PAD + LEAD_SIZE + LEAD_GAP + body + 6.0 + AI_BTN + 6.0
+    } else if tile.id == "Battery" {
+        let pw = ctx.measure_text(&digit_template(&tile.primary), &font, p_sz, TextWeight::SemiBold);
+        let sw = ctx.measure_text(&digit_template(&tile.secondary), &font, s_sz, TextWeight::Normal);
+        W_PAD * 2.0 + 28.0 + LEAD_GAP + pw.max(sw).min(196.0)
+    } else if tile.id == "AiLimits" || tile.id.starts_with("AiUsage") {
+        let pw = ctx.measure_text(&digit_template(&tile.primary), &font, p_sz, TextWeight::SemiBold);
+        let sw = ctx.measure_text(&digit_template(&tile.secondary), &font, s_sz, TextWeight::Normal);
+        let body = pw.max(sw).clamp(68.0, 152.0);
+        W_PAD + LEAD_SIZE + LEAD_GAP + body + 6.0 + AI_BTN + 6.0
+    } else if tile.id == "Audio" {
+        let pw = ctx.measure_text("100%", &font, p_sz, TextWeight::SemiBold);
+        let sw = ctx.measure_text(&digit_template(&tile.secondary), &font, s_sz, TextWeight::Normal);
+        let body = pw.max(sw).clamp(48.0, 120.0);
+        W_PAD + LEAD_SIZE + LEAD_GAP + body + 6.0 + AI_BTN + 6.0
+    } else if tile.id == "Microphone" || tile.id == "NightLight" || tile.id == "DoNotDisturb" {
+        let pw = ctx.measure_text(&digit_template(&tile.primary), &font, p_sz, TextWeight::SemiBold);
+        let sw = ctx.measure_text(&digit_template(&tile.secondary), &font, s_sz, TextWeight::Normal);
+        let body = pw.max(sw).clamp(56.0, 130.0);
+        W_PAD + LEAD_SIZE + LEAD_GAP + body + 36.0
+    } else if tile.id == "KeyboardLayout" {
+        let lw = ctx.measure_text(&tile.secondary, &font, p_sz, TextWeight::SemiBold);
+        let sw = ctx.measure_text("Layout · Scroll", &font, s_sz, TextWeight::Normal);
+        let body = lw.max(sw).clamp(52.0, 118.0);
+        W_PAD * 2.0 + 32.0 + LEAD_GAP + body
     } else {
         let p = display_primary(&tile.id, &tile.primary, glyph.is_some());
         let mut pw = ctx.measure_text(&digit_template(&p), &font, p_sz, TextWeight::SemiBold);
         if p.ends_with('%') {
             pw = pw.max(ctx.measure_text("100%", &font, p_sz, TextWeight::SemiBold));
         }
-        let mut sw = ctx.measure_text(&tile.secondary, &font, s_sz, TextWeight::Normal);
+        let mut sw = ctx.measure_text(&digit_template(&tile.secondary), &font, s_sz, TextWeight::Normal);
         if tile.id == "NetSpeed" {
             // Values hop between "7 KB/s", "978 B/s" and "12.4 MB/s" every second.
             pw = pw.max(ctx.measure_text("↓ 000.0 MB/s", &font, p_sz, TextWeight::SemiBold));
@@ -1986,7 +6744,7 @@ pub(super) fn measure_widget_width(
         } else {
             0.0
         };
-        W_PAD * 2.0 + lead + pw.max(sw).min(180.0)
+        W_PAD * 2.0 + lead + pw.max(sw).min(196.0)
     };
     (inner + 4.0).ceil().max(52.0)
 }
@@ -2094,6 +6852,36 @@ unsafe fn draw_two_lines(
 }
 
 #[allow(clippy::too_many_arguments)]
+unsafe fn draw_two_lines_tinted(
+    st: &mut DockState,
+    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    font: &str,
+    left: f32,
+    card: RectF,
+    tw: f32,
+    primary: &str,
+    secondary: &str,
+    fg: ColorRgba,
+    fg2: ColorRgba,
+) {
+    let fs = widget_font_scale(st.settings.size);
+    draw_two_lines_sized_colors(
+        st,
+        rt,
+        font,
+        left,
+        card,
+        tw,
+        primary,
+        secondary,
+        TextAlign::Leading,
+        PRIMARY_SIZE * fs,
+        fg,
+        fg2,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
 unsafe fn draw_two_lines_sized(
     st: &mut DockState,
     rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
@@ -2106,8 +6894,37 @@ unsafe fn draw_two_lines_sized(
     align: TextAlign,
     primary_size: f32,
 ) {
-    let fg = st.tokens.text_primary;
-    let fg2 = st.tokens.text_secondary;
+    draw_two_lines_sized_colors(
+        st,
+        rt,
+        font,
+        left,
+        card,
+        tw,
+        primary,
+        secondary,
+        align,
+        primary_size,
+        st.tokens.text_primary,
+        st.tokens.text_secondary,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_two_lines_sized_colors(
+    st: &mut DockState,
+    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    font: &str,
+    left: f32,
+    card: RectF,
+    tw: f32,
+    primary: &str,
+    secondary: &str,
+    align: TextAlign,
+    primary_size: f32,
+    fg: ColorRgba,
+    fg2: ColorRgba,
+) {
     let sec_size = SECONDARY_SIZE * widget_font_scale(st.settings.size);
     if secondary.is_empty() {
         draw_text(
@@ -2264,6 +7081,7 @@ unsafe fn paint_media_tile(
     media_active: bool,
     playing: bool,
     viz_active: bool,
+    progress: Option<f32>,
 ) {
     let font = st.tokens.interface_font.clone();
     let art = media_art_size(card);
@@ -2431,6 +7249,48 @@ unsafe fn paint_media_tile(
         artist,
         TextAlign::Leading,
     );
+    if media_active && playing {
+        if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(st.tokens.success), None) {
+            rt.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F {
+                        x: art_rect.right() - 2.0,
+                        y: art_rect.bottom() - 2.0,
+                    },
+                    radiusX: 3.0,
+                    radiusY: 3.0,
+                },
+                &br,
+            );
+        }
+    }
+    if media_active {
+        if let Some(f) = progress {
+            let fv = f.clamp(0.0, 1.0);
+            let bar_w = (text_right - text_left).max(20.0);
+            let by = card.bottom() - 4.0;
+            if let Ok(br) = rt.CreateSolidColorBrush(
+                &d2d_color(st.tokens.text_secondary.with_alpha(0.18)),
+                None,
+            ) {
+                let tr = D2D1_ROUNDED_RECT {
+                    rect: d2d_rect(text_left, by, bar_w, 2.0),
+                    radiusX: 1.0,
+                    radiusY: 1.0,
+                };
+                rt.FillRoundedRectangle(&tr, &br);
+                if fv > 0.005 {
+                    br.SetColor(&d2d_color(st.tokens.accent));
+                    let fr = D2D1_ROUNDED_RECT {
+                        rect: d2d_rect(text_left, by, (bar_w * fv).max(2.0), 2.0),
+                        radiusX: 1.0,
+                        radiusY: 1.0,
+                    };
+                    rt.FillRoundedRectangle(&fr, &br);
+                }
+            }
+        }
+    }
 }
 
 /// `a` then `b` (Direct2D row-vector convention).
@@ -2581,6 +7441,7 @@ unsafe fn paint_widget_vertical(
     progress: Option<f32>,
     glyph: Option<GlyphKind>,
     columns: &[WidgetColumn],
+    visual: &WidgetVisual,
 ) {
     let fg = st.tokens.text_primary;
     let fg2 = st.tokens.text_secondary;
@@ -2644,6 +7505,51 @@ unsafe fn paint_widget_vertical(
                 GlyphKind::Music,
                 st.tokens.accent,
             );
+        }
+        if let WidgetVisual::Media {
+            active,
+            playing,
+            progress: mprog,
+            ..
+        } = visual
+        {
+            if *active {
+                draw_state_dot(
+                    rt,
+                    card,
+                    if *playing {
+                        st.tokens.success
+                    } else {
+                        st.tokens.warning
+                    },
+                );
+            }
+            if let Some(f) = mprog {
+                let fv = f.clamp(0.0, 1.0);
+                let bx = art.x + 3.0;
+                let bw = (art.width - 6.0).max(8.0);
+                let by = art.bottom() - 4.0;
+                if let Ok(br) = rt.CreateSolidColorBrush(
+                    &d2d_color(ColorRgba::new(0.0, 0.0, 0.0, 0.35)),
+                    None,
+                ) {
+                    let tr = D2D1_ROUNDED_RECT {
+                        rect: d2d_rect(bx, by, bw, 2.5),
+                        radiusX: 1.25,
+                        radiusY: 1.25,
+                    };
+                    rt.FillRoundedRectangle(&tr, &br);
+                    if fv > 0.01 {
+                        br.SetColor(&d2d_color(st.tokens.accent));
+                        let fr = D2D1_ROUNDED_RECT {
+                            rect: d2d_rect(bx, by, (bw * fv).max(2.5), 2.5),
+                            radiusX: 1.25,
+                            radiusY: 1.25,
+                        };
+                        rt.FillRoundedRectangle(&fr, &br);
+                    }
+                }
+            }
         }
         return;
     }
@@ -2733,6 +7639,1319 @@ unsafe fn paint_widget_vertical(
             y += V_ROW;
         }
         return;
+    }
+
+    match visual {
+        WidgetVisual::SunriseSunset {
+            arc_progress,
+            is_daytime,
+            next_time,
+            ..
+        } => {
+            draw_solar_arc(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(card.x + 4.0, card.y + 4.0, (card.width - 8.0).max(12.0), 22.0),
+                *arc_progress,
+                *is_daytime,
+                fg2,
+                st.tokens.warning,
+                st.tokens.accent,
+                true,
+            );
+            draw_text(
+                &mut st.ctx,
+                rt,
+                next_time,
+                text_rect(card.y + 27.0, 15.0),
+                font,
+                9.5,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                fg,
+            );
+            return;
+        }
+        WidgetVisual::DayProgress {
+            day_frac,
+            pct_label,
+            left_short,
+            ..
+        } => {
+            let ring_r = 10.5;
+            let cy = card.y + 16.0;
+            draw_ring_meter(
+                &st.ctx.d2d_factory,
+                rt,
+                cx,
+                cy,
+                ring_r,
+                2.2,
+                *day_frac,
+                fg2.with_alpha(0.22),
+                st.tokens.accent,
+            );
+            draw_text(
+                &mut st.ctx,
+                rt,
+                pct_label,
+                RectF::new(cx - ring_r, cy - ring_r, ring_r * 2.0, ring_r * 2.0),
+                font,
+                8.0,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                fg,
+            );
+            draw_text(
+                &mut st.ctx,
+                rt,
+                left_short,
+                text_rect(card.y + 29.0, 15.0),
+                font,
+                9.0,
+                TextWeight::Normal,
+                TextAlign::Center,
+                fg2,
+            );
+            return;
+        }
+        WidgetVisual::Stopwatch {
+            running,
+            elapsed_sec,
+            sweep_frac,
+            short_time,
+            ..
+        } => {
+            let lead = 22.0;
+            let top = card.y + 5.0;
+            let cy = top + lead * 0.5;
+            let col = stopwatch_ring_color(&st.tokens, *running, *elapsed_sec);
+            draw_ring_meter(
+                &st.ctx.d2d_factory,
+                rt,
+                cx,
+                cy,
+                lead * 0.5 - 1.5,
+                2.4,
+                if *elapsed_sec > 0 {
+                    (*sweep_frac).max(0.03)
+                } else {
+                    0.0
+                },
+                fg2.with_alpha(0.22),
+                col,
+            );
+            draw_glyph(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(cx - 5.5, cy - 5.5, 11.0, 11.0),
+                GlyphKind::Timer,
+                fg,
+            );
+            draw_text(
+                &mut st.ctx,
+                rt,
+                short_time,
+                text_rect(top + lead + 2.0, 15.0),
+                font,
+                9.5,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                fg,
+            );
+            return;
+        }
+        WidgetVisual::Countdown {
+            running,
+            finished,
+            remaining_sec,
+            total_sec,
+            remaining_frac,
+            short_time,
+            ..
+        } => {
+            let lead = 22.0;
+            let top = card.y + 5.0;
+            let cy = top + lead * 0.5;
+            let col = countdown_ring_color(
+                &st.tokens,
+                *running,
+                *finished,
+                *remaining_sec,
+                *total_sec,
+                *remaining_frac,
+            );
+            draw_ring_meter(
+                &st.ctx.d2d_factory,
+                rt,
+                cx,
+                cy,
+                lead * 0.5 - 1.5,
+                2.4,
+                if *finished { 1.0 } else { *remaining_frac },
+                fg2.with_alpha(0.22),
+                col,
+            );
+            draw_glyph(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(cx - 5.5, cy - 5.5, 11.0, 11.0),
+                GlyphKind::Hourglass,
+                if *finished { st.tokens.danger } else { fg },
+            );
+            draw_text(
+                &mut st.ctx,
+                rt,
+                short_time,
+                text_rect(top + lead + 2.0, 15.0),
+                font,
+                9.5,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                if *finished { st.tokens.danger } else { fg },
+            );
+            return;
+        }
+        WidgetVisual::TopCpu { pct, .. } => {
+            let lead = 22.0;
+            let top = card.y + 5.0;
+            let cy = top + lead * 0.5;
+            let frac = (*pct / 100.0).clamp(0.0, 1.0);
+            let col = load_color(&st.tokens, frac, "TopCpu");
+            draw_ring_meter(
+                &st.ctx.d2d_factory,
+                rt,
+                cx,
+                cy,
+                lead * 0.5 - 1.5,
+                2.4,
+                frac,
+                fg2.with_alpha(0.22),
+                col,
+            );
+            draw_glyph(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(cx - 5.5, cy - 5.5, 11.0, 11.0),
+                GlyphKind::Cpu,
+                fg,
+            );
+            draw_text(
+                &mut st.ctx,
+                rt,
+                &format!("{:.0}%", pct.clamp(0.0, 100.0)),
+                text_rect(top + lead + 2.0, 15.0),
+                font,
+                9.5,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                fg,
+            );
+            return;
+        }
+        WidgetVisual::TopRam {
+            frac, compact_val, ..
+        } => {
+            let lead = 22.0;
+            let top = card.y + 5.0;
+            let cy = top + lead * 0.5;
+            let col = load_color(&st.tokens, *frac, "TopRam");
+            draw_ring_meter(
+                &st.ctx.d2d_factory,
+                rt,
+                cx,
+                cy,
+                lead * 0.5 - 1.5,
+                2.4,
+                *frac,
+                fg2.with_alpha(0.22),
+                col,
+            );
+            draw_glyph(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(cx - 5.5, cy - 5.5, 11.0, 11.0),
+                GlyphKind::Memory,
+                fg,
+            );
+            draw_text(
+                &mut st.ctx,
+                rt,
+                compact_val,
+                text_rect(top + lead + 2.0, 15.0),
+                font,
+                9.5,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                fg,
+            );
+            return;
+        }
+        WidgetVisual::Brightness { pct, .. } => {
+            let lead = 22.0;
+            let top = card.y + 5.0;
+            let cy = top + lead * 0.5;
+            draw_ring_meter(
+                &st.ctx.d2d_factory,
+                rt,
+                cx,
+                cy,
+                lead * 0.5 - 1.5,
+                2.4,
+                *pct as f32 / 100.0,
+                fg2.with_alpha(0.22),
+                st.tokens.warning,
+            );
+            draw_glyph(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(cx - 5.5, cy - 5.5, 11.0, 11.0),
+                GlyphKind::Weather,
+                fg,
+            );
+            draw_text(
+                &mut st.ctx,
+                rt,
+                &format!("{pct}%"),
+                text_rect(top + lead + 2.0, 15.0),
+                font,
+                9.5,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                fg,
+            );
+            return;
+        }
+        WidgetVisual::NetSpeed {
+            down_compact,
+            up_compact,
+            down_active,
+            up_active,
+            ..
+        } => {
+            draw_glyph(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(cx - 6.5, card.y + 4.0, 13.0, 13.0),
+                GlyphKind::Network,
+                if *down_active || *up_active {
+                    st.tokens.accent
+                } else {
+                    fg
+                },
+            );
+            draw_text(
+                &mut st.ctx,
+                rt,
+                &format!("↓{down_compact}"),
+                text_rect(card.y + 18.0, 13.0),
+                font,
+                8.5,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                if *down_active { st.tokens.accent } else { fg },
+            );
+            draw_text(
+                &mut st.ctx,
+                rt,
+                &format!("↑{up_compact}"),
+                text_rect(card.y + 31.0, 13.0),
+                font,
+                8.5,
+                TextWeight::Normal,
+                TextAlign::Center,
+                if *up_active { st.tokens.success } else { fg2 },
+            );
+            return;
+        }
+        WidgetVisual::Battery {
+            pct,
+            charging,
+            energy_saver,
+            ..
+        } => {
+            let col = battery_color(&st.tokens, *pct, *charging, *energy_saver);
+            let gw = (card.width - 10.0).clamp(20.0, 26.0);
+            draw_battery_gauge(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(cx - gw * 0.5, card.y + 9.0, gw, 12.0),
+                *pct,
+                *charging,
+                fg,
+                col,
+            );
+            let lbl = pct.map(|p| format!("{p}%")).unwrap_or_else(|| "AC".into());
+            draw_text(
+                &mut st.ctx,
+                rt,
+                &lbl,
+                text_rect(card.y + 26.0, 15.0),
+                font,
+                9.5,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                fg,
+            );
+            return;
+        }
+        WidgetVisual::Storage {
+            used_frac,
+            free_compact,
+            ..
+        } => {
+            let lead = 22.0;
+            let top = card.y + 5.0;
+            let cy = top + lead * 0.5;
+            let col = load_color(&st.tokens, *used_frac, "Storage");
+            draw_ring_meter(
+                &st.ctx.d2d_factory,
+                rt,
+                cx,
+                cy,
+                lead * 0.5 - 1.5,
+                2.4,
+                *used_frac,
+                fg2.with_alpha(0.22),
+                col,
+            );
+            draw_glyph(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(cx - 5.5, cy - 5.5, 11.0, 11.0),
+                GlyphKind::Disk,
+                fg,
+            );
+            draw_text(
+                &mut st.ctx,
+                rt,
+                free_compact,
+                text_rect(top + lead + 2.0, 15.0),
+                font,
+                9.5,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                fg,
+            );
+            return;
+        }
+        WidgetVisual::UsbEject {
+            count,
+            first_letter,
+            ..
+        } => {
+            let active = *count > 0;
+            let col = if active { st.tokens.accent } else { fg2 };
+            draw_glyph(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(cx - 7.5, card.y + 7.0, 15.0, 15.0),
+                GlyphKind::Eject,
+                col,
+            );
+            let lbl = if *count > 1 {
+                format!("{count}")
+            } else if active {
+                first_letter.clone()
+            } else {
+                "USB".into()
+            };
+            draw_text(
+                &mut st.ctx,
+                rt,
+                &lbl,
+                text_rect(card.y + 26.0, 15.0),
+                font,
+                9.0,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                if active { fg } else { fg2 },
+            );
+            return;
+        }
+        WidgetVisual::OnScreenKeyboard { open, .. } => {
+            draw_glyph(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(cx - 8.5, card.y + 7.0, 17.0, 17.0),
+                GlyphKind::Keyboard,
+                if *open { st.tokens.accent } else { fg },
+            );
+            draw_text(
+                &mut st.ctx,
+                rt,
+                if *open { "Open" } else { "OSK" },
+                text_rect(card.y + 27.0, 14.0),
+                font,
+                9.0,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                if *open { st.tokens.accent } else { fg2 },
+            );
+            return;
+        }
+        WidgetVisual::Notifications { dnd_on, .. } => {
+            draw_glyph(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(cx - 8.5, card.y + 7.0, 17.0, 17.0),
+                GlyphKind::Bell,
+                if *dnd_on { st.tokens.warning } else { fg },
+            );
+            draw_text(
+                &mut st.ctx,
+                rt,
+                if *dnd_on { "DND" } else { "Alerts" },
+                text_rect(card.y + 27.0, 14.0),
+                font,
+                9.0,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                if *dnd_on { st.tokens.warning } else { fg2 },
+            );
+            return;
+        }
+        WidgetVisual::VirtualDesktops { index, count, .. } => {
+            draw_glyph(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(cx - 7.5, card.y + 5.0, 15.0, 15.0),
+                GlyphKind::TaskView,
+                st.tokens.accent,
+            );
+            draw_text(
+                &mut st.ctx,
+                rt,
+                &format!("{index}/{count}"),
+                text_rect(card.y + 22.0, 14.0),
+                font,
+                9.5,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                fg,
+            );
+            draw_desktop_dots(
+                rt,
+                cx,
+                card.y + 40.0,
+                *index,
+                *count,
+                st.tokens.accent,
+                fg2,
+            );
+            return;
+        }
+        WidgetVisual::PowerMenu { .. } => {
+            draw_glyph(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(cx - 8.0, card.y + 7.0, 16.0, 16.0),
+                GlyphKind::Power,
+                fg,
+            );
+            draw_text(
+                &mut st.ctx,
+                rt,
+                "Power",
+                text_rect(card.y + 27.0, 14.0),
+                font,
+                9.0,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                fg2,
+            );
+            return;
+        }
+        WidgetVisual::AiLimits {
+            peak_pct,
+            active_count,
+            ..
+        } => {
+            let lead = 22.0;
+            let top = card.y + 5.0;
+            let cy = top + lead * 0.5;
+            let col = ai_ring_color(
+                &st.tokens,
+                st.tokens.accent,
+                *active_count > 0,
+                *peak_pct,
+            );
+            draw_ring_meter(
+                &st.ctx.d2d_factory,
+                rt,
+                cx,
+                cy,
+                lead * 0.5 - 1.5,
+                2.4,
+                if *active_count > 0 {
+                    (*peak_pct / 100.0).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                },
+                fg2.with_alpha(0.22),
+                col,
+            );
+            draw_glyph(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(cx - 5.5, cy - 5.5, 11.0, 11.0),
+                GlyphKind::Spark,
+                fg,
+            );
+            let lbl = if *active_count > 0 {
+                format!("{peak_pct:.0}%")
+            } else {
+                "AI".into()
+            };
+            draw_text(
+                &mut st.ctx,
+                rt,
+                &lbl,
+                text_rect(top + lead + 2.0, 15.0),
+                font,
+                10.0,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                fg,
+            );
+            return;
+        }
+        WidgetVisual::AiQuota {
+            code,
+            brand,
+            configured,
+            pct,
+            ..
+        } => {
+            let lead = 22.0;
+            let top = card.y + 5.0;
+            let cy = top + lead * 0.5;
+            let col = ai_ring_color(&st.tokens, *brand, *configured, *pct);
+            draw_ring_meter(
+                &st.ctx.d2d_factory,
+                rt,
+                cx,
+                cy,
+                lead * 0.5 - 1.5,
+                2.4,
+                if *configured {
+                    (*pct / 100.0).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                },
+                fg2.with_alpha(0.22),
+                col,
+            );
+            draw_text(
+                &mut st.ctx,
+                rt,
+                code,
+                RectF::new(cx - 9.0, cy - 5.5, 18.0, 11.0),
+                font,
+                7.5,
+                TextWeight::Bold,
+                TextAlign::Center,
+                if *configured { *brand } else { fg2 },
+            );
+            let lbl = if *configured {
+                format!("{pct:.0}%")
+            } else {
+                "—".into()
+            };
+            draw_text(
+                &mut st.ctx,
+                rt,
+                &lbl,
+                text_rect(top + lead + 2.0, 15.0),
+                font,
+                10.0,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                if *configured { fg } else { fg2 },
+            );
+            return;
+        }
+        WidgetVisual::Audio {
+            volume,
+            muted,
+            mic_muted,
+            ..
+        } => {
+            let lead = 22.0;
+            let top = card.y + 5.0;
+            let cy = top + lead * 0.5;
+            let col = if *muted {
+                st.tokens.danger
+            } else {
+                st.tokens.accent
+            };
+            draw_ring_meter(
+                &st.ctx.d2d_factory,
+                rt,
+                cx,
+                cy,
+                lead * 0.5 - 1.5,
+                2.4,
+                if *muted { 0.0 } else { *volume },
+                fg2.with_alpha(0.22),
+                col,
+            );
+            draw_glyph(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(cx - 5.5, cy - 5.5, 11.0, 11.0),
+                if *muted {
+                    GlyphKind::Muted
+                } else {
+                    GlyphKind::Speaker
+                },
+                if *muted { st.tokens.danger } else { fg },
+            );
+            let lbl = if *muted {
+                "Mute".into()
+            } else {
+                format!("{:.0}%", (volume * 100.0).round())
+            };
+            draw_text(
+                &mut st.ctx,
+                rt,
+                &lbl,
+                text_rect(top + lead + 2.0, 15.0),
+                font,
+                10.0,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                if *muted { st.tokens.danger } else { fg },
+            );
+            if *mic_muted {
+                draw_state_dot(rt, card, st.tokens.warning);
+            }
+            return;
+        }
+        WidgetVisual::Microphone { muted, .. } => {
+            let col = if *muted {
+                st.tokens.danger
+            } else {
+                st.tokens.success
+            };
+            draw_glyph(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(cx - 8.0, card.y + 7.0, 16.0, 16.0),
+                if *muted {
+                    GlyphKind::MicOff
+                } else {
+                    GlyphKind::Mic
+                },
+                col,
+            );
+            draw_text(
+                &mut st.ctx,
+                rt,
+                if *muted { "Mute" } else { "Live" },
+                text_rect(card.y + 27.0, 14.0),
+                font,
+                9.5,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                col,
+            );
+            return;
+        }
+        WidgetVisual::QuickSettings {
+            night_light_on,
+            dnd_on,
+            master_muted,
+            ..
+        } => {
+            let active = *night_light_on || *dnd_on || *master_muted;
+            draw_glyph(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(cx - 8.0, card.y + 7.0, 16.0, 16.0),
+                GlyphKind::Wifi,
+                if active { st.tokens.accent } else { fg },
+            );
+            draw_text(
+                &mut st.ctx,
+                rt,
+                "Quick",
+                text_rect(card.y + 27.0, 14.0),
+                font,
+                9.5,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                fg2,
+            );
+            return;
+        }
+        WidgetVisual::NightLight { enabled, .. } => {
+            let col = if *enabled { st.tokens.warning } else { fg2 };
+            draw_glyph(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(cx - 8.0, card.y + 7.0, 16.0, 16.0),
+                if *enabled {
+                    GlyphKind::NightLight
+                } else {
+                    GlyphKind::Weather
+                },
+                col,
+            );
+            draw_text(
+                &mut st.ctx,
+                rt,
+                if *enabled { "Night" } else { "Off" },
+                text_rect(card.y + 27.0, 14.0),
+                font,
+                9.5,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                col,
+            );
+            return;
+        }
+        WidgetVisual::DoNotDisturb { enabled, .. } => {
+            let col = if *enabled { st.tokens.accent } else { fg2 };
+            draw_dnd_glyph(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(cx - 8.0, card.y + 7.0, 16.0, 16.0),
+                *enabled,
+                col,
+            );
+            draw_text(
+                &mut st.ctx,
+                rt,
+                if *enabled { "DND" } else { "Alerts" },
+                text_rect(card.y + 27.0, 14.0),
+                font,
+                9.5,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                col,
+            );
+            return;
+        }
+        WidgetVisual::KeyboardLayout { code, .. } => {
+            let kw = (card.width - 10.0).clamp(24.0, 36.0);
+            let kx = cx - kw * 0.5;
+            let ky = card.y + (card.height - 20.0) * 0.5;
+            if let Ok(br) =
+                rt.CreateSolidColorBrush(&d2d_color(st.tokens.accent.with_alpha(0.18)), None)
+            {
+                let rr = D2D1_ROUNDED_RECT {
+                    rect: d2d_rect(kx, ky, kw, 20.0),
+                    radiusX: 4.5,
+                    radiusY: 4.5,
+                };
+                rt.FillRoundedRectangle(&rr, &br);
+                br.SetColor(&d2d_color(st.tokens.accent.with_alpha(0.75)));
+                rt.DrawRoundedRectangle(&rr, &br, 1.1, None);
+            }
+            draw_text(
+                &mut st.ctx,
+                rt,
+                code,
+                RectF::new(kx, ky, kw, 20.0),
+                font,
+                9.5,
+                TextWeight::Bold,
+                TextAlign::Center,
+                fg,
+            );
+            return;
+        }
+        WidgetVisual::Focus {
+            running,
+            is_break,
+            progress: fprog,
+            short_time,
+            ..
+        } => {
+            let lead = 22.0;
+            let top = card.y + 5.0;
+            let cy = top + lead * 0.5;
+            let col = if *is_break {
+                st.tokens.success
+            } else if *running {
+                st.tokens.accent
+            } else if *fprog > 0.01 {
+                st.tokens.warning
+            } else {
+                fg2
+            };
+            draw_ring_meter(
+                &st.ctx.d2d_factory,
+                rt,
+                cx,
+                cy,
+                lead * 0.5 - 1.5,
+                2.4,
+                *fprog,
+                fg2.with_alpha(0.22),
+                col,
+            );
+            draw_glyph(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(cx - 5.0, cy - 5.0, 10.0, 10.0),
+                GlyphKind::Focus,
+                col,
+            );
+            draw_text(
+                &mut st.ctx,
+                rt,
+                short_time,
+                text_rect(top + lead + 2.0, 15.0),
+                font,
+                9.5,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                fg,
+            );
+            return;
+        }
+        WidgetVisual::ScreenTime {
+            daily_frac,
+            compact_total,
+            ..
+        } => {
+            let lead = 22.0;
+            let top = card.y + 5.0;
+            let cy = top + lead * 0.5;
+            draw_ring_meter(
+                &st.ctx.d2d_factory,
+                rt,
+                cx,
+                cy,
+                lead * 0.5 - 1.5,
+                2.4,
+                *daily_frac,
+                fg2.with_alpha(0.22),
+                st.tokens.accent,
+            );
+            draw_glyph(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(cx - 5.0, cy - 5.0, 10.0, 10.0),
+                GlyphKind::Clock,
+                fg,
+            );
+            draw_text(
+                &mut st.ctx,
+                rt,
+                compact_total,
+                text_rect(top + lead + 2.0, 15.0),
+                font,
+                9.5,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                fg,
+            );
+            return;
+        }
+        WidgetVisual::Todos { open, total, frac, .. } => {
+            let lead = 22.0;
+            let top = card.y + 5.0;
+            let cy = top + lead * 0.5;
+            let all_done = *total > 0 && *open == 0;
+            let col = if all_done {
+                st.tokens.success
+            } else {
+                st.tokens.accent
+            };
+            draw_ring_meter(
+                &st.ctx.d2d_factory,
+                rt,
+                cx,
+                cy,
+                lead * 0.5 - 1.5,
+                2.4,
+                *frac,
+                fg2.with_alpha(0.22),
+                col,
+            );
+            draw_glyph(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(cx - 5.0, cy - 5.0, 10.0, 10.0),
+                GlyphKind::Check,
+                col,
+            );
+            let lbl = if all_done {
+                "Done".into()
+            } else {
+                format!("{open} todo")
+            };
+            draw_text(
+                &mut st.ctx,
+                rt,
+                &lbl,
+                text_rect(top + lead + 2.0, 15.0),
+                font,
+                9.5,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                fg,
+            );
+            return;
+        }
+        WidgetVisual::Notes { count, .. } => {
+            draw_glyph(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(cx - 8.0, card.y + 7.0, 16.0, 16.0),
+                GlyphKind::Note,
+                st.tokens.warning,
+            );
+            draw_text(
+                &mut st.ctx,
+                rt,
+                &if *count > 0 {
+                    format!("{count} notes")
+                } else {
+                    "Notes".into()
+                },
+                text_rect(card.y + 27.0, 14.0),
+                font,
+                9.5,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                fg2,
+            );
+            return;
+        }
+        WidgetVisual::Calendar {
+            happening_now,
+            soon,
+            day_num,
+            ..
+        } => {
+            let bw = 24.0;
+            let bh = 24.0;
+            let hcol = if *happening_now {
+                st.tokens.success
+            } else if *soon {
+                st.tokens.warning
+            } else {
+                st.tokens.danger
+            };
+            draw_calendar_badge(
+                st,
+                rt,
+                font,
+                RectF::new(cx - bw * 0.5, card.y + (card.height - bh) * 0.5, bw, bh),
+                *day_num,
+                hcol,
+            );
+            return;
+        }
+        WidgetVisual::RecentFiles { .. } => {
+            draw_glyph(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(cx - 8.0, card.y + 7.0, 16.0, 16.0),
+                GlyphKind::Folder,
+                st.tokens.accent,
+            );
+            draw_text(
+                &mut st.ctx,
+                rt,
+                "Recent",
+                text_rect(card.y + 27.0, 14.0),
+                font,
+                9.5,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                fg2,
+            );
+            return;
+        }
+        WidgetVisual::ActiveWindow {
+            monogram,
+            is_desktop,
+            ..
+        } => {
+            if *is_desktop {
+                draw_glyph(
+                    &st.ctx.d2d_factory,
+                    rt,
+                    RectF::new(cx - 8.0, card.y + 7.0, 16.0, 16.0),
+                    GlyphKind::ShowDesktop,
+                    fg2,
+                );
+            } else {
+                draw_text(
+                    &mut st.ctx,
+                    rt,
+                    monogram,
+                    card,
+                    font,
+                    10.5,
+                    TextWeight::Bold,
+                    TextAlign::Center,
+                    st.tokens.accent,
+                );
+            }
+            return;
+        }
+        WidgetVisual::ClipboardQuick { has_text, .. } => {
+            draw_glyph(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(cx - 8.0, card.y + 7.0, 16.0, 16.0),
+                GlyphKind::Clipboard,
+                if *has_text { st.tokens.accent } else { fg2 },
+            );
+            draw_text(
+                &mut st.ctx,
+                rt,
+                "Clip",
+                text_rect(card.y + 27.0, 14.0),
+                font,
+                9.5,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                fg2,
+            );
+            return;
+        }
+        WidgetVisual::Screenshot { .. } => {
+            draw_glyph(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(cx - 8.0, card.y + 7.0, 16.0, 16.0),
+                GlyphKind::Camera,
+                fg,
+            );
+            draw_text(
+                &mut st.ctx,
+                rt,
+                "Snip",
+                text_rect(card.y + 27.0, 14.0),
+                font,
+                9.5,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                fg2,
+            );
+            return;
+        }
+        WidgetVisual::PowerToys {
+            installed,
+            awake_on,
+            ..
+        } => {
+            draw_glyph(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(cx - 8.0, card.y + 7.0, 16.0, 16.0),
+                GlyphKind::Focus,
+                if *awake_on {
+                    st.tokens.success
+                } else if *installed {
+                    st.tokens.accent
+                } else {
+                    fg2
+                },
+            );
+            draw_text(
+                &mut st.ctx,
+                rt,
+                if *awake_on { "Awake" } else { "PT Hub" },
+                text_rect(card.y + 27.0, 14.0),
+                font,
+                9.0,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                if *awake_on { st.tokens.success } else { fg2 },
+            );
+            if *awake_on {
+                draw_state_dot(rt, card, st.tokens.success);
+            }
+            return;
+        }
+        WidgetVisual::Crypto {
+            sym,
+            price_short,
+            change_pct,
+            has_data,
+            ..
+        } => {
+            let col = if !has_data {
+                st.tokens.warning
+            } else if *change_pct >= 0.0 {
+                st.tokens.success
+            } else {
+                st.tokens.danger
+            };
+            draw_text(
+                &mut st.ctx,
+                rt,
+                sym,
+                text_rect(card.y + 6.0, 14.0),
+                font,
+                9.5,
+                TextWeight::Bold,
+                TextAlign::Center,
+                fg,
+            );
+            draw_text(
+                &mut st.ctx,
+                rt,
+                price_short,
+                text_rect(card.y + 24.0, 14.0),
+                font,
+                9.0,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                col,
+            );
+            return;
+        }
+        WidgetVisual::Currency {
+            from,
+            converted_short,
+            has_rate,
+            ..
+        } => {
+            draw_text(
+                &mut st.ctx,
+                rt,
+                from,
+                text_rect(card.y + 6.0, 14.0),
+                font,
+                9.5,
+                TextWeight::Bold,
+                TextAlign::Center,
+                st.tokens.accent,
+            );
+            draw_text(
+                &mut st.ctx,
+                rt,
+                converted_short,
+                text_rect(card.y + 24.0, 14.0),
+                font,
+                9.0,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                if *has_rate { fg } else { fg2 },
+            );
+            return;
+        }
+        WidgetVisual::GitHubActivity {
+            connected,
+            push_count,
+            ..
+        } => {
+            let col = if *push_count > 0 {
+                st.tokens.success
+            } else if *connected {
+                st.tokens.accent
+            } else {
+                fg2
+            };
+            draw_glyph(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(cx - 8.0, card.y + 7.0, 16.0, 16.0),
+                GlyphKind::Chart,
+                col,
+            );
+            draw_text(
+                &mut st.ctx,
+                rt,
+                &if *push_count > 0 {
+                    format!("{push_count}P")
+                } else {
+                    "GH".into()
+                },
+                text_rect(card.y + 27.0, 14.0),
+                font,
+                9.5,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                col,
+            );
+            return;
+        }
+        WidgetVisual::ColorPicker { swatch, .. } => {
+            draw_glyph(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(cx - 8.0, card.y + 7.0, 16.0, 16.0),
+                GlyphKind::Eyedropper,
+                swatch.unwrap_or(st.tokens.accent),
+            );
+            draw_text(
+                &mut st.ctx,
+                rt,
+                "#HEX",
+                text_rect(card.y + 27.0, 14.0),
+                font,
+                9.0,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                fg2,
+            );
+            return;
+        }
+        WidgetVisual::CustomScript {
+            accent,
+            has_error,
+            progress: cprog,
+            ..
+        } => {
+            let col = if *has_error {
+                st.tokens.danger
+            } else {
+                accent.unwrap_or(st.tokens.accent)
+            };
+            if let Some(f) = cprog {
+                let lead = 22.0;
+                let cy = card.y + 5.0 + lead * 0.5;
+                draw_ring_meter(
+                    &st.ctx.d2d_factory,
+                    rt,
+                    cx,
+                    cy,
+                    lead * 0.5 - 1.5,
+                    2.4,
+                    f.clamp(0.0, 1.0),
+                    fg2.with_alpha(0.22),
+                    col,
+                );
+                draw_glyph(
+                    &st.ctx.d2d_factory,
+                    rt,
+                    RectF::new(cx - 5.0, cy - 5.0, 10.0, 10.0),
+                    GlyphKind::Spark,
+                    col,
+                );
+            } else {
+                draw_glyph(
+                    &st.ctx.d2d_factory,
+                    rt,
+                    RectF::new(cx - 8.0, card.y + 7.0, 16.0, 16.0),
+                    GlyphKind::Spark,
+                    col,
+                );
+            }
+            draw_text(
+                &mut st.ctx,
+                rt,
+                "CLI",
+                text_rect(card.y + 27.0, 14.0),
+                font,
+                9.5,
+                TextWeight::SemiBold,
+                TextAlign::Center,
+                fg2,
+            );
+            return;
+        }
+        WidgetVisual::Media { .. } | WidgetVisual::SystemStats { .. } | WidgetVisual::BluetoothBattery { .. } | WidgetVisual::None => {}
     }
 
     let p = display_primary(id, primary, glyph.is_some());

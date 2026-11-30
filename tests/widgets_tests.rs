@@ -1,14 +1,19 @@
 use bettertaskbar::config::{AppSettings, EasingStyle};
+use bettertaskbar::hardware::processes::{format_ram_compact, format_ram_mb};
+use bettertaskbar::hardware::stats::{format_bytes_total, format_net_speed_compact, StorageDriveInfo};
+use bettertaskbar::hardware::usb::RemovableDrive;
 use bettertaskbar::hardware::{
     AiProviderId, AiUsageService, HardwareSnapshot, MarketSnapshot, TopProcessStats,
 };
 use bettertaskbar::media::{MediaSnapshot, VisualizerSnapshot};
+use bettertaskbar::productivity::sunrise::{compute_solar_snapshot, format_duration_hm};
 use bettertaskbar::productivity::ScreenTimeTracker;
 use bettertaskbar::render::animation::{ease, SpringScalar, TweenScalar};
 use bettertaskbar::widgets::focus::{CountdownState, FocusPhase, FocusTimerState, StopwatchState};
 use bettertaskbar::widgets::{
-    find_descriptor, format_widget_tile, WidgetDataContext, WIDGET_CATALOG,
+    find_descriptor, format_widget_tile, DayProgressSnapshot, WidgetDataContext, WIDGET_CATALOG,
 };
+use chrono::{Local, TimeZone};
 
 #[test]
 fn widget_catalog_contains_all_expected_widgets() {
@@ -147,4 +152,635 @@ fn widget_formatters_and_animations_work() {
     assert!(!tw.active);
     assert!((tw.current - 1.0).abs() < 0.001);
     assert!((ease(EasingStyle::Linear, 0.5) - 0.5).abs() < 0.001);
+
+    // Rich tile formatting for SunriseSunset, DayProgress, Stopwatch, Countdown
+    let sun_tile = format_widget_tile("SunriseSunset", &ctx);
+    assert!(sun_tile.primary.contains('↑') && sun_tile.primary.contains('↓'));
+    assert!(sun_tile.progress_frac.is_some());
+
+    let day_tile = format_widget_tile("DayProgress", &ctx);
+    assert!(day_tile.primary.contains("left"));
+    assert!(day_tile.secondary.contains("W ") && day_tile.secondary.contains("Y "));
+    assert!(day_tile.progress_frac.is_some());
+
+    let sw_tile = format_widget_tile("Stopwatch", &ctx);
+    assert_eq!(sw_tile.primary, "00:00");
+    assert_eq!(sw_tile.secondary, "Stopwatch");
+
+    let cd_tile = format_widget_tile("Countdown", &ctx);
+    assert_eq!(cd_tile.primary, "05:00");
+    assert_eq!(cd_tile.secondary, "Timer · 5m");
+}
+
+#[test]
+fn solar_day_progress_stopwatch_and_countdown_helpers_work() {
+    assert_eq!(format_duration_hm(42), "42m");
+    assert_eq!(format_duration_hm(134), "2h 14m");
+
+    let mid = compute_solar_snapshot(41.0082, 28.9784, 172, 3.0, 13.0);
+    assert!(mid.is_daytime);
+    assert!(mid.next_is_sunset);
+    assert!(mid.arc_progress > 0.2 && mid.arc_progress < 0.8);
+    assert!(mid.daylight_hours > 13.0);
+    assert!(mid.civil_dawn_hours.is_some() && mid.civil_dusk_hours.is_some());
+
+    let night = compute_solar_snapshot(41.0082, 28.9784, 172, 3.0, 2.0);
+    assert!(!night.is_daytime);
+    assert!(!night.next_is_sunset);
+
+    let leap_dt = Local.with_ymd_and_hms(2024, 6, 15, 12, 0, 0).unwrap();
+    let dp = DayProgressSnapshot::from_local(leap_dt);
+    assert_eq!(dp.elapsed_sec + dp.remaining_sec, 86_400);
+    assert_eq!(dp.year_days, 366);
+    assert_eq!(dp.month_days, 30);
+    assert!((dp.day_frac - 0.5).abs() < 0.01);
+
+    let mut sw = StopwatchState::default();
+    sw.toggle();
+    for _ in 0..25 {
+        sw.tick_one_second();
+    }
+    sw.lap();
+    for _ in 0..40 {
+        sw.tick_one_second();
+    }
+    sw.lap();
+    assert_eq!(sw.laps.len(), 2);
+    assert_eq!(sw.lap_split(0), 25);
+    assert_eq!(sw.lap_split(1), 40);
+    assert_eq!(sw.short_label(), "01:05");
+    sw.reset();
+    assert_eq!(sw.elapsed_sec, 0);
+    assert!(sw.laps.is_empty());
+
+    let mut cd = CountdownState::default();
+    assert_eq!(cd.total_label(), "5m");
+    assert_eq!(cd.short_label(), "5m");
+    cd.adjust_seconds(60);
+    assert_eq!(cd.total_sec, 360);
+    assert_eq!(cd.remaining_sec, 360);
+    cd.set_seconds(3665);
+    assert_eq!(cd.formatted(), "1:01:05");
+    assert_eq!(cd.short_label(), "1h01");
+    cd.set_seconds(10);
+    cd.toggle();
+    for _ in 0..10 {
+        cd.tick_one_second();
+    }
+    assert!(cd.is_finished());
+    assert_eq!(cd.short_label(), "00:00");
+    assert!((cd.remaining_fraction() - 0.0).abs() < 0.001);
+    cd.reset();
+    assert!(!cd.is_finished());
+    assert_eq!(cd.remaining_sec, 60);
+}
+
+#[test]
+fn system_and_hardware_widgets_format_all_states_cleanly() {
+    assert_eq!(format_net_speed_compact(500), "0K");
+    assert_eq!(format_net_speed_compact(42 * 1024), "42K");
+    assert_eq!(format_net_speed_compact(12 * 1024 * 1024), "12M");
+    assert_eq!(format_bytes_total(512), "512 B");
+    assert_eq!(format_bytes_total(3 * 1024 * 1024), "3.0 MB");
+    assert_eq!(format_ram_mb(512), "512 MB");
+    assert_eq!(format_ram_mb(2048), "2.0 GB");
+    assert_eq!(format_ram_compact(1536), "1.5G");
+
+    let s = AppSettings::default();
+    let hw = HardwareSnapshot {
+        cpu_percent: 34.0,
+        ram_percent: 62.0,
+        ram_used_gb: 9.9,
+        ram_total_gb: 16.0,
+        net_down_bps: 2_500_000,
+        net_up_bps: 350_000,
+        battery_percent: Some(82),
+        battery_charging: false,
+        battery_life_secs: Some(7_200),
+        drives: vec![StorageDriveInfo {
+            letter: "C:".into(),
+            free_gb: 120.0,
+            total_gb: 500.0,
+            used_percent: 76.0,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let top_procs = TopProcessStats {
+        top_cpu_name: "rustc".into(),
+        top_cpu_percent: 28.5,
+        top_ram_name: "chrome".into(),
+        top_ram_mb: 2048,
+        ..Default::default()
+    };
+    let usb = [RemovableDrive {
+        letter: 'E',
+        label: "E:".into(),
+        volume_name: "BACKUP".into(),
+        free_gb: 14.2,
+        total_gb: 32.0,
+    }];
+    let media = MediaSnapshot::default();
+    let viz = VisualizerSnapshot::default();
+    let focus = FocusTimerState::new(25, 5, 4);
+    let sw = StopwatchState::default();
+    let cd = CountdownState::default();
+    let quotas = [AiUsageService::query_provider(
+        AiProviderId::Claude,
+        s.antigravity_groups,
+    )];
+    let market = MarketSnapshot::default();
+    let screen_time = ScreenTimeTracker::load_from(std::env::temp_dir().join("bt_wt_sys.json"));
+
+    let ctx = WidgetDataContext {
+        settings: &s,
+        hw: &hw,
+        top_procs: &top_procs,
+        brightness_pct: 65,
+        usb_drives: &usb,
+        media: &media,
+        visualizer: &viz,
+        weather: None,
+        wireless: &[],
+        ai_quotas: &quotas,
+        market: &market,
+        master_volume: 0.5,
+        master_muted: false,
+        mic_muted: false,
+        night_light_on: false,
+        focus: &focus,
+        stopwatch: &sw,
+        countdown: &cd,
+        screen_time: &screen_time,
+        todos: &[],
+        notes: &[],
+        calendar_events: &[],
+        active_window_title: "",
+        active_window_app: "",
+        virtual_desktop_index: 2,
+        virtual_desktop_count: 3,
+        clipboard_preview: "",
+        audio_sessions: &[],
+        custom_script: &bettertaskbar::widgets::CustomScriptOutput::default(),
+        custom_widget_outputs: &std::collections::HashMap::new(),
+    };
+
+    let cpu_t = format_widget_tile("TopCpu", &ctx);
+    assert_eq!(cpu_t.primary, "rustc");
+    assert!(cpu_t.secondary.contains("28.5%"));
+
+    let ram_t = format_widget_tile("TopRam", &ctx);
+    assert_eq!(ram_t.primary, "chrome");
+    assert!(ram_t.secondary.contains("2.0 GB"));
+
+    let br_t = format_widget_tile("Brightness", &ctx);
+    assert_eq!(br_t.primary, "65%");
+
+    let bat_t = format_widget_tile("Battery", &ctx);
+    assert_eq!(bat_t.primary, "82%");
+    assert!(bat_t.secondary.contains("2h 00m left"));
+
+    let st_t = format_widget_tile("Storage", &ctx);
+    assert_eq!(st_t.primary, "C: 120 GB");
+    assert!(st_t.secondary.contains("76%"));
+
+    let usb_t = format_widget_tile("UsbEject", &ctx);
+    assert!(usb_t.primary.contains("E:"));
+    assert!(usb_t.secondary.contains("14G free"));
+
+    let vd_t = format_widget_tile("VirtualDesktops", &ctx);
+    assert_eq!(vd_t.primary, "Desk 2/3");
+
+    let pwr_t = format_widget_tile("PowerMenu", &ctx);
+    assert_eq!(pwr_t.primary, "Power");
+    assert!(!pwr_t.secondary.is_empty());
+}
+
+#[test]
+fn ai_quota_widgets_format_and_metadata_work() {
+    use bettertaskbar::hardware::AiQuotaInfo;
+    use std::collections::HashSet;
+
+    assert_eq!(AiProviderId::ALL.len(), 12);
+    let mut ids = HashSet::new();
+    let mut codes = HashSet::new();
+    for &p in AiProviderId::ALL {
+        assert!(ids.insert(p.widget_id()));
+        assert!(codes.insert(p.badge_code()));
+        assert_eq!(AiProviderId::from_widget_id(p.widget_id()), Some(p));
+        assert!(p.brand_color().a > 0.5);
+    }
+
+    let s = AppSettings::default();
+    let hw = HardwareSnapshot::default();
+    let top_procs = TopProcessStats::default();
+    let media = MediaSnapshot::default();
+    let viz = VisualizerSnapshot::default();
+    let focus = FocusTimerState::new(25, 5, 4);
+    let sw = StopwatchState::default();
+    let cd = CountdownState::default();
+    let market = MarketSnapshot::default();
+    let screen_time = ScreenTimeTracker::load_from(std::env::temp_dir().join("bt_wt_ai.json"));
+    let quotas = vec![
+        AiQuotaInfo {
+            provider: AiProviderId::Claude,
+            configured: true,
+            session_used_pct: 42.0,
+            weekly_used_pct: 18.0,
+            reset_countdown: "420k tok".into(),
+            detail_lines: vec!["5h: 420k · 7d: 1.2M".into()],
+        },
+        AiQuotaInfo {
+            provider: AiProviderId::Gemini,
+            configured: true,
+            session_used_pct: 68.0,
+            weekly_used_pct: 30.0,
+            reset_countdown: "900k tok".into(),
+            detail_lines: vec!["5h: 900k · 7d: 2.0M".into()],
+        },
+        AiQuotaInfo {
+            provider: AiProviderId::Cursor,
+            configured: false,
+            session_used_pct: 0.0,
+            weekly_used_pct: 0.0,
+            reset_countdown: "—".into(),
+            detail_lines: vec!["Not detected locally".into()],
+        },
+    ];
+
+    let ctx = WidgetDataContext {
+        settings: &s,
+        hw: &hw,
+        top_procs: &top_procs,
+        brightness_pct: 80,
+        usb_drives: &[],
+        media: &media,
+        visualizer: &viz,
+        weather: None,
+        wireless: &[],
+        ai_quotas: &quotas,
+        market: &market,
+        master_volume: 0.5,
+        master_muted: false,
+        mic_muted: false,
+        night_light_on: false,
+        focus: &focus,
+        stopwatch: &sw,
+        countdown: &cd,
+        screen_time: &screen_time,
+        todos: &[],
+        notes: &[],
+        calendar_events: &[],
+        active_window_title: "",
+        active_window_app: "",
+        virtual_desktop_index: 1,
+        virtual_desktop_count: 1,
+        clipboard_preview: "",
+        audio_sessions: &[],
+        custom_script: &bettertaskbar::widgets::CustomScriptOutput::default(),
+        custom_widget_outputs: &std::collections::HashMap::new(),
+    };
+
+    let limits_t = format_widget_tile("AiLimits", &ctx);
+    assert_eq!(limits_t.primary, "Gemini 68%");
+    assert!(limits_t.secondary.contains("Claude 42%"));
+    assert!(limits_t.secondary.contains("2 AI"));
+
+    let claude_t = format_widget_tile("AiUsageClaude", &ctx);
+    assert_eq!(claude_t.primary, "Claude 42%");
+    assert_eq!(claude_t.secondary, "420k tok");
+
+    let cursor_t = format_widget_tile("AiUsageCursor", &ctx);
+    assert_eq!(cursor_t.primary, "Cursor");
+    assert_eq!(cursor_t.secondary, "Not set");
+
+    let unpolled_t = format_widget_tile("AiUsageDeepSeek", &ctx);
+    assert_eq!(unpolled_t.primary, "DeepSeek");
+    assert_eq!(unpolled_t.secondary, "Checking…");
+}
+
+#[test]
+fn media_and_controls_widgets_format_and_keyboard_helpers_work() {
+    use bettertaskbar::hardware::stats::{
+        keyboard_layout_code_name, keyboard_layout_name_for_code,
+    };
+    use bettertaskbar::media::AudioSessionInfo;
+
+    assert_eq!(keyboard_layout_code_name(0x041F), ("TUR", "Türkçe"));
+    assert_eq!(keyboard_layout_code_name(0x0409), ("ENG", "English"));
+    assert_eq!(keyboard_layout_code_name(0x0407), ("DEU", "Deutsch"));
+    assert_eq!(keyboard_layout_name_for_code("TUR"), "Türkçe");
+    assert_eq!(keyboard_layout_name_for_code("ENG"), "English");
+    assert_eq!(keyboard_layout_name_for_code("UNKNOWN"), "Keyboard");
+
+    let s = AppSettings {
+        focus_mode_enabled: true,
+        ..Default::default()
+    };
+    let hw = HardwareSnapshot {
+        keyboard_layout: "TUR".into(),
+        ..Default::default()
+    };
+    let top_procs = TopProcessStats::default();
+    let media = MediaSnapshot::default();
+    let viz = VisualizerSnapshot::default();
+    let focus = FocusTimerState::new(25, 5, 4);
+    let sw = StopwatchState::default();
+    let cd = CountdownState::default();
+    let market = MarketSnapshot::default();
+    let screen_time = ScreenTimeTracker::load_from(std::env::temp_dir().join("bt_wt_mc.json"));
+    let sessions = [AudioSessionInfo {
+        pid: 42,
+        display_name: "Spotify".into(),
+        exe_path: "spotify.exe".into(),
+        volume: 0.9,
+        muted: false,
+        peak: 0.4,
+        is_active: true,
+    }];
+
+    let ctx = WidgetDataContext {
+        settings: &s,
+        hw: &hw,
+        top_procs: &top_procs,
+        brightness_pct: 80,
+        usb_drives: &[],
+        media: &media,
+        visualizer: &viz,
+        weather: None,
+        wireless: &[],
+        ai_quotas: &[],
+        market: &market,
+        master_volume: 0.64,
+        master_muted: false,
+        mic_muted: true,
+        night_light_on: true,
+        focus: &focus,
+        stopwatch: &sw,
+        countdown: &cd,
+        screen_time: &screen_time,
+        todos: &[],
+        notes: &[],
+        calendar_events: &[],
+        active_window_title: "",
+        active_window_app: "",
+        virtual_desktop_index: 1,
+        virtual_desktop_count: 1,
+        clipboard_preview: "",
+        audio_sessions: &sessions,
+        custom_script: &bettertaskbar::widgets::CustomScriptOutput::default(),
+        custom_widget_outputs: &std::collections::HashMap::new(),
+    };
+
+    let audio_t = format_widget_tile("Audio", &ctx);
+    assert_eq!(audio_t.primary, "64%");
+    assert_eq!(audio_t.secondary, "1 app");
+
+    let mic_t = format_widget_tile("Microphone", &ctx);
+    assert_eq!(mic_t.primary, "Muted");
+    assert_eq!(mic_t.secondary, "Click unmute");
+
+    let qs_t = format_widget_tile("QuickSettings", &ctx);
+    assert_eq!(qs_t.primary, "Night ON");
+    assert!(qs_t.secondary.contains("Vol 64%") && qs_t.secondary.contains("DND"));
+
+    let nl_t = format_widget_tile("NightLight", &ctx);
+    assert_eq!(nl_t.primary, "Night Light");
+    assert_eq!(nl_t.secondary, "Warm · On");
+
+    let dnd_t = format_widget_tile("DoNotDisturb", &ctx);
+    assert_eq!(dnd_t.primary, "DND ON");
+    assert_eq!(dnd_t.secondary, "Alerts muted");
+
+    let kbd_t = format_widget_tile("KeyboardLayout", &ctx);
+    assert_eq!(kbd_t.primary, "TUR");
+    assert_eq!(kbd_t.secondary, "Türkçe");
+}
+
+#[test]
+fn productivity_widgets_format_and_helpers_work() {
+    use bettertaskbar::productivity::{CalendarEvent, NoteItem, TodoItem};
+
+    let mut focus = FocusTimerState::new(25, 5, 4);
+    assert_eq!(focus.short_label(), "25m");
+    assert_eq!(focus.session_label(), "Focus 1/4");
+    focus.skip_phase();
+    assert_eq!(focus.phase, FocusPhase::Break);
+    focus.skip_phase();
+    assert_eq!(focus.phase, FocusPhase::Work);
+    assert_eq!(focus.session_index, 2);
+    focus.set_work_minutes(15, 3);
+    assert_eq!(focus.short_label(), "15m");
+    assert_eq!(focus.session_index, 1);
+
+    let st_path = std::env::temp_dir().join("bt_wt_prod_st.json");
+    let mut screen_time = ScreenTimeTracker::load_from(st_path.clone());
+    screen_time.reset_today();
+    screen_time.record_tick("Code", 3600);
+    screen_time.record_tick("Chrome", 900);
+    assert_eq!(screen_time.formatted_total(), "1h 15m");
+    assert_eq!(screen_time.formatted_compact(), "1h15");
+    assert!(screen_time.hourly_secs().iter().sum::<u64>() >= 4500);
+    let _ = std::fs::remove_file(&st_path);
+
+    let s = AppSettings::default();
+    let hw = HardwareSnapshot::default();
+    let top_procs = TopProcessStats::default();
+    let media = MediaSnapshot::default();
+    let viz = VisualizerSnapshot::default();
+    let sw = StopwatchState::default();
+    let cd = CountdownState::default();
+    let market = MarketSnapshot::default();
+    let todos = [
+        TodoItem {
+            id: 1,
+            text: "Ship UI polish".into(),
+            done: true,
+        },
+        TodoItem {
+            id: 2,
+            text: "Review widgets".into(),
+            done: false,
+        },
+    ];
+    let notes = [NoteItem {
+        id: 10,
+        text: "Test deployment notes".into(),
+        updated_at: "20:00".into(),
+    }];
+    let now_ep = chrono::Utc::now().timestamp();
+    let events = [CalendarEvent {
+        title: "Design Sync".into(),
+        start_epoch: now_ep + 1800,
+        end_epoch: now_ep + 3600,
+        source: "work.ics".into(),
+    }];
+
+    let ctx = WidgetDataContext {
+        settings: &s,
+        hw: &hw,
+        top_procs: &top_procs,
+        brightness_pct: 80,
+        usb_drives: &[],
+        media: &media,
+        visualizer: &viz,
+        weather: None,
+        wireless: &[],
+        ai_quotas: &[],
+        market: &market,
+        master_volume: 0.5,
+        master_muted: false,
+        mic_muted: false,
+        night_light_on: false,
+        focus: &focus,
+        stopwatch: &sw,
+        countdown: &cd,
+        screen_time: &screen_time,
+        todos: &todos,
+        notes: &notes,
+        calendar_events: &events,
+        active_window_title: "Cargo.toml",
+        active_window_app: "Code",
+        virtual_desktop_index: 1,
+        virtual_desktop_count: 1,
+        clipboard_preview: "hello world",
+        audio_sessions: &[],
+        custom_script: &bettertaskbar::widgets::CustomScriptOutput::default(),
+        custom_widget_outputs: &std::collections::HashMap::new(),
+    };
+
+    let focus_t = format_widget_tile("Focus", &ctx);
+    assert_eq!(focus_t.primary, "15:00");
+    assert_eq!(focus_t.secondary, "Focus 1/4");
+
+    let st_t = format_widget_tile("ScreenTime", &ctx);
+    assert_eq!(st_t.primary, "1h 15m");
+    assert!(st_t.secondary.contains("Code") && st_t.secondary.contains("80%"));
+
+    let td_t = format_widget_tile("Todos", &ctx);
+    assert_eq!(td_t.primary, "1/2 To-Do");
+    assert_eq!(td_t.secondary, "Review widgets");
+
+    let nt_t = format_widget_tile("Notes", &ctx);
+    assert_eq!(nt_t.primary, "Notes (1)");
+    assert!(nt_t.secondary.contains("Test deployment"));
+
+    let cal_t = format_widget_tile("Calendar", &ctx);
+    assert_eq!(cal_t.primary, "Design Sync");
+    assert!(cal_t.secondary.starts_with("in "));
+
+    let aw_t = format_widget_tile("ActiveWindow", &ctx);
+    assert_eq!(aw_t.primary, "Code");
+    assert_eq!(aw_t.secondary, "Cargo.toml");
+
+    let clip_t = format_widget_tile("ClipboardQuick", &ctx);
+    assert_eq!(clip_t.primary, "hello world");
+    assert!(clip_t.secondary.contains("11 ch"));
+
+    let snip_t = format_widget_tile("Screenshot", &ctx);
+    assert_eq!(snip_t.primary, "Snip");
+    assert_eq!(snip_t.secondary, "Win+Shift+S");
+}
+
+#[test]
+fn dev_finance_and_powertoys_awake_work() {
+    use bettertaskbar::hardware::market::{format_crypto_price, CryptoTicker};
+
+    assert_eq!(format_crypto_price(94_250.0), "$94250");
+    assert_eq!(format_crypto_price(182.5), "$182.50");
+    assert_eq!(format_crypto_price(0.3842), "$0.3842");
+    assert_eq!(format_crypto_price(0.00045), "$0.000450");
+
+    let s = AppSettings {
+        github_username: "octocat".into(),
+        currency_amount: 100.0,
+        currency_from: "USD".into(),
+        currency_to: "TRY".into(),
+        ..Default::default()
+    };
+    let hw = HardwareSnapshot::default();
+    let top_procs = TopProcessStats::default();
+    let media = MediaSnapshot::default();
+    let viz = VisualizerSnapshot::default();
+    let focus = FocusTimerState::new(25, 5, 4);
+    let sw = StopwatchState::default();
+    let cd = CountdownState::default();
+    let screen_time = ScreenTimeTracker::load_from(std::env::temp_dir().join("bt_wt_dev.json"));
+    let market = MarketSnapshot {
+        crypto: vec![CryptoTicker {
+            symbol: "BTCUSDT".into(),
+            price: 94_250.0,
+            change_24h_pct: 3.4,
+            high_24h: 95_000.0,
+            low_24h: 91_000.0,
+        }],
+        currency_rate: Some(34.85),
+        github_summary: "octocat: 5 pushes".into(),
+        github_push_count: 5,
+        ..Default::default()
+    };
+
+    let ctx = WidgetDataContext {
+        settings: &s,
+        hw: &hw,
+        top_procs: &top_procs,
+        brightness_pct: 80,
+        usb_drives: &[],
+        media: &media,
+        visualizer: &viz,
+        weather: None,
+        wireless: &[],
+        ai_quotas: &[],
+        market: &market,
+        master_volume: 0.5,
+        master_muted: false,
+        mic_muted: false,
+        night_light_on: false,
+        focus: &focus,
+        stopwatch: &sw,
+        countdown: &cd,
+        screen_time: &screen_time,
+        todos: &[],
+        notes: &[],
+        calendar_events: &[],
+        active_window_title: "",
+        active_window_app: "",
+        virtual_desktop_index: 1,
+        virtual_desktop_count: 1,
+        clipboard_preview: "#FF6B4A",
+        audio_sessions: &[],
+        custom_script: &bettertaskbar::widgets::CustomScriptOutput {
+            primary: "Build OK".into(),
+            secondary: "0 warnings".into(),
+            progress: Some(0.8),
+            ..Default::default()
+        },
+        custom_widget_outputs: &std::collections::HashMap::new(),
+    };
+
+    let crypto_t = format_widget_tile("Crypto", &ctx);
+    assert_eq!(crypto_t.primary, "BTC $94250");
+    assert!(crypto_t.secondary.contains("+3.4%"));
+
+    let fx_t = format_widget_tile("Currency", &ctx);
+    assert_eq!(fx_t.primary, "100 USD→TRY");
+    assert_eq!(fx_t.secondary, "3485.00 TRY");
+
+    let gh_t = format_widget_tile("GitHubActivity", &ctx);
+    assert_eq!(gh_t.primary, "octocat");
+    assert!(gh_t.secondary.contains("5 pushes"));
+
+    let cp_t = format_widget_tile("ColorPicker", &ctx);
+    assert_eq!(cp_t.primary, "#FF6B4A");
+    assert_eq!(cp_t.secondary, "Copied · Pick");
+
+    let cs_t = format_widget_tile("CustomScript", &ctx);
+    assert_eq!(cs_t.primary, "Build OK");
+    assert_eq!(cs_t.progress_frac, Some(0.8));
+
+    assert!(!bettertaskbar::platform::powertoys::is_always_awake_enabled());
+    assert!(bettertaskbar::platform::powertoys::set_always_awake(true));
+    assert!(bettertaskbar::platform::powertoys::is_always_awake_enabled());
+    assert!(!bettertaskbar::platform::powertoys::set_always_awake(false));
+    assert!(!bettertaskbar::platform::powertoys::is_always_awake_enabled());
 }

@@ -507,5 +507,10 @@
   "SetTitle_top_bar_height": "Üst durum barı yüksekliği",
   "SetSub_top_bar_height": "Bağımsız üst durum barının dikey kalınlığını ayarla",
   "SetTitle_top_bar_hide_bottom": "Üst bara widget taşı",
-  "SetSub_top_bar_hide_bottom": "Çift bar açıkken saat ve tepsi bileşenlerini üst barda göster"
+  "SetSub_top_bar_hide_bottom": "Çift bar açıkken saat ve tepsi bileşenlerini üst barda göster",
+  "SetTitle_hk_launcher_enabled": "Başlatıcı Kısayolunu Etkinleştir (Alt+Space)",
+  "SetSub_hk_launcher_enabled": "Flow Launcher veya PowerToys Run ile çakışmaması için kapatın",
+  "PowerToysAwake": "Sürekli Uyanık",
+  "PowerToysAwakeOn": "Aktif · PC uyanık tutuluyor",
+  "PowerToysAwakeOff": "PC ve ekranı uyanık tut"
 }

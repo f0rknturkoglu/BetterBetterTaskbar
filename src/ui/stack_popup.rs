@@ -142,12 +142,19 @@ impl StackPopup {
         self.state
             .closed_at
             .as_ref()
-            .is_some_and(|(t, f)| f.eq_ignore_ascii_case(folder) && t.elapsed().as_millis() < 400)
+            .is_some_and(|(t, f)| f.eq_ignore_ascii_case(folder) && t.elapsed().as_millis() < 250)
     }
 
     /// Opens the fan for `folder`. `anchor` is the stack slot in physical screen pixels
     /// (spanning the bar thickness); the fan rises from it, away from the dock edge.
-    pub fn open(&mut self, folder: &str, anchor: RectF, edge: DockEdge, tokens: &ThemeTokens) {
+    pub fn open(
+        &mut self,
+        folder: &str,
+        anchor: RectF,
+        edge: DockEdge,
+        monitors: &[crate::platform::monitors::MonitorInfoData],
+        tokens: &ThemeTokens,
+    ) {
         let st = &mut *self.state;
         st.folder = folder.to_string();
         st.tokens = tokens.clone();
@@ -195,30 +202,46 @@ impl StackPopup {
         }
         st.hover = None;
         st.hit.clear();
-        st.opened_at = Instant::now();
-        st.visible = true;
+        st.closed_at = None;
+        st.visible = false;
 
-        let sc = scale_at_point(anchor.x + anchor.width * 0.5, anchor.y);
+        let cx = anchor.x + anchor.width * 0.5;
+        let cy = anchor.y + anchor.height * 0.5;
+        let sc = scale_at_point(cx, cy);
         let h = STEP * st.items.len() as f32 + 24.0;
+        let mon_bounds = monitors
+            .iter()
+            .find(|m| m.bounds.contains(cx, cy))
+            .or_else(|| monitors.first())
+            .map(|m| m.bounds)
+            .unwrap_or(RectF::new(0.0, 0.0, 1920.0, 1080.0));
         // The fan's icon column sits over the stack icon and leans right as it rises.
         let col_x = WIDTH - 120.0;
-        let (x, y) = match edge {
-            DockEdge::Top => (
-                anchor.x + anchor.width * 0.5 - col_x * sc,
-                anchor.bottom() + 6.0 * sc,
-            ),
-            _ => (
-                anchor.x + anchor.width * 0.5 - col_x * sc,
-                anchor.y - h * sc - 6.0 * sc,
-            ),
+        let (raw_x, raw_y) = match edge {
+            DockEdge::Top => (cx - col_x * sc, anchor.bottom() + 6.0 * sc),
+            DockEdge::Left => (anchor.right() + 6.0 * sc, cy - h * sc * 0.5),
+            DockEdge::Right => (anchor.x - WIDTH * sc - 6.0 * sc, cy - h * sc * 0.5),
+            DockEdge::Bottom => (cx - col_x * sc, anchor.y - h * sc - 6.0 * sc),
         };
+        let pad = 8.0 * sc;
+        let x = raw_x.clamp(
+            mon_bounds.x + pad,
+            (mon_bounds.right() - WIDTH * sc - pad).max(mon_bounds.x + pad),
+        );
+        let y = raw_y.clamp(
+            mon_bounds.y + pad,
+            (mon_bounds.bottom() - h * sc - pad).max(mon_bounds.y + pad),
+        );
         let rect = RectF::new(x.round(), y.round(), (WIDTH * sc).round(), (h * sc).round());
+        show_window_topmost(self.hwnd, rect, true);
+        force_foreground(self.hwnd);
         if let Some(ref mut t) = st.target {
             t.resize(WIDTH as u32, h as u32);
         }
-        show_window_topmost(self.hwnd, rect, true);
-        force_foreground(self.hwnd);
-        crate::ui::window_base::light_dismiss_watch(self.hwnd, None);
+        st.opened_at = Instant::now();
+        st.closed_at = None;
+        st.visible = true;
+        crate::ui::window_base::light_dismiss_watch(self.hwnd, Some(anchor));
         unsafe {
             SetTimer(self.hwnd, TIMER_ANIM, 15, None);
             let _ = InvalidateRect(self.hwnd, None, false);
@@ -226,15 +249,19 @@ impl StackPopup {
     }
 
     pub fn hide(&mut self) {
-        close(&mut self.state);
+        close_internal(&mut self.state, false);
     }
 }
 
-fn close(st: &mut StackState) {
+fn close_internal(st: &mut StackState, record_closed_at: bool) {
     st.press = None;
+    st.closed_at = if record_closed_at {
+        Some((Instant::now(), st.folder.clone()))
+    } else {
+        None
+    };
     if st.visible {
         st.visible = false;
-        st.closed_at = Some((Instant::now(), st.folder.clone()));
         unsafe {
             let _ = KillTimer(st.hwnd, TIMER_ANIM);
         }
@@ -345,14 +372,18 @@ unsafe extern "system" fn wnd_proc(
             }
             LRESULT(0)
         }
-        m if (m == WM_ACTIVATE && (wparam.0 & 0xFFFF) == 0)
-            || m == crate::ui::window_base::WM_APP_LIGHT_DISMISS =>
-        {
-            close(st);
+        m if m == crate::ui::window_base::WM_APP_LIGHT_DISMISS => {
+            close_internal(st, true);
+            LRESULT(0)
+        }
+        WM_ACTIVATE if (wparam.0 & 0xFFFF) == 0 => {
+            if st.visible && st.opened_at.elapsed().as_millis() >= 200 {
+                close_internal(st, true);
+            }
             LRESULT(0)
         }
         WM_KEYDOWN if wparam.0 == 0x1B => {
-            close(st);
+            close_internal(st, true);
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
@@ -383,7 +414,7 @@ unsafe extern "system" fn wnd_proc(
                         let path = item.path.clone();
                         start_shell_drag(hwnd, &path);
                     }
-                    close(st);
+                    close_internal(st, false);
                     return LRESULT(0);
                 }
             }
@@ -405,7 +436,7 @@ unsafe extern "system" fn wnd_proc(
                     match item.action {
                         FanAction::OpenRecycleBin => crate::platform::shell::open_recycle_bin(),
                         FanAction::EmptyRecycleBin => {
-                            close(st);
+                            close_internal(st, false);
                             let _ = crate::platform::shell::empty_recycle_bin();
                             return LRESULT(0);
                         }
@@ -415,7 +446,7 @@ unsafe extern "system" fn wnd_proc(
                     }
                 }
             }
-            close(st);
+            close_internal(st, false);
             LRESULT(0)
         }
         WM_PAINT => {

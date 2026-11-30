@@ -1,8 +1,7 @@
 use crate::config::{DockEdge, DockLayout};
 use crate::platform::jumplist::{get_jump_list_entries, JumpListCategory};
 use crate::platform::shell::{
-    empty_recycle_bin, lock_workstation, open_folder, open_recycle_bin, open_task_manager,
-    open_windows_search, restart_workstation, shutdown_workstation, sleep_workstation,
+    empty_recycle_bin, open_folder, open_recycle_bin, open_task_manager, open_windows_search,
 };
 use crate::platform::windows::{
     close_window, launch_app, launch_app_with_args, open_file_location, terminate_process_by_pid,
@@ -594,7 +593,7 @@ pub(super) unsafe fn handle_right_click(hwnd: HWND, st: &mut DockState, px: f32,
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             append_dock_submenu(menu, st, &mut cmds);
         }
-        Some(SlotKind::Widget { id, .. }) => {
+        Some(SlotKind::Widget { id, visual, .. }) => {
             let wid = slot
                 .as_ref()
                 .and_then(|s| s.key.strip_prefix("widget:"))
@@ -628,7 +627,33 @@ pub(super) unsafe fn handle_right_click(hwnd: HWND, st: &mut DockState, px: f32,
                 }
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             } else if id == "Audio" {
-                cmd_item(menu, &mut cmds, "Volume mixer…", "audio:flyout", false);
+                let (muted, mic_muted) = match visual {
+                    WidgetVisual::Audio {
+                        muted, mic_muted, ..
+                    } => (*muted, *mic_muted),
+                    _ => (false, false),
+                };
+                cmd_item(menu, &mut cmds, "Mute / Unmute", "audio:toggle_mute", muted);
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Mute / Unmute microphone",
+                    "mic:toggle",
+                    mic_muted,
+                );
+                cmd_item(menu, &mut cmds, "Volume mixer & Bluetooth…", "audio:flyout", false);
+                if let Some(vm) = submenu(menu, "Volume Presets") {
+                    for pct in [25, 50, 75, 100] {
+                        cmd_item(vm, &mut cmds, &format!("{pct}%"), &format!("volume_set:{pct}"), false);
+                    }
+                }
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Bluetooth & devices",
+                    "open:ms-settings:bluetooth",
+                    false,
+                );
                 cmd_item(
                     menu,
                     &mut cmds,
@@ -650,6 +675,410 @@ pub(super) unsafe fn handle_right_click(hwnd: HWND, st: &mut DockState, px: f32,
                     "run:sndvol.exe",
                     false,
                 );
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "Microphone" {
+                let muted = matches!(visual, WidgetVisual::Microphone { muted: true, .. });
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Mute / Unmute microphone",
+                    "mic:toggle",
+                    muted,
+                );
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Sound input settings",
+                    "open:ms-settings:sound",
+                    false,
+                );
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Microphone privacy",
+                    "open:ms-settings:privacy-microphone",
+                    false,
+                );
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "QuickSettings" {
+                let night = matches!(
+                    visual,
+                    WidgetVisual::QuickSettings {
+                        night_light_on: true,
+                        ..
+                    }
+                );
+                let aud_muted = matches!(
+                    visual,
+                    WidgetVisual::QuickSettings {
+                        master_muted: true,
+                        ..
+                    }
+                );
+                cmd_item(menu, &mut cmds, "Night Light", "night_light:toggle", night);
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Do Not Disturb",
+                    "qs_dnd",
+                    st.settings.focus_mode_enabled,
+                );
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Mute / Unmute audio",
+                    "audio:toggle_mute",
+                    aud_muted,
+                );
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Wi-Fi settings",
+                    "open:ms-settings:network-wifi",
+                    false,
+                );
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Bluetooth settings",
+                    "open:ms-settings:bluetooth",
+                    false,
+                );
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Sound settings",
+                    "open:ms-settings:sound",
+                    false,
+                );
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "NightLight" {
+                let enabled = matches!(visual, WidgetVisual::NightLight { enabled: true, .. });
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Toggle Night Light",
+                    "night_light:toggle",
+                    enabled,
+                );
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Night Light settings…",
+                    "open:ms-settings:nightlight",
+                    false,
+                );
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Display settings",
+                    "open:ms-settings:display",
+                    false,
+                );
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "DoNotDisturb" {
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Do Not Disturb",
+                    "qs_dnd",
+                    st.settings.focus_mode_enabled,
+                );
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Focus assist settings…",
+                    "open:ms-settings:quiethours",
+                    false,
+                );
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Notification settings",
+                    "open:ms-settings:notifications",
+                    false,
+                );
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "KeyboardLayout" {
+                for l in crate::hardware::stats::list_keyboard_layouts() {
+                    cmd_item(
+                        menu,
+                        &mut cmds,
+                        &format!("{} — {}", l.code, l.name),
+                        &format!("kbd:set:{}", l.hkl),
+                        l.active,
+                    );
+                }
+                cmd_item(menu, &mut cmds, "Next layout", "kbd:next", false);
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Language & keyboard settings",
+                    "open:ms-settings:regionlanguage",
+                    false,
+                );
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "Focus" {
+                cmd_item(menu, &mut cmds, "Start / Pause", "focus:toggle", false);
+                cmd_item(menu, &mut cmds, "Skip to next phase", "focus:skip", false);
+                cmd_item(menu, &mut cmds, "Reset session", "focus:reset", false);
+                if let Some(pm) = submenu(menu, "Focus Presets") {
+                    for (lbl, cmd) in [
+                        ("15 / 3 min (Quick sprint)", "focus:preset:15:3"),
+                        ("25 / 5 min (Classic)", "focus:preset:25:5"),
+                        ("45 / 10 min (Deep work)", "focus:preset:45:10"),
+                        ("50 / 10 min (Extended)", "focus:preset:50:10"),
+                    ] {
+                        cmd_item(pm, &mut cmds, lbl, cmd, false);
+                    }
+                }
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "ScreenTime" {
+                cmd_item(menu, &mut cmds, "Reset today's screen time", "st:reset", false);
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "Todos" {
+                cmd_item(menu, &mut cmds, "Clear completed tasks", "todo_clear_done", false);
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "Notes" {
+                cmd_item(menu, &mut cmds, "Copy latest note", "note_copy_latest", false);
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "Calendar" {
+                cmd_item(menu, &mut cmds, "Refresh calendar feeds", "cal:refresh", false);
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "RecentFiles" {
+                cmd_item(menu, &mut cmds, "Open Recent Files folder", "rf:folder", false);
+                cmd_item(menu, &mut cmds, "Open File Explorer", "run:explorer.exe", false);
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "ActiveWindow" {
+                cmd_item(menu, &mut cmds, "Maximize / Restore", "aw:maximize", false);
+                cmd_item(menu, &mut cmds, "Snap Left", "aw:snap_left", false);
+                cmd_item(menu, &mut cmds, "Snap Right", "aw:snap_right", false);
+                cmd_item(menu, &mut cmds, "Move to Next Monitor", "aw:next_mon", false);
+                cmd_item(menu, &mut cmds, "Toggle Always on Top", "aw:topmost", false);
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "ClipboardQuick" {
+                cmd_item(menu, &mut cmds, "Open Clipboard History (Win+V)", "clip:history", false);
+                cmd_item(menu, &mut cmds, "Clear clipboard", "clip:clear", false);
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Clipboard settings",
+                    "open:ms-settings:clipboard",
+                    false,
+                );
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "Screenshot" {
+                cmd_item(menu, &mut cmds, "Capture region (Win+Shift+S)", "snip:region", false);
+                cmd_item(menu, &mut cmds, "Open Snipping Tool", "snip:app", false);
+                cmd_item(menu, &mut cmds, "Open Screenshots folder", "snip:folder", false);
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "PowerToys" {
+                cmd_item(menu, &mut cmds, "FancyZones", "pt:fancyzones", false);
+                cmd_item(menu, &mut cmds, "Color Picker", "pt:colorpicker", false);
+                cmd_item(menu, &mut cmds, "Text Extractor (OCR)", "pt:ocr", false);
+                cmd_item(menu, &mut cmds, "Screen Ruler", "pt:ruler", false);
+                cmd_item(menu, &mut cmds, "Always on Top", "pt:alwaysontop", false);
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Always Awake",
+                    "pt:awake",
+                    crate::platform::powertoys::is_always_awake_enabled(),
+                );
+                cmd_item(menu, &mut cmds, "Workspaces", "pt:workspaces", false);
+                cmd_item(menu, &mut cmds, "Open PowerToys", "pt:settings", false);
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "Crypto" {
+                cmd_item(menu, &mut cmds, "Refresh prices", "mkt:refresh", false);
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Open Binance Markets",
+                    "open:https://www.binance.com/en/markets",
+                    false,
+                );
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "Currency" {
+                cmd_item(menu, &mut cmds, "Swap currencies (⇄)", "fx:swap", false);
+                cmd_item(menu, &mut cmds, "Refresh exchange rate", "mkt:refresh", false);
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "GitHubActivity" {
+                cmd_item(menu, &mut cmds, "Refresh GitHub activity", "mkt:refresh", false);
+                cmd_item(menu, &mut cmds, "Open GitHub profile", "gh:profile", false);
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "ColorPicker" {
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Pick color now (2s cursor sample)",
+                    "cp:sample_2s",
+                    false,
+                );
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Open PowerToys Color Picker",
+                    "pt:colorpicker",
+                    false,
+                );
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Recent picked colors…",
+                    "cp:open_popover",
+                    false,
+                );
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "CustomScript" {
+                cmd_item(menu, &mut cmds, "Run script now", "cs:run", false);
+                cmd_item(menu, &mut cmds, "Copy output", "cs:copy_output", false);
+                cmd_item(menu, &mut cmds, "Copy AI widget prompt", "cs:copy_prompt", false);
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "Stopwatch" {
+                cmd_item(menu, &mut cmds, "Start / Pause", "sw:toggle", false);
+                cmd_item(menu, &mut cmds, "Record lap", "sw:lap", false);
+                cmd_item(menu, &mut cmds, "Reset", "sw:reset", false);
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "Countdown" {
+                cmd_item(menu, &mut cmds, "Start / Pause", "cd:toggle", false);
+                cmd_item(menu, &mut cmds, "Reset", "cd:reset", false);
+                if let Some(pm) = submenu(menu, "Presets") {
+                    for (lbl, secs) in [
+                        ("1 min", 60),
+                        ("3 min", 180),
+                        ("5 min", 300),
+                        ("10 min", 600),
+                        ("15 min", 900),
+                        ("25 min", 1500),
+                        ("30 min", 1800),
+                        ("1 hour", 3600),
+                    ] {
+                        cmd_item(pm, &mut cmds, lbl, &format!("cd:set:{secs}"), false);
+                    }
+                }
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "TopCpu" || id == "TopRam" || id == "SystemStats" {
+                cmd_item(menu, &mut cmds, "Open Task Manager", "sys:taskmgr", false);
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "Brightness" {
+                if let Some(pm) = submenu(menu, "Brightness Presets") {
+                    for pct in [25, 50, 75, 100] {
+                        cmd_item(
+                            pm,
+                            &mut cmds,
+                            &format!("{pct}%"),
+                            &format!("brightness_set:{pct}"),
+                            false,
+                        );
+                    }
+                }
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Display settings",
+                    "open:ms-settings:display",
+                    false,
+                );
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "NetSpeed" {
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Network & Internet settings",
+                    "open:ms-settings:network-status",
+                    false,
+                );
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "Battery" {
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Power & battery settings",
+                    "open:ms-settings:powersleep",
+                    false,
+                );
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "UsbEject" {
+                cmd_item(menu, &mut cmds, "Refresh drives", "usb:refresh", false);
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "OnScreenKeyboard" {
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Toggle On-Screen Keyboard",
+                    "osk:toggle",
+                    crate::platform::shell::is_on_screen_keyboard_open(),
+                );
+                cmd_item(menu, &mut cmds, "Open Touch Keyboard", "osk:tabtip", false);
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Keyboard accessibility",
+                    "open:ms-settings:easeofaccess-keyboard",
+                    false,
+                );
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "Notifications" {
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Open Notification Center",
+                    "notif:open",
+                    false,
+                );
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Do Not Disturb",
+                    "qs_dnd",
+                    st.settings.focus_mode_enabled,
+                );
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Notification settings",
+                    "open:ms-settings:notifications",
+                    false,
+                );
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "VirtualDesktops" {
+                cmd_item(menu, &mut cmds, "Previous desktop", "vd:prev", false);
+                cmd_item(menu, &mut cmds, "Next desktop", "vd:next", false);
+                cmd_item(menu, &mut cmds, "New desktop", "vd:new", false);
+                cmd_item(menu, &mut cmds, "Task View", "vd:taskview", false);
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "PowerMenu" {
+                cmd_item(menu, &mut cmds, "Lock PC", "pwr:lock", false);
+                cmd_item(menu, &mut cmds, "Sleep", "pwr:sleep", false);
+                cmd_item(menu, &mut cmds, "Task Manager", "sys:taskmgr", false);
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else if id == "AiLimits" || id.starts_with("AiUsage") {
+                cmd_item(menu, &mut cmds, "Refresh quotas now", "ai:refresh", false);
+                if let Some(rm) = submenu(menu, "Ring mode") {
+                    use crate::config::AiUsageRing;
+                    let cur = st.settings.ai_usage_ring;
+                    cmd_item(
+                        rm,
+                        &mut cmds,
+                        "Highest (5h / 7d)",
+                        "ai:ring:Highest",
+                        cur == AiUsageRing::Highest,
+                    );
+                    cmd_item(
+                        rm,
+                        &mut cmds,
+                        "Session (5h)",
+                        "ai:ring:Session",
+                        cur == AiUsageRing::Session,
+                    );
+                    cmd_item(
+                        rm,
+                        &mut cmds,
+                        "Weekly (7d)",
+                        "ai:ring:Weekly",
+                        cur == AiUsageRing::Weekly,
+                    );
+                }
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             }
             let small = st
@@ -928,40 +1357,6 @@ pub(super) unsafe fn handle_right_click(hwnd: HWND, st: &mut DockState, px: f32,
                 let _ = terminate_process_by_pid(item.pid);
             }
         }
-        _ => {}
-    }
-}
-
-pub(super) unsafe fn show_power_popup_menu(hwnd: HWND) {
-    crate::ui::window_base::force_foreground(hwnd);
-    let Ok(menu) = CreatePopupMenu() else {
-        return;
-    };
-    let _ = AppendMenuW(menu, MF_STRING, 1, &HSTRING::from("Lock PC"));
-    let _ = AppendMenuW(menu, MF_STRING, 2, &HSTRING::from("Sleep"));
-    let _ = AppendMenuW(menu, MF_STRING, 3, &HSTRING::from("Restart"));
-    let _ = AppendMenuW(menu, MF_STRING, 4, &HSTRING::from("Shutdown"));
-    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-    let _ = AppendMenuW(menu, MF_STRING, 5, &HSTRING::from("Task Manager"));
-
-    let mut pt = POINT::default();
-    let _ = GetCursorPos(&mut pt);
-    let cmd = TrackPopupMenu(
-        menu,
-        TPM_RETURNCMD | TPM_LEFTALIGN | TPM_BOTTOMALIGN,
-        pt.x,
-        pt.y,
-        0,
-        hwnd,
-        None,
-    );
-    let _ = DestroyMenu(menu);
-    match cmd.0 {
-        1 => lock_workstation(),
-        2 => sleep_workstation(),
-        3 => restart_workstation(),
-        4 => shutdown_workstation(),
-        5 => open_task_manager(),
         _ => {}
     }
 }

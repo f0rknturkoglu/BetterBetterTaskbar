@@ -120,6 +120,25 @@ pub fn next_upcoming_event(events: &[CalendarEvent], now_epoch: i64) -> Option<&
     events.iter().find(|e| e.end_epoch >= now_epoch)
 }
 
+pub fn is_event_live(ev: &CalendarEvent, now_epoch: i64) -> bool {
+    ev.start_epoch <= now_epoch && ev.end_epoch >= now_epoch
+}
+
+pub fn format_event_time_local(start_epoch: i64, end_epoch: i64) -> String {
+    use chrono::Local;
+    let Some(start) = Local.timestamp_opt(start_epoch, 0).single() else {
+        return String::new();
+    };
+    let today = Local::now().date_naive();
+    if start.date_naive() == today {
+        if let Some(end) = Local.timestamp_opt(end_epoch, 0).single() {
+            return format!("{}–{}", start.format("%H:%M"), end.format("%H:%M"));
+        }
+        return start.format("%H:%M").to_string();
+    }
+    start.format("%d %b %H:%M").to_string()
+}
+
 pub fn format_time_until(target_epoch: i64, now_epoch: i64) -> String {
     let diff = target_epoch - now_epoch;
     if diff <= 0 {

@@ -187,6 +187,19 @@ pub enum HotkeyChoice {
     WinAltD,
 }
 
+impl HotkeyChoice {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Disabled => "Disabled",
+            Self::AltSpace => "Alt+Space",
+            Self::CtrlSpace => "Ctrl+Space",
+            Self::CtrlAltSpace => "Ctrl+Alt+Space",
+            Self::CtrlAltD => "Ctrl+Alt+D",
+            Self::WinAltD => "Win+Alt+D",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum StartButtonAction {
     #[default]
@@ -1045,6 +1058,7 @@ pub struct AppSettings {
     pub top_bar: TopBarConfig,
     pub accent_source: AccentColorSource,
     pub genie_minimize_enabled: bool,
+    pub powertoys_always_awake: bool,
 }
 
 impl Default for AppSettings {
@@ -1321,6 +1335,7 @@ impl Default for AppSettings {
             top_bar: TopBarConfig::default(),
             accent_source: AccentColorSource::ThemeDefault,
             genie_minimize_enabled: true,
+            powertoys_always_awake: false,
         }
     }
 }

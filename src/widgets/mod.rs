@@ -50,10 +50,10 @@ use crate::hardware::{
 use crate::media::{AudioSessionInfo, MediaPlaybackState, MediaSnapshot, VisualizerSnapshot};
 use crate::productivity::{
     calendar::{format_time_until, next_upcoming_event, CalendarEvent},
-    sunrise::{format_hours_hhmm, today_sunrise_sunset},
+    sunrise::{format_duration_hm, format_hours_hhmm, today_solar_snapshot},
     NoteItem, ScreenTimeTracker, TodoItem,
 };
-use chrono::{Local, Timelike, Utc};
+use chrono::{Datelike, Local, NaiveDate, Timelike, Utc};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WidgetCategory {
@@ -108,7 +108,7 @@ pub const WIDGET_CATALOG: &[WidgetDescriptor] = &[
         label_key: "Sunrise & Sunset",
         category: WidgetCategory::TimeAndWeather,
         dock_order: 23,
-        has_settings: false,
+        has_settings: true,
     },
     WidgetDescriptor {
         id: "Weather",
@@ -511,6 +511,89 @@ fn trunc_chars(s: &str, max_chars: usize) -> String {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct DayProgressSnapshot {
+    pub now_hhmm: String,
+    pub now_hhmmss: String,
+    pub phase_label: &'static str,
+    pub day_frac: f32,
+    pub elapsed_sec: u32,
+    pub remaining_sec: u32,
+    pub week_frac: f32,
+    pub week_day: u32,
+    pub weekday_short: String,
+    pub month_frac: f32,
+    pub month_day: u32,
+    pub month_days: u32,
+    pub month_short: String,
+    pub year_frac: f32,
+    pub year_day: u32,
+    pub year_days: u32,
+    pub year: i32,
+}
+
+impl DayProgressSnapshot {
+    pub fn from_local(now: chrono::DateTime<Local>) -> Self {
+        let elapsed_sec = (now.hour() * 3600 + now.minute() * 60 + now.second()).min(86_400);
+        let remaining_sec = 86_400u32.saturating_sub(elapsed_sec);
+        let day_frac = (elapsed_sec as f32 / 86_400.0).clamp(0.0, 1.0);
+        let phase_label = match now.hour() {
+            5..=11 => "Morning",
+            12..=16 => "Afternoon",
+            17..=20 => "Evening",
+            _ => "Night",
+        };
+
+        let week_day = now.weekday().num_days_from_monday() + 1;
+        let week_frac =
+            (((week_day - 1) as f32 + day_frac) / 7.0).clamp(0.0, 1.0);
+
+        let month_day = now.day();
+        let first_month = NaiveDate::from_ymd_opt(now.year(), now.month(), 1).unwrap_or_default();
+        let next_month = if now.month() == 12 {
+            NaiveDate::from_ymd_opt(now.year() + 1, 1, 1)
+        } else {
+            NaiveDate::from_ymd_opt(now.year(), now.month() + 1, 1)
+        }
+        .unwrap_or_default();
+        let month_days = (next_month - first_month).num_days().max(28) as u32;
+        let month_frac =
+            (((month_day - 1) as f32 + day_frac) / month_days as f32).clamp(0.0, 1.0);
+
+        let year = now.year();
+        let year_day = now.ordinal();
+        let first_year = NaiveDate::from_ymd_opt(year, 1, 1).unwrap_or_default();
+        let next_year = NaiveDate::from_ymd_opt(year + 1, 1, 1).unwrap_or_default();
+        let year_days = (next_year - first_year).num_days().max(365) as u32;
+        let year_frac =
+            (((year_day - 1) as f32 + day_frac) / year_days as f32).clamp(0.0, 1.0);
+
+        Self {
+            now_hhmm: now.format("%H:%M").to_string(),
+            now_hhmmss: now.format("%H:%M:%S").to_string(),
+            phase_label,
+            day_frac,
+            elapsed_sec,
+            remaining_sec,
+            week_frac,
+            week_day,
+            weekday_short: now.format("%a").to_string(),
+            month_frac,
+            month_day,
+            month_days,
+            month_short: now.format("%b").to_string(),
+            year_frac,
+            year_day,
+            year_days,
+            year,
+        }
+    }
+
+    pub fn now() -> Self {
+        Self::from_local(Local::now())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct WidgetRenderText {
     pub id: String,
@@ -677,15 +760,22 @@ pub fn format_widget_tile(id: &str, ctx: &WidgetDataContext<'_>) -> WidgetRender
             }
         }
         "SunriseSunset" => {
-            let (sr, ss) = today_sunrise_sunset(ctx.settings.sunrise_lat, ctx.settings.sunrise_lon)
-                .map(|(r, s)| (format_hours_hhmm(r), format_hours_hhmm(s)))
-                .unwrap_or_else(|| ("06:30".into(), "18:30".into()));
+            let snap = today_solar_snapshot(ctx.settings.sunrise_lat, ctx.settings.sunrise_lon);
+            let sr = format_hours_hhmm(snap.sunrise_hours);
+            let ss = format_hours_hhmm(snap.sunset_hours);
+            let secondary = if compact {
+                String::new()
+            } else {
+                let ev = if snap.next_is_sunset { "Set" } else { "Rise" };
+                let dl = format_duration_hm((snap.daylight_hours * 60.0).round() as u32);
+                format!("{ev} in {} · {dl}", format_duration_hm(snap.minutes_until_next))
+            };
             WidgetRenderText {
                 id: "SunriseSunset".into(),
-                primary: format!("↑ {sr}"),
-                secondary: format!("↓ {ss}"),
-                progress_frac: None,
-                desired_width: 82.0,
+                primary: format!("↑ {sr}  ↓ {ss}"),
+                secondary,
+                progress_frac: Some(snap.arc_progress),
+                desired_width: 152.0,
             }
         }
         "Weather" => {
@@ -709,39 +799,79 @@ pub fn format_widget_tile(id: &str, ctx: &WidgetDataContext<'_>) -> WidgetRender
             }
         }
         "DayProgress" => {
-            let now = Local::now();
-            let secs = (now.hour() * 3600 + now.minute() * 60 + now.second()) as f32;
-            let frac = (secs / 86400.0).clamp(0.0, 1.0);
+            let snap = DayProgressSnapshot::now();
+            let left_hm = format_duration_hm(snap.remaining_sec / 60);
+            let primary = if compact {
+                format!("{:.0}%", snap.day_frac * 100.0)
+            } else {
+                format!("{:.0}% · {left_hm} left", snap.day_frac * 100.0)
+            };
+            let secondary = if compact {
+                String::new()
+            } else {
+                format!(
+                    "W {:.0}% · M {:.0}% · Y {:.0}%",
+                    snap.week_frac * 100.0,
+                    snap.month_frac * 100.0,
+                    snap.year_frac * 100.0
+                )
+            };
             WidgetRenderText {
                 id: "DayProgress".into(),
-                primary: format!("{:.0}%", frac * 100.0),
-                secondary: "Day".into(),
-                progress_frac: Some(frac),
-                desired_width: 74.0,
+                primary,
+                secondary,
+                progress_frac: Some(snap.day_frac),
+                desired_width: if compact { 74.0 } else { 156.0 },
             }
         }
-        "Stopwatch" => WidgetRenderText {
-            id: "Stopwatch".into(),
-            primary: ctx.stopwatch.formatted(),
-            secondary: if ctx.stopwatch.running {
-                "Running".into()
+        "Stopwatch" => {
+            let secondary = if compact {
+                String::new()
             } else {
-                "Stopwatch".into()
-            },
-            progress_frac: None,
-            desired_width: 86.0,
-        },
-        "Countdown" => WidgetRenderText {
-            id: "Countdown".into(),
-            primary: ctx.countdown.formatted(),
-            secondary: if ctx.countdown.running {
-                "Left".into()
+                match (
+                    ctx.stopwatch.running,
+                    ctx.stopwatch.elapsed_sec > 0,
+                    ctx.stopwatch.laps.len(),
+                ) {
+                    (true, _, l) if l > 0 => {
+                        format!("Running · {l} lap{}", if l == 1 { "" } else { "s" })
+                    }
+                    (true, _, _) => "Running".into(),
+                    (false, true, l) if l > 0 => {
+                        format!("Paused · {l} lap{}", if l == 1 { "" } else { "s" })
+                    }
+                    (false, true, _) => "Paused".into(),
+                    _ => "Stopwatch".into(),
+                }
+            };
+            WidgetRenderText {
+                id: "Stopwatch".into(),
+                primary: ctx.stopwatch.formatted(),
+                secondary,
+                progress_frac: Some((ctx.stopwatch.elapsed_sec % 60) as f32 / 60.0),
+                desired_width: 144.0,
+            }
+        }
+        "Countdown" => {
+            let secondary = if compact {
+                String::new()
+            } else if ctx.countdown.is_finished() {
+                "Finished!".into()
+            } else if ctx.countdown.running {
+                format!("Left · {}", ctx.countdown.total_label())
+            } else if ctx.countdown.remaining_sec < ctx.countdown.total_sec {
+                format!("Paused · {}", ctx.countdown.total_label())
             } else {
-                "Timer".into()
-            },
-            progress_frac: Some(ctx.countdown.progress()),
-            desired_width: 86.0,
-        },
+                format!("Timer · {}", ctx.countdown.total_label())
+            };
+            WidgetRenderText {
+                id: "Countdown".into(),
+                primary: ctx.countdown.formatted(),
+                secondary,
+                progress_frac: Some(ctx.countdown.remaining_fraction()),
+                desired_width: 144.0,
+            }
+        }
         "SystemStats" => {
             let mut parts = Vec::new();
             if ctx.settings.stats_meters.cpu {
@@ -777,29 +907,55 @@ pub fn format_widget_tile(id: &str, ctx: &WidgetDataContext<'_>) -> WidgetRender
         "TopCpu" => WidgetRenderText {
             id: "TopCpu".into(),
             primary: if ctx.top_procs.top_cpu_name.is_empty() {
-                "CPU".into()
+                "Idle".into()
             } else {
                 trunc_chars(ctx.top_procs.top_cpu_name.trim_end_matches(".exe"), 14)
             },
-            secondary: format!("{:.1}% CPU", ctx.top_procs.top_cpu_percent),
-            progress_frac: Some(ctx.top_procs.top_cpu_percent / 100.0),
-            desired_width: 106.0,
-        },
-        "TopRam" => WidgetRenderText {
-            id: "TopRam".into(),
-            primary: if ctx.top_procs.top_ram_name.is_empty() {
-                "RAM".into()
+            secondary: if compact {
+                String::new()
             } else {
-                trunc_chars(ctx.top_procs.top_ram_name.trim_end_matches(".exe"), 14)
+                format!(
+                    "{:.1}% · Sys {:.0}%",
+                    ctx.top_procs.top_cpu_percent, ctx.hw.cpu_percent
+                )
             },
-            secondary: format!("{} MB", ctx.top_procs.top_ram_mb),
-            progress_frac: None,
-            desired_width: 104.0,
+            progress_frac: Some((ctx.top_procs.top_cpu_percent / 100.0).clamp(0.0, 1.0)),
+            desired_width: 118.0,
         },
+        "TopRam" => {
+            let ram_frac = if ctx.hw.ram_total_gb > 0.1 {
+                (ctx.top_procs.top_ram_mb as f32 / (ctx.hw.ram_total_gb * 1024.0)).clamp(0.0, 1.0)
+            } else {
+                (ctx.hw.ram_percent / 100.0).clamp(0.0, 1.0)
+            };
+            WidgetRenderText {
+                id: "TopRam".into(),
+                primary: if ctx.top_procs.top_ram_name.is_empty() {
+                    "RAM".into()
+                } else {
+                    trunc_chars(ctx.top_procs.top_ram_name.trim_end_matches(".exe"), 14)
+                },
+                secondary: if compact {
+                    String::new()
+                } else {
+                    format!(
+                        "{} · {:.0}% RAM",
+                        crate::hardware::processes::format_ram_mb(ctx.top_procs.top_ram_mb),
+                        ctx.hw.ram_percent
+                    )
+                },
+                progress_frac: Some(ram_frac),
+                desired_width: 120.0,
+            }
+        }
         "Brightness" => WidgetRenderText {
             id: "Brightness".into(),
-            primary: format!("☀ {}%", ctx.brightness_pct),
-            secondary: "Display".into(),
+            primary: format!("{}%", ctx.brightness_pct),
+            secondary: if compact {
+                String::new()
+            } else {
+                "Display".into()
+            },
             progress_frac: Some(ctx.brightness_pct as f32 / 100.0),
             desired_width: 82.0,
         },
@@ -819,85 +975,147 @@ pub fn format_widget_tile(id: &str, ctx: &WidgetDataContext<'_>) -> WidgetRender
         "Battery" => {
             let pct = ctx.hw.battery_percent;
             let primary = pct.map(|p| format!("{p}%")).unwrap_or_else(|| "AC".into());
-            let secondary = if ctx.hw.battery_charging {
+            let secondary = if compact {
+                String::new()
+            } else if ctx.hw.battery_charging {
                 "Charging".into()
             } else if ctx.hw.energy_saver_active {
-                "Saver".into()
+                "Energy Saver".into()
+            } else if let Some(secs) = ctx.hw.battery_life_secs {
+                format!("{} left", format_duration_hm(secs / 60))
             } else if pct.is_some() {
-                "Battery".into()
+                if ctx.hw.battery_ac_online {
+                    "Plugged in".into()
+                } else {
+                    "Battery".into()
+                }
             } else {
-                "Plugged".into()
+                "AC Power".into()
             };
             WidgetRenderText {
                 id: "Battery".into(),
                 primary,
                 secondary,
                 progress_frac: pct.map(|p| p as f32 / 100.0),
-                desired_width: 78.0,
+                desired_width: 96.0,
             }
         }
         "BluetoothBattery" => {
             let first = ctx.wireless.first();
             let primary = first
                 .map(|d| format!("{}%", d.percent))
-                .unwrap_or_else(|| "BT —".into());
-            let secondary = first
-                .map(|d| d.name.clone())
-                .unwrap_or_else(|| "No device".into());
+                .unwrap_or_else(|| "Wireless".into());
+            let secondary = if compact {
+                String::new()
+            } else if let Some(d) = first {
+                if ctx.wireless.len() > 1 {
+                    format!("{} · +{}", trunc_chars(&d.name, 12), ctx.wireless.len() - 1)
+                } else {
+                    trunc_chars(&d.name, 16)
+                }
+            } else {
+                "No device".into()
+            };
             WidgetRenderText {
                 id: "BluetoothBattery".into(),
                 primary,
                 secondary,
                 progress_frac: first.map(|d| d.percent as f32 / 100.0),
-                desired_width: 98.0,
+                desired_width: 112.0,
             }
         }
         "Storage" => {
             let first = ctx.hw.drives.first();
             let primary = first
-                .map(|d| format!("{} {:.0}G", d.letter, d.free_gb))
+                .map(|d| format!("{} {:.0} GB", d.letter, d.free_gb))
                 .unwrap_or_else(|| "Disk".into());
-            let frac = first.map(|d| d.used_percent / 100.0);
+            let secondary = if compact {
+                String::new()
+            } else if let Some(d) = first {
+                if ctx.hw.drives.len() > 1 {
+                    format!("{:.0}% used · {} drives", d.used_percent, ctx.hw.drives.len())
+                } else {
+                    format!("{:.0}% of {:.0}G", d.used_percent, d.total_gb)
+                }
+            } else {
+                "Storage".into()
+            };
+            let frac = first.map(|d| (d.used_percent / 100.0).clamp(0.0, 1.0));
             WidgetRenderText {
                 id: "Storage".into(),
                 primary,
-                secondary: "Free".into(),
+                secondary,
                 progress_frac: frac,
-                desired_width: 84.0,
+                desired_width: 118.0,
             }
         }
         "UsbEject" => {
+            let count = ctx.usb_drives.len();
             let first = ctx.usb_drives.first();
+            let primary = if count > 1 {
+                format!("{count} USB Drives")
+            } else if let Some(d) = first {
+                if d.volume_name.is_empty() {
+                    d.label.clone()
+                } else {
+                    format!("{} {}", d.label, trunc_chars(&d.volume_name, 10))
+                }
+            } else {
+                "USB".into()
+            };
+            let secondary = if compact {
+                String::new()
+            } else if count > 1 {
+                "Click to eject".into()
+            } else if let Some(d) = first {
+                if d.total_gb > 0.05 {
+                    format!("Eject · {:.0}G free", d.free_gb)
+                } else {
+                    "Eject safely".into()
+                }
+            } else {
+                "No drives".into()
+            };
             WidgetRenderText {
                 id: "UsbEject".into(),
-                primary: first
-                    .map(|d| format!("⏏ {}", d.label))
-                    .unwrap_or_else(|| "USB".into()),
-                secondary: if first.is_some() {
-                    "Eject".into()
-                } else {
-                    "None".into()
-                },
+                primary,
+                secondary,
                 progress_frac: None,
-                desired_width: 72.0,
+                desired_width: 108.0,
             }
         }
-        "OnScreenKeyboard" => WidgetRenderText {
-            id: "OnScreenKeyboard".into(),
-            primary: "⌨ OSK".into(),
-            secondary: String::new(),
-            progress_frac: None,
-            desired_width: 64.0,
-        },
+        "OnScreenKeyboard" => {
+            let open = crate::platform::shell::is_on_screen_keyboard_open();
+            WidgetRenderText {
+                id: "OnScreenKeyboard".into(),
+                primary: "Keyboard".into(),
+                secondary: if compact {
+                    String::new()
+                } else if open {
+                    "Open".into()
+                } else {
+                    "OSK".into()
+                },
+                progress_frac: None,
+                desired_width: 92.0,
+            }
+        }
         "Notifications" => WidgetRenderText {
             id: "Notifications".into(),
-            primary: "🔔".into(),
-            secondary: String::new(),
+            primary: "Alerts".into(),
+            secondary: if compact {
+                String::new()
+            } else if ctx.settings.focus_mode_enabled {
+                "DND On".into()
+            } else {
+                "Win+N".into()
+            },
             progress_frac: None,
-            desired_width: 44.0,
+            desired_width: 84.0,
         },
         "Audio" => {
             let pct = (ctx.master_volume * 100.0).round() as i32;
+            let active_apps = ctx.audio_sessions.iter().filter(|s| s.is_active).count();
             WidgetRenderText {
                 id: "Audio".into(),
                 primary: if ctx.master_muted {
@@ -905,13 +1123,23 @@ pub fn format_widget_tile(id: &str, ctx: &WidgetDataContext<'_>) -> WidgetRender
                 } else {
                     format!("{pct}%")
                 },
-                secondary: "Audio".into(),
+                secondary: if compact {
+                    String::new()
+                } else if ctx.master_muted {
+                    "Muted".into()
+                } else if active_apps == 1 {
+                    "1 app".into()
+                } else if active_apps > 1 {
+                    format!("{active_apps} apps")
+                } else {
+                    "Master".into()
+                },
                 progress_frac: Some(if ctx.master_muted {
                     0.0
                 } else {
                     ctx.master_volume
                 }),
-                desired_width: 76.0,
+                desired_width: 96.0,
             }
         }
         "Microphone" => WidgetRenderText {
@@ -919,33 +1147,55 @@ pub fn format_widget_tile(id: &str, ctx: &WidgetDataContext<'_>) -> WidgetRender
             primary: if ctx.mic_muted {
                 "Muted".into()
             } else {
-                "On".into()
+                "Mic On".into()
             },
-            secondary: "Microphone".into(),
-            progress_frac: None,
-            desired_width: 78.0,
-        },
-        "QuickSettings" => WidgetRenderText {
-            id: "QuickSettings".into(),
-            primary: if ctx.night_light_on {
-                "Night ON".into()
+            secondary: if compact {
+                String::new()
+            } else if ctx.mic_muted {
+                "Click unmute".into()
             } else {
-                "Quick".into()
+                "Live · Input".into()
             },
-            secondary: "Wi-Fi · BT".into(),
             progress_frac: None,
-            desired_width: 92.0,
+            desired_width: 112.0,
         },
+        "QuickSettings" => {
+            let vol_s = if ctx.master_muted {
+                "Muted".to_string()
+            } else {
+                format!("Vol {:.0}%", (ctx.master_volume * 100.0).round())
+            };
+            let sec = if compact {
+                String::new()
+            } else if ctx.settings.focus_mode_enabled {
+                format!("{vol_s} · DND")
+            } else {
+                vol_s
+            };
+            WidgetRenderText {
+                id: "QuickSettings".into(),
+                primary: if ctx.night_light_on {
+                    "Night ON".into()
+                } else {
+                    "Quick".into()
+                },
+                secondary: sec,
+                progress_frac: None,
+                desired_width: 108.0,
+            }
+        }
         "NightLight" => WidgetRenderText {
             id: "NightLight".into(),
-            primary: "Night light".into(),
-            secondary: if ctx.night_light_on {
-                "On".into()
+            primary: "Night Light".into(),
+            secondary: if compact {
+                String::new()
+            } else if ctx.night_light_on {
+                "Warm · On".into()
             } else {
                 "Off".into()
             },
             progress_frac: None,
-            desired_width: 92.0,
+            desired_width: 116.0,
         },
         "DoNotDisturb" => WidgetRenderText {
             id: "DoNotDisturb".into(),
@@ -954,76 +1204,123 @@ pub fn format_widget_tile(id: &str, ctx: &WidgetDataContext<'_>) -> WidgetRender
             } else {
                 "DND".into()
             },
-            secondary: "Focus".into(),
-            progress_frac: None,
-            desired_width: 72.0,
-        },
-        "KeyboardLayout" => WidgetRenderText {
-            id: "KeyboardLayout".into(),
-            primary: if ctx.hw.keyboard_layout.is_empty() {
-                "ENG".into()
+            secondary: if compact {
+                String::new()
+            } else if ctx.settings.focus_mode_enabled {
+                "Alerts muted".into()
             } else {
-                ctx.hw.keyboard_layout.clone()
+                "Alerts active".into()
             },
-            secondary: String::new(),
             progress_frac: None,
-            desired_width: 54.0,
+            desired_width: 112.0,
         },
+        "KeyboardLayout" => {
+            let code = if ctx.hw.keyboard_layout.is_empty() {
+                "ENG"
+            } else {
+                ctx.hw.keyboard_layout.as_str()
+            };
+            WidgetRenderText {
+                id: "KeyboardLayout".into(),
+                primary: code.to_string(),
+                secondary: if compact {
+                    String::new()
+                } else {
+                    crate::hardware::stats::keyboard_layout_name_for_code(code).into()
+                },
+                progress_frac: None,
+                desired_width: 96.0,
+            }
+        }
         "Focus" => WidgetRenderText {
             id: "Focus".into(),
             primary: ctx.focus.formatted(),
-            secondary: ctx.focus.phase_label().into(),
+            secondary: if compact {
+                String::new()
+            } else {
+                ctx.focus.session_label()
+            },
             progress_frac: Some(ctx.focus.progress()),
-            desired_width: 88.0,
+            desired_width: 112.0,
         },
         "ScreenTime" => {
+            let total = ctx.screen_time.today_total_secs();
             let top = ctx.screen_time.top_apps(1);
-            let sub = top
-                .first()
-                .map(|(app, _)| app.clone())
-                .unwrap_or_else(|| "Today".into());
+            let sub = if compact {
+                String::new()
+            } else if let Some((app, secs)) = top.first() {
+                if total > 0 {
+                    let share = (*secs as f32 / total as f32 * 100.0).clamp(0.0, 100.0);
+                    format!("{} · {:.0}%", trunc_chars(app, 10), share)
+                } else {
+                    trunc_chars(app, 14)
+                }
+            } else {
+                "Today".into()
+            };
             WidgetRenderText {
                 id: "ScreenTime".into(),
                 primary: ctx.screen_time.formatted_total(),
                 secondary: sub,
-                progress_frac: None,
-                desired_width: 92.0,
+                progress_frac: Some((total as f32 / (8.0 * 3600.0)).clamp(0.0, 1.0)),
+                desired_width: 114.0,
             }
         }
         "Todos" => {
             let done = ctx.todos.iter().filter(|t| t.done).count();
             let total = ctx.todos.len();
-            let next_txt = ctx
-                .todos
-                .iter()
-                .find(|t| !t.done)
-                .map(|t| t.text.chars().take(14).collect())
-                .unwrap_or_else(|| "All done".into());
-            let frac = if total > 0 {
-                Some(done as f32 / total as f32)
+            let next_txt = if compact {
+                String::new()
             } else {
-                Some(0.0)
+                ctx.todos
+                    .iter()
+                    .find(|t| !t.done)
+                    .map(|t| trunc_chars(&t.text, 16))
+                    .unwrap_or_else(|| {
+                        if total > 0 {
+                            "All done".into()
+                        } else {
+                            "Add task".into()
+                        }
+                    })
+            };
+            let frac = if total > 0 {
+                done as f32 / total as f32
+            } else {
+                0.0
             };
             WidgetRenderText {
                 id: "Todos".into(),
-                primary: format!("{done}/{total} To-Do"),
+                primary: if total > 0 && done == total {
+                    format!("{done}/{total} Done")
+                } else {
+                    format!("{done}/{total} To-Do")
+                },
                 secondary: next_txt,
-                progress_frac: frac,
-                desired_width: 108.0,
+                progress_frac: Some(frac),
+                desired_width: 122.0,
             }
         }
         "Notes" => {
-            let preview = ctx
-                .notes
-                .first()
-                .map(|n| n.text.chars().take(15).collect())
-                .unwrap_or_else(|| "Quick note".into());
+            let count = ctx.notes.len();
+            let preview = if compact {
+                String::new()
+            } else {
+                ctx.notes
+                    .first()
+                    .map(|n| trunc_chars(&n.text, 16))
+                    .unwrap_or_else(|| "Quick note".into())
+            };
             WidgetRenderText {
                 id: "Notes".into(),
-                primary: "Notes".into(),
+                primary: if count > 0 {
+                    format!("Notes ({count})")
+                } else {
+                    "Notes".into()
+                },
                 secondary: preview,
                 progress_frac: None,
-                desired_width: 102.0,
+                desired_width: 114.0,
             }
         }
         "Calendar" => {
@@ -1031,43 +1328,94 @@ pub fn format_widget_tile(id: &str, ctx: &WidgetDataContext<'_>) -> WidgetRender
             if let Some(ev) = next_upcoming_event(ctx.calendar_events, now_ep) {
                 WidgetRenderText {
                     id: "Calendar".into(),
-                    primary: ev.title.chars().take(14).collect(),
-                    secondary: format_time_until(ev.start_epoch, now_ep),
+                    primary: trunc_chars(&ev.title, 16),
+                    secondary: if compact {
+                        String::new()
+                    } else {
+                        format_time_until(ev.start_epoch, now_ep)
+                    },
                     progress_frac: None,
-                    desired_width: 112.0,
+                    desired_width: 124.0,
                 }
             } else {
                 WidgetRenderText {
                     id: "Calendar".into(),
                     primary: "Calendar".into(),
-                    secondary: "No events".into(),
+                    secondary: if compact {
+                        String::new()
+                    } else if ctx.settings.ical_urls.is_empty() {
+                        "Add .ics".into()
+                    } else {
+                        "All clear".into()
+                    },
                     progress_frac: None,
-                    desired_width: 96.0,
+                    desired_width: 102.0,
                 }
             }
         }
         "RecentFiles" => WidgetRenderText {
             id: "RecentFiles".into(),
             primary: "Recent".into(),
-            secondary: "Files".into(),
+            secondary: if compact {
+                String::new()
+            } else {
+                "Files".into()
+            },
             progress_frac: None,
-            desired_width: 72.0,
+            desired_width: 82.0,
         },
         "Crypto" => {
-            let first = ctx.market.crypto.first();
-            WidgetRenderText {
-                id: "Crypto".into(),
-                primary: first
-                    .map(|c| format!("{} ${:.0}", c.symbol.trim_end_matches("USDT"), c.price))
-                    .unwrap_or_else(|| "BTC —".into()),
-                secondary: ctx
-                    .market
-                    .crypto
-                    .get(1)
-                    .map(|c| format!("{} ${:.0}", c.symbol.trim_end_matches("USDT"), c.price))
-                    .unwrap_or_else(|| "Crypto".into()),
-                progress_frac: None,
-                desired_width: 106.0,
+            if let Some(first) = ctx.market.crypto.first() {
+                let sym = first.symbol.trim_end_matches("USDT");
+                let price_s = crate::hardware::market::format_crypto_price(first.price);
+                let secondary = if compact {
+                    String::new()
+                } else if first.change_24h_pct.abs() > 0.001 {
+                    let tail = ctx
+                        .market
+                        .crypto
+                        .get(1)
+                        .map(|c| {
+                            format!(
+                                " · {} {}",
+                                c.symbol.trim_end_matches("USDT"),
+                                crate::hardware::market::format_crypto_price(c.price)
+                            )
+                        })
+                        .unwrap_or_else(|| " (24h)".into());
+                    format!("{:+.1}%{tail}", first.change_24h_pct)
+                } else {
+                    ctx.market
+                        .crypto
+                        .get(1)
+                        .map(|c| {
+                            format!(
+                                "{} {}",
+                                c.symbol.trim_end_matches("USDT"),
+                                crate::hardware::market::format_crypto_price(c.price)
+                            )
+                        })
+                        .unwrap_or_else(|| "Binance".into())
+                };
+                WidgetRenderText {
+                    id: "Crypto".into(),
+                    primary: format!("{sym} {price_s}"),
+                    secondary,
+                    progress_frac: None,
+                    desired_width: 126.0,
+                }
+            } else {
+                WidgetRenderText {
+                    id: "Crypto".into(),
+                    primary: "Crypto".into(),
+                    secondary: if compact {
+                        String::new()
+                    } else {
+                        "Binance".into()
+                    },
+                    progress_frac: None,
+                    desired_width: 102.0,
+                }
             }
         }
         "Currency" => WidgetRenderText {
@@ -1076,25 +1424,45 @@ pub fn format_widget_tile(id: &str, ctx: &WidgetDataContext<'_>) -> WidgetRender
                 "{:.0} {}→{}",
                 ctx.settings.currency_amount, ctx.settings.currency_from, ctx.settings.currency_to
             ),
-            secondary: ctx
-                .market
-                .currency_rate
-                .map(|r| format!("{:.2}", ctx.settings.currency_amount * r))
-                .unwrap_or_else(|| "—".into()),
-            progress_frac: None,
-            desired_width: 98.0,
-        },
-        "GitHubActivity" => WidgetRenderText {
-            id: "GitHubActivity".into(),
-            primary: "GitHub".into(),
-            secondary: if ctx.market.github_summary.is_empty() {
-                "Connect user".into()
+            secondary: if compact {
+                String::new()
             } else {
-                ctx.market.github_summary.clone()
+                ctx.market
+                    .currency_rate
+                    .map(|r| {
+                        format!(
+                            "{:.2} {}",
+                            ctx.settings.currency_amount * r,
+                            ctx.settings.currency_to
+                        )
+                    })
+                    .unwrap_or_else(|| "Loading…".into())
             },
             progress_frac: None,
-            desired_width: 106.0,
+            desired_width: 112.0,
         },
+        "GitHubActivity" => {
+            let user = ctx.settings.github_username.trim();
+            WidgetRenderText {
+                id: "GitHubActivity".into(),
+                primary: if user.is_empty() {
+                    "GitHub".into()
+                } else {
+                    trunc_chars(user, 14)
+                },
+                secondary: if compact {
+                    String::new()
+                } else if !ctx.market.github_summary.is_empty() {
+                    trunc_chars(&ctx.market.github_summary, 18)
+                } else if user.is_empty() {
+                    "Connect user".into()
+                } else {
+                    "Loading…".into()
+                },
+                progress_frac: None,
+                desired_width: 116.0,
+            }
+        }
         "ActiveWindow" => {
             let app = if ctx.active_window_app.is_empty() {
                 "Desktop".to_string()
@@ -1135,10 +1503,14 @@ pub fn format_widget_tile(id: &str, ctx: &WidgetDataContext<'_>) -> WidgetRender
         }
         "PowerMenu" => WidgetRenderText {
             id: "PowerMenu".into(),
-            primary: "⏻ Power".into(),
-            secondary: String::new(),
+            primary: "Power".into(),
+            secondary: if compact {
+                String::new()
+            } else {
+                "Lock · Sleep".into()
+            },
             progress_frac: None,
-            desired_width: 74.0,
+            desired_width: 96.0,
         },
         "Screenshot" => WidgetRenderText {
             id: "Screenshot".into(),
@@ -1146,34 +1518,46 @@ pub fn format_widget_tile(id: &str, ctx: &WidgetDataContext<'_>) -> WidgetRender
             secondary: if compact {
                 String::new()
             } else {
-                "Capture".into()
+                "Win+Shift+S".into()
             },
             progress_frac: None,
-            desired_width: 78.0,
+            desired_width: 92.0,
         },
-        "ColorPicker" => WidgetRenderText {
-            id: "ColorPicker".into(),
-            primary: "#HEX".into(),
-            secondary: if compact {
-                String::new()
-            } else {
-                "Color".into()
-            },
-            progress_frac: None,
-            desired_width: 78.0,
-        },
+        "ColorPicker" => {
+            let clip_hex = ctx.clipboard_preview.trim();
+            let valid_hex = clip_hex.len() == 7
+                && clip_hex.starts_with('#')
+                && crate::theme::ColorRgba::from_hex(clip_hex).is_some();
+            WidgetRenderText {
+                id: "ColorPicker".into(),
+                primary: if valid_hex {
+                    clip_hex.to_ascii_uppercase()
+                } else {
+                    "#HEX".into()
+                },
+                secondary: if compact {
+                    String::new()
+                } else if valid_hex {
+                    "Copied · Pick".into()
+                } else {
+                    "Pick Color".into()
+                },
+                progress_frac: None,
+                desired_width: 96.0,
+            }
+        }
         "PowerToys" => WidgetRenderText {
             id: "PowerToys".into(),
             primary: "PowerToys".into(),
             secondary: if compact {
                 String::new()
             } else if crate::platform::powertoys::is_powertoys_installed() {
-                "Hub".into()
+                "Hub · Ready".into()
             } else {
                 "Install".into()
             },
             progress_frac: None,
-            desired_width: 86.0,
+            desired_width: 96.0,
         },
         "CustomScript" => {
             let label = if ctx.settings.custom_script_label.trim().is_empty() {
@@ -1204,57 +1588,73 @@ pub fn format_widget_tile(id: &str, ctx: &WidgetDataContext<'_>) -> WidgetRender
             }
         }
         "ClipboardQuick" => {
-            let clip = if ctx.clipboard_preview.is_empty() {
-                "Clip: Empty".to_string()
+            let has = !ctx.clipboard_preview.is_empty();
+            let clip = if has {
+                trunc_chars(ctx.clipboard_preview, 16)
             } else {
-                trunc_chars(ctx.clipboard_preview, 15)
+                "Clipboard".to_string()
             };
             WidgetRenderText {
                 id: "ClipboardQuick".into(),
                 primary: clip,
                 secondary: if compact {
                     String::new()
+                } else if has {
+                    format!("{} ch · Win+V", ctx.clipboard_preview.chars().count())
                 } else {
-                    "Win+V".into()
+                    "Empty · Win+V".into()
                 },
                 progress_frac: None,
-                desired_width: 112.0,
+                desired_width: 118.0,
             }
         }
         "AiLimits" => {
+            let mode = ctx.settings.ai_usage_ring;
             let mut active: Vec<&AiQuotaInfo> =
                 ctx.ai_quotas.iter().filter(|q| q.configured).collect();
-            if active.is_empty() {
-                active = ctx.ai_quotas.iter().take(2).collect();
-            }
-            let p0 = active
-                .first()
-                .map(|q| {
+            active.sort_by(|a, b| {
+                b.ring_percent(mode)
+                    .partial_cmp(&a.ring_percent(mode))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            if let Some(peak) = active.first() {
+                let peak_pct = peak.ring_percent(mode).clamp(0.0, 100.0);
+                let primary = format!("{} {:.0}%", peak.provider.short_name(), peak_pct);
+                let secondary = if compact {
+                    String::new()
+                } else if active.len() > 1 {
+                    let second = active[1];
+                    let second_pct = second.ring_percent(mode).clamp(0.0, 100.0);
                     format!(
-                        "{} {:.0}%",
-                        q.provider.short_name(),
-                        q.ring_percent(ctx.settings.ai_usage_ring)
+                        "{} {:.0}% · {} AI",
+                        second.provider.short_name(),
+                        second_pct,
+                        active.len()
                     )
-                })
-                .unwrap_or_else(|| "AI".into());
-            let p1 = active
-                .get(1)
-                .map(|q| {
-                    format!(
-                        "{} {:.0}%",
-                        q.provider.short_name(),
-                        q.ring_percent(ctx.settings.ai_usage_ring)
-                    )
-                })
-                .unwrap_or_else(|| "Limits".into());
-            WidgetRenderText {
-                id: "AiLimits".into(),
-                primary: p0,
-                secondary: p1,
-                progress_frac: active
-                    .first()
-                    .map(|q| q.ring_percent(ctx.settings.ai_usage_ring) / 100.0),
-                desired_width: 108.0,
+                } else {
+                    trunc_chars(&format!("{} · 1 AI", peak.reset_countdown), 18)
+                };
+                WidgetRenderText {
+                    id: "AiLimits".into(),
+                    primary,
+                    secondary,
+                    progress_frac: Some(peak_pct / 100.0),
+                    desired_width: 132.0,
+                }
+            } else {
+                WidgetRenderText {
+                    id: "AiLimits".into(),
+                    primary: "AI Quotas".into(),
+                    secondary: if compact {
+                        String::new()
+                    } else if ctx.ai_quotas.is_empty() {
+                        "Checking…".into()
+                    } else {
+                        "0 active".into()
+                    },
+                    progress_frac: Some(0.0),
+                    desired_width: 118.0,
+                }
             }
         }
         "Media" => {
@@ -1341,25 +1741,46 @@ pub fn format_widget_tile(id: &str, ctx: &WidgetDataContext<'_>) -> WidgetRender
                     desired_width: cfg.max_width.clamp(64.0, 240.0),
                 };
             }
-            if let Some(q) = ctx
-                .ai_quotas
-                .iter()
-                .find(|q| q.provider.widget_id().eq_ignore_ascii_case(other))
-            {
-                let pct = q.ring_percent(ctx.settings.ai_usage_ring);
+            if let Some(provider) = AiProviderId::from_widget_id(other) {
+                if let Some(q) = ctx.ai_quotas.iter().find(|q| q.provider == provider) {
+                    if q.configured {
+                        let pct = q.ring_percent(ctx.settings.ai_usage_ring).clamp(0.0, 100.0);
+                        return WidgetRenderText {
+                            id: other.to_string(),
+                            primary: format!("{} {:.0}%", provider.short_name(), pct),
+                            secondary: if compact {
+                                String::new()
+                            } else {
+                                trunc_chars(&q.reset_countdown, 16)
+                            },
+                            progress_frac: Some(pct / 100.0),
+                            desired_width: 114.0,
+                        };
+                    }
+                    return WidgetRenderText {
+                        id: other.to_string(),
+                        primary: provider.short_name().to_string(),
+                        secondary: if compact {
+                            String::new()
+                        } else {
+                            "Not set".into()
+                        },
+                        progress_frac: Some(0.0),
+                        desired_width: 104.0,
+                    };
+                }
                 return WidgetRenderText {
                     id: other.to_string(),
-                    primary: q.provider.short_name().to_string(),
-                    secondary: if q.configured {
-                        format!("{pct:.0}%")
+                    primary: provider.short_name().to_string(),
+                    secondary: if compact {
+                        String::new()
                     } else {
-                        "—".into()
+                        "Checking…".into()
                     },
-                    progress_frac: Some(pct / 100.0),
-                    desired_width: 82.0,
+                    progress_frac: None,
+                    desired_width: 104.0,
                 };
             }
-            let _ = AiProviderId::Claude;
             WidgetRenderText {
                 id: other.to_string(),
                 primary: other.to_string(),

@@ -39,7 +39,9 @@ pub struct AudioSnapshot {
     pub master_volume: f32,
     pub master_muted: bool,
     pub mic_muted: bool,
+    pub mic_volume: f32,
     pub default_output_name: String,
+    pub default_input_name: String,
     pub output_devices: Vec<AudioDeviceInfo>,
     pub input_devices: Vec<AudioDeviceInfo>,
     pub app_sessions: Vec<AudioSessionInfo>,
@@ -48,6 +50,7 @@ pub struct AudioSnapshot {
 pub enum AudioCommand {
     SetMasterVolume(f32),
     ToggleMasterMute,
+    SetMicVolume(f32),
     ToggleMicMute,
     SetSessionVolume {
         pid: u32,
@@ -202,6 +205,13 @@ unsafe fn handle_audio_cmd(enumerator: &IMMDeviceEnumerator, cmd: AudioCommand) 
                 if let Ok(ep) = dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
                     let cur = ep.GetMute().map(|b| b.as_bool()).unwrap_or(false);
                     let _ = ep.SetMute(!cur, &GUID::zeroed());
+                }
+            }
+        }
+        AudioCommand::SetMicVolume(v) => {
+            if let Ok(dev) = enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) {
+                if let Ok(ep) = dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
+                    let _ = ep.SetMasterVolumeLevelScalar(v.clamp(0.0, 1.0), &GUID::zeroed());
                 }
             }
         }
@@ -379,19 +389,26 @@ unsafe fn poll_audio_snapshot(
 
     let output_devices = list_devices(enumerator, false);
     let input_devices = list_devices(enumerator, true);
-    let mic_muted = enumerator
-        .GetDefaultAudioEndpoint(eCapture, eConsole)
-        .ok()
-        .and_then(|d| d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).ok())
-        .and_then(|ep| ep.GetMute().ok())
-        .map(|b| b.as_bool())
-        .unwrap_or(false);
+    let mut mic_muted = false;
+    let mut mic_volume = 1.0f32;
+    let mut default_input_name = String::from("Microphone");
+    if let Ok(cap_dev) = enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) {
+        if let Some(name) = read_device_name(&cap_dev) {
+            default_input_name = name;
+        }
+        if let Ok(ep) = cap_dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
+            mic_muted = ep.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+            mic_volume = ep.GetMasterVolumeLevelScalar().unwrap_or(1.0);
+        }
+    }
 
     let changed = if let Ok(guard) = snap_arc.read() {
         (guard.master_volume - master_volume).abs() > 0.004
             || guard.master_muted != master_muted
             || guard.mic_muted != mic_muted
+            || (guard.mic_volume - mic_volume).abs() > 0.01
             || guard.default_output_name != default_output_name
+            || guard.default_input_name != default_input_name
             || guard.app_sessions.len() != app_sessions.len()
             || guard.output_devices.len() != output_devices.len()
             || app_sessions
@@ -411,7 +428,9 @@ unsafe fn poll_audio_snapshot(
         guard.master_volume = master_volume;
         guard.master_muted = master_muted;
         guard.mic_muted = mic_muted;
+        guard.mic_volume = mic_volume;
         guard.default_output_name = default_output_name;
+        guard.default_input_name = default_input_name;
         guard.output_devices = output_devices;
         guard.input_devices = input_devices;
         guard.app_sessions = app_sessions;

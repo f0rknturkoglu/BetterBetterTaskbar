@@ -1,6 +1,6 @@
 use std::path::Path;
 use windows::core::{w, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{HANDLE, HGLOBAL};
+use windows::Win32::Foundation::{HANDLE, HGLOBAL, LPARAM, WPARAM};
 use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
 use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows::Win32::System::Registry::{
@@ -9,13 +9,15 @@ use windows::Win32::System::Registry::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_A, VK_CONTROL, VK_D,
-    VK_LEFT, VK_LWIN, VK_N, VK_RIGHT, VK_S, VK_SHIFT, VK_TAB, VK_V,
+    VK_F4, VK_LEFT, VK_LWIN, VK_N, VK_RIGHT, VK_S, VK_SHIFT, VK_TAB, VK_V,
 };
 use windows::Win32::UI::Shell::{
     SHEmptyRecycleBinW, SHFileOperationW, SHQueryRecycleBinW, ShellExecuteW, FOF_ALLOWUNDO,
     FOF_NOCONFIRMATION, FOF_SILENT, FO_DELETE, SHERB_NOPROGRESSUI, SHFILEOPSTRUCTW, SHQUERYRBINFO,
 };
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowW, IsWindowVisible, PostMessageW, SW_SHOW, WM_CLOSE,
+};
 
 pub fn open_windows_start() {
     send_key_combo(&[VK_LWIN.0]);
@@ -38,6 +40,10 @@ pub fn new_virtual_desktop() {
     send_key_combo(&[VK_LWIN.0, VK_CONTROL.0, VK_D.0]);
 }
 
+pub fn close_virtual_desktop() {
+    send_key_combo(&[VK_LWIN.0, VK_CONTROL.0, VK_F4.0]);
+}
+
 pub fn toggle_show_desktop() {
     send_key_combo(&[VK_LWIN.0, VK_D.0]);
 }
@@ -51,9 +57,28 @@ pub fn open_windows_quick_settings() {
     send_key_combo(&[VK_LWIN.0, VK_A.0]);
 }
 
+pub fn is_on_screen_keyboard_open() -> bool {
+    unsafe {
+        FindWindowW(w!("OSKMainClass"), None)
+            .is_ok_and(|h| !h.0.is_null() && IsWindowVisible(h).as_bool())
+    }
+}
+
 pub fn toggle_on_screen_keyboard() {
     unsafe {
+        if let Ok(hwnd) = FindWindowW(w!("OSKMainClass"), None) {
+            if !hwnd.0.is_null() && IsWindowVisible(hwnd).as_bool() {
+                let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                return;
+            }
+        }
         let _ = ShellExecuteW(None, w!("open"), w!("osk.exe"), None, None, SW_SHOW);
+    }
+}
+
+pub fn open_touch_keyboard() {
+    unsafe {
+        let _ = ShellExecuteW(None, w!("open"), w!("TabTip.exe"), None, None, SW_SHOW);
     }
 }
 
@@ -61,6 +86,75 @@ pub fn lock_workstation() {
     unsafe {
         let _ = windows::Win32::System::Shutdown::LockWorkStation();
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct RecentFileEntry {
+    pub name: String,
+    pub path: String,
+    pub ext: String,
+    pub modified_label: String,
+}
+
+pub fn list_recent_files(limit: usize) -> Vec<RecentFileEntry> {
+    let Ok(appdata) = std::env::var("APPDATA") else {
+        return Vec::new();
+    };
+    let dir = std::path::PathBuf::from(appdata)
+        .join("Microsoft")
+        .join("Windows")
+        .join("Recent");
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let now = std::time::SystemTime::now();
+    let mut rows: Vec<(std::time::SystemTime, RecentFileEntry)> = Vec::new();
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let Some(fname) = p.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Some(stripped) = fname.strip_suffix(".lnk") else {
+            continue;
+        };
+        if stripped.is_empty() || stripped.starts_with('.') {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        let age_secs = now.duration_since(mtime).map(|d| d.as_secs()).unwrap_or(0);
+        let modified_label = if age_secs < 60 {
+            "Just now".into()
+        } else if age_secs < 3600 {
+            format!("{}m ago", age_secs / 60)
+        } else if age_secs < 86_400 {
+            format!("{}h ago", age_secs / 3600)
+        } else {
+            format!("{}d ago", age_secs / 86_400)
+        };
+        let ext = Path::new(stripped)
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.chars().take(4).collect::<String>().to_ascii_uppercase())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "FILE".into());
+        rows.push((
+            mtime,
+            RecentFileEntry {
+                name: stripped.to_string(),
+                path: p.to_string_lossy().into_owned(),
+                ext,
+                modified_label,
+            },
+        ));
+    }
+    rows.sort_by_key(|r| std::cmp::Reverse(r.0));
+    rows.into_iter().take(limit).map(|(_, e)| e).collect()
 }
 
 pub fn open_recent_files_folder() {
@@ -74,8 +168,37 @@ pub fn open_clipboard_history() {
     send_key_combo(&[VK_LWIN.0, VK_V.0]);
 }
 
+pub fn clear_clipboard() -> bool {
+    use windows::Win32::System::DataExchange::EmptyClipboard;
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return false;
+        }
+        let ok = EmptyClipboard().is_ok();
+        let _ = CloseClipboard();
+        ok
+    }
+}
+
 pub fn open_snipping_tool() {
     send_key_combo(&[VK_LWIN.0, VK_SHIFT.0, VK_S.0]);
+}
+
+pub fn open_snipping_tool_app() {
+    open_url("ms-screenclip:");
+}
+
+pub fn open_screenshots_folder() {
+    if let Ok(up) = std::env::var("USERPROFILE") {
+        let shots = std::path::PathBuf::from(&up)
+            .join("Pictures")
+            .join("Screenshots");
+        if shots.is_dir() {
+            open_folder(&shots.to_string_lossy());
+        } else {
+            open_folder(&format!("{up}\\Pictures"));
+        }
+    }
 }
 
 /// Samples the pixel color under the cursor, formats `#RRGGBB`, copies it to the clipboard,

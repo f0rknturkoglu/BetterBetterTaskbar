@@ -81,6 +81,31 @@ impl ScreenTimeTracker {
         self.data.total_secs
     }
 
+    pub fn hourly_secs(&self) -> &[u64; 24] {
+        &self.data.hourly_secs
+    }
+
+    pub fn reset_today(&mut self) {
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        self.data = ScreenTimeData {
+            date_ymd: today,
+            ..Default::default()
+        };
+        self.unsaved_ticks = 0;
+        let _ = self.save();
+    }
+
+    pub fn formatted_compact(&self) -> String {
+        let mins = self.data.total_secs / 60;
+        let h = mins / 60;
+        let m = mins % 60;
+        if h > 0 {
+            format!("{h}h{m:02}")
+        } else {
+            format!("{m}m")
+        }
+    }
+
     pub fn formatted_total(&self) -> String {
         let mins = self.data.total_secs / 60;
         let h = mins / 60;

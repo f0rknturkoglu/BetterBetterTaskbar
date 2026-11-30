@@ -2,7 +2,7 @@ use crate::automations::{AutomationEngine, AutomationTrigger};
 use crate::config::{AppSettings, EmptySpaceDoubleClickAction, Localization, SettingsStore};
 use crate::hardware::{
     eject_usb_drive, list_removable_usb_drives,
-    market::{fetch_crypto_tickers, fetch_currency_rate, fetch_github_activity},
+    market::fetch_crypto_tickers,
     AiProviderId, AiUsageService, BrightnessController, HardwareReader, HardwareSnapshot,
     MarketSnapshot, ProcessSampler, QuickSettingsAction, QuickSettingsService, RemovableDrive,
     TopProcessStats, WeatherService, WeatherSnapshot, WirelessBatteryAggregator,
@@ -24,11 +24,12 @@ use crate::platform::recovery::{
     heal_pending_journals_on_startup, mark_clean_exit, restore_native_taskbars, write_heartbeat,
 };
 use crate::platform::shell::{
-    is_scheduled_task_installed, lock_workstation, open_clipboard_history,
-    open_notifications_center, open_recent_files_folder, open_recycle_bin, open_snipping_tool,
-    open_task_manager, open_url, read_clipboard_preview, sample_cursor_pixel_hex,
-    set_scheduled_task_autostart, set_startup_enabled, sleep_workstation, switch_virtual_desktop,
-    toggle_on_screen_keyboard, toggle_show_desktop,
+    close_virtual_desktop, is_scheduled_task_installed, lock_workstation, new_virtual_desktop,
+    open_clipboard_history, open_folder, open_notifications_center, open_recent_files_folder,
+    open_recycle_bin, open_snipping_tool, open_task_manager, open_task_view, open_touch_keyboard,
+    open_url, read_clipboard_preview, restart_workstation, sample_cursor_pixel_hex,
+    set_scheduled_task_autostart, set_startup_enabled, shutdown_workstation, sleep_workstation,
+    switch_virtual_desktop, toggle_on_screen_keyboard, toggle_show_desktop,
 };
 use crate::platform::taskbar::{AppBarRegistration, TaskbarReplacementSession};
 use crate::platform::tray::{discover_tray_apps, OwnTrayIcon, TrayAppItem};
@@ -52,6 +53,7 @@ use crate::ui::preview_window::PreviewWindow;
 use crate::ui::settings_window::{SettingsUiAction, SettingsWindow};
 use crate::ui::tray_popup::{TrayPopupAction, TrayPopupWindow};
 use crate::ui::volume_flyout::VolumeFlyoutWindow;
+use crate::ui::widget_popover::PopoverContent;
 use crate::ui::window_base::{register_class, WM_APP_STATE_UPDATED, WM_APP_TRAY_CALLBACK};
 use crate::widgets::focus::{CountdownState, FocusTimerState, StopwatchState};
 use crate::widgets::WidgetDataContext;
@@ -249,8 +251,8 @@ pub fn run_interactive(open_settings_on_start: bool) {
         settings.taskbar_visualizer_centered_bars,
     );
 
-    let _hotkeys = HotkeyWorker::start(
-        hk_tx,
+    let hotkeys = HotkeyWorker::start(
+        hk_tx.clone(),
         settings.launcher_hotkey,
         settings.dock_hotkey,
         settings.volume_flyout_shortcut_enabled,
@@ -341,6 +343,7 @@ pub fn run_interactive(open_settings_on_start: bool) {
     let lockkeys_flyout = LockKeysFlyoutWindow::new(&settings, &tokens);
     let launcher = LauncherWindow::new(&settings, &tokens, smart_tx);
     let tray_popup = TrayPopupWindow::new(&settings, &tokens, tray_tx);
+    let stack_popup = crate::ui::stack_popup::StackPopup::new(&tokens);
     let mut settings_win = SettingsWindow::new(&settings, &tokens, set_tx);
     let own_tray = Some(OwnTrayIcon::new(
         ctrl_hwnd,
@@ -369,6 +372,7 @@ pub fn run_interactive(open_settings_on_start: bool) {
         settings.focus_sessions,
     );
     let dnd_enabled = settings.focus_mode_enabled;
+    crate::platform::powertoys::set_always_awake(settings.powertoys_always_awake);
 
     let mut state = Box::new(AppController {
         _ctrl_hwnd: ctrl_hwnd,
@@ -394,6 +398,7 @@ pub fn run_interactive(open_settings_on_start: bool) {
         countdown_done_at: None,
         launcher,
         tray_popup,
+        stack_popup,
         settings_win,
         smtc,
         audio,
@@ -431,6 +436,12 @@ pub fn run_interactive(open_settings_on_start: bool) {
         last_wireless_poll: Instant::now() - Duration::from_secs(60),
         last_ai_poll: Instant::now() - Duration::from_secs(60),
         ai_poll_in_flight: false,
+        last_ai_updated: None,
+        ai_popover_show_all: false,
+        ai_popover_focused: None,
+        last_kbd_target_hwnd: None,
+        recent_files_cache: Vec::new(),
+        color_history: Vec::new(),
         last_proc_poll: Instant::now() - Duration::from_secs(60),
         last_tray_poll: Instant::now() - Duration::from_secs(10),
         pinned_tray_items: Vec::new(),
@@ -446,7 +457,9 @@ pub fn run_interactive(open_settings_on_start: bool) {
         mf_rx,
         tray_rx,
         set_rx,
+        hk_tx,
         hk_rx,
+        hotkeys: Some(hotkeys),
         hc_rx,
         hot_corners,
         win_rx,
@@ -552,6 +565,7 @@ struct AppController {
     countdown_done_at: Option<Instant>,
     launcher: Option<LauncherWindow>,
     tray_popup: Option<TrayPopupWindow>,
+    stack_popup: Option<crate::ui::stack_popup::StackPopup>,
     settings_win: Option<SettingsWindow>,
 
     smtc: SmtcManager,
@@ -590,6 +604,12 @@ struct AppController {
     last_wireless_poll: Instant,
     last_ai_poll: Instant,
     ai_poll_in_flight: bool,
+    last_ai_updated: Option<String>,
+    ai_popover_show_all: bool,
+    ai_popover_focused: Option<AiProviderId>,
+    last_kbd_target_hwnd: Option<usize>,
+    recent_files_cache: Vec<crate::platform::shell::RecentFileEntry>,
+    color_history: Vec<(String, u8, u8, u8)>,
     last_proc_poll: Instant,
     last_tray_poll: Instant,
     pinned_tray_items: Vec<TrayAppItem>,
@@ -606,7 +626,9 @@ struct AppController {
     mf_rx: Receiver<MediaFlyoutAction>,
     tray_rx: Receiver<TrayPopupAction>,
     set_rx: Receiver<SettingsUiAction>,
+    hk_tx: mpsc::Sender<HotkeyEvent>,
     hk_rx: Receiver<HotkeyEvent>,
+    hotkeys: Option<HotkeyWorker>,
     hc_rx: Receiver<crate::platform::hot_corners::Corner>,
     hot_corners: crate::platform::hot_corners::HotCornerWorker,
     win_rx: Receiver<WindowTrackerEvent>,
@@ -670,15 +692,34 @@ impl AppController {
         }
         while let Ok(evs) = self.cal_rx.try_recv() {
             self.calendar_events = evs;
+            let content = self.popover_content("Calendar");
+            if let (Some(ref mut p), Some(c)) = (&mut self.widget_popover, content) {
+                if p.open_widget() == Some("Calendar") {
+                    p.update(c);
+                }
+            }
             dirty = true;
         }
         while let Ok(mkt) = self.mkt_rx.try_recv() {
             self.market = mkt;
+            let open_mkt = self
+                .widget_popover
+                .as_ref()
+                .and_then(|p| p.open_widget().map(str::to_string))
+                .filter(|w| w == "Crypto" || w == "Currency" || w == "GitHubActivity");
+            if let Some(wid) = open_mkt {
+                let content = self.popover_content(&wid);
+                if let (Some(ref mut p), Some(c)) = (&mut self.widget_popover, content) {
+                    p.update(c);
+                }
+            }
             dirty = true;
         }
         while let Ok(quotas) = self.ai_rx.try_recv() {
             self.ai_quotas = quotas;
             self.ai_poll_in_flight = false;
+            self.last_ai_updated = Some(chrono::Local::now().format("%H:%M:%S").to_string());
+            self.refresh_ai_popover_if_open();
             dirty = true;
         }
         while let Ok(out) = self.script_rx.try_recv() {
@@ -790,10 +831,37 @@ impl AppController {
                     // the next poll.
                     if id == "BluetoothBattery" || id == "QuickSettings" {
                         self.refresh_wireless();
+                    } else if id == "UsbEject" {
+                        self.usb_drives = list_removable_usb_drives();
+                    } else if id == "AiLimits" || id.starts_with("AiUsage") {
+                        self.ai_popover_focused = AiProviderId::from_widget_id(&id);
+                        if self.ai_quotas.is_empty() && !self.ai_poll_in_flight {
+                            self.trigger_ai_quota_poll();
+                        }
+                    } else if id == "KeyboardLayout" {
+                        self.last_kbd_target_hwnd = self
+                            .tracked_windows
+                            .iter()
+                            .find(|w| w.is_foreground)
+                            .map(|w| w.hwnd_raw);
+                    } else if id == "RecentFiles" {
+                        self.recent_files_cache = crate::platform::shell::list_recent_files(8);
+                    } else if id == "ClipboardQuick" {
+                        self.clipboard_preview = read_clipboard_preview(320);
+                    } else if (id == "Crypto" && self.market.crypto.is_empty())
+                        || (id == "Currency" && self.market.currency_rate.is_none())
+                        || (id == "GitHubActivity"
+                            && self.market.github_summary.is_empty()
+                            && !self.settings.github_username.trim().is_empty())
+                    {
+                        self.trigger_market_poll();
                     }
                     let content = self.popover_content(&id);
                     if let (Some(ref mut pop), Some(content)) = (&mut self.widget_popover, content)
                     {
+                        if let Some(ref mut sp) = self.stack_popup {
+                            sp.hide();
+                        }
                         if pop.is_shown_for(&id) {
                             pop.hide();
                         } else {
@@ -838,8 +906,43 @@ impl AppController {
                     }
                 }
                 DockAction::ToggleTrayPopup(anchor) => {
+                    if let Some(ref mut sp) = self.stack_popup {
+                        sp.hide();
+                    }
                     if let Some(ref mut tp) = self.tray_popup {
                         tp.toggle(anchor, &self.settings, &self.tokens);
+                    }
+                }
+                DockAction::ToggleStackPopup {
+                    folder,
+                    anchor,
+                    edge,
+                } => {
+                    if let Some(ref mut pop) = self.widget_popover {
+                        pop.hide();
+                    }
+                    if let Some(ref mut tp) = self.tray_popup {
+                        if tp.is_visible() {
+                            tp.toggle(anchor, &self.settings, &self.tokens);
+                        }
+                    }
+                    if let Some(ref mut vf) = self.volume_flyout {
+                        vf.hide();
+                    }
+                    match self.stack_popup {
+                        Some(ref mut p) if p.is_open_for(&folder) || p.just_closed_for(&folder) => {
+                            p.hide();
+                        }
+                        Some(ref mut p) => {
+                            p.open(&folder, anchor, edge, &self.monitors, &self.tokens);
+                        }
+                        None => {
+                            if folder == crate::ui::stack_popup::RECYCLE_KEY {
+                                open_recycle_bin();
+                            } else {
+                                open_folder(&folder);
+                            }
+                        }
                     }
                 }
                 DockAction::OpenMediaFlyout => {
@@ -861,6 +964,7 @@ impl AppController {
                         }
                     }
                     self.audio.send(AudioCommand::Refresh);
+                    self.refresh_wireless();
                     if !self.settings.volume_control_above_media_flyout {
                         if let Some(ref mut mf) = self.media_flyout {
                             mf.hide();
@@ -868,6 +972,7 @@ impl AppController {
                     }
                     let mf_rc = self.media_flyout.as_ref().and_then(|m| m.current_rect());
                     if let Some(ref mut vf) = self.volume_flyout {
+                        vf.refresh_bluetooth(&self.wireless);
                         vf.show(true, &self.monitors, mf_rc, self.audio_anchor);
                     }
                 }
@@ -896,6 +1001,17 @@ impl AppController {
                     "QuickSettings" => QuickSettingsService::trigger(QuickSettingsAction::Networks),
                     "NightLight" => {
                         crate::hardware::quick_settings::toggle_night_light_or_open_settings();
+                        let on = crate::hardware::quick_settings::is_night_light_enabled();
+                        for isl in &mut self.islands {
+                            isl.show_osd(
+                                if on {
+                                    "Night Light On"
+                                } else {
+                                    "Night Light Off"
+                                },
+                                if on { 1.0 } else { 0.0 },
+                            );
+                        }
                         dirty = true;
                     }
                     "SystemStats" | "TopCpu" | "TopRam" => open_task_manager(),
@@ -903,7 +1019,20 @@ impl AppController {
                         self.settings.clock_show_seconds = !self.settings.clock_show_seconds;
                         let _ = SettingsStore::save(&self.settings);
                     }
-                    "Microphone" => self.audio.send(AudioCommand::ToggleMicMute),
+                    "Microphone" => {
+                        let will_mute = !self.audio.snapshot().mic_muted;
+                        self.audio.send(AudioCommand::ToggleMicMute);
+                        for isl in &mut self.islands {
+                            isl.show_osd(
+                                if will_mute {
+                                    "Microphone Muted"
+                                } else {
+                                    "Microphone On"
+                                },
+                                if will_mute { 0.0 } else { 1.0 },
+                            );
+                        }
+                    }
                     "Brightness" => {
                         let next = match self.brightness_pct {
                             0..=35 => 50,
@@ -941,6 +1070,16 @@ impl AppController {
                         self.dnd_enabled = !self.dnd_enabled;
                         self.settings.focus_mode_enabled = self.dnd_enabled;
                         let _ = SettingsStore::save(&self.settings);
+                        for isl in &mut self.islands {
+                            isl.show_osd(
+                                if self.dnd_enabled {
+                                    "Do Not Disturb On"
+                                } else {
+                                    "Do Not Disturb Off"
+                                },
+                                if self.dnd_enabled { 1.0 } else { 0.0 },
+                            );
+                        }
                     }
                     "RecentFiles" => open_recent_files_folder(),
                     "ClipboardQuick" => open_clipboard_history(),
@@ -1352,11 +1491,13 @@ impl AppController {
         while let Ok(hk) = self.hk_rx.try_recv() {
             match hk {
                 HotkeyEvent::ToggleLauncher => {
-                    let idx = monitor_with_cursor(&self.monitors);
-                    if let (Some(ref mut l), Some(mon)) =
-                        (&mut self.launcher, self.monitors.get(idx))
-                    {
-                        l.toggle(mon, &self.settings, &self.tokens);
+                    if self.settings.launcher_hotkey != crate::config::HotkeyChoice::Disabled {
+                        let idx = monitor_with_cursor(&self.monitors);
+                        if let (Some(ref mut l), Some(mon)) =
+                            (&mut self.launcher, self.monitors.get(idx))
+                        {
+                            l.toggle(mon, &self.settings, &self.tokens);
+                        }
                     }
                 }
                 HotkeyEvent::ToggleDock => {
@@ -1365,8 +1506,10 @@ impl AppController {
                 }
                 HotkeyEvent::ToggleVolumeFlyout => {
                     self.audio.send(AudioCommand::Refresh);
+                    self.refresh_wireless();
                     let mf_rc = self.media_flyout.as_ref().and_then(|m| m.current_rect());
                     if let Some(ref mut vf) = self.volume_flyout {
+                        vf.refresh_bluetooth(&self.wireless);
                         vf.show(true, &self.monitors, mf_rc, self.audio_anchor);
                     }
                 }
@@ -1514,9 +1657,62 @@ impl AppController {
             "SystemStats" => PopoverContent::System {
                 hw: self.hw_snap.clone(),
             },
+            "TopCpu" => PopoverContent::TopProcesses {
+                mode_cpu: true,
+                hw: self.hw_snap.clone(),
+                procs: self.top_procs.clone(),
+            },
+            "TopRam" => PopoverContent::TopProcesses {
+                mode_cpu: false,
+                hw: self.hw_snap.clone(),
+                procs: self.top_procs.clone(),
+            },
+            "Brightness" => PopoverContent::Brightness {
+                percent: self.brightness_pct,
+                monitors: self.brightness_ctrl.monitors().to_vec(),
+                night_light_on: QuickSettingsService::read_state().night_light_on,
+            },
+            "NetSpeed" => PopoverContent::NetSpeed {
+                hw: self.hw_snap.clone(),
+            },
+            "Battery" => PopoverContent::Battery {
+                hw: self.hw_snap.clone(),
+            },
+            "UsbEject" => PopoverContent::UsbEject {
+                drives: self.usb_drives.clone(),
+            },
+            "VirtualDesktops" => PopoverContent::VirtualDesktops {
+                index: self.virtual_desktop_index,
+                count: self.virtual_desktop_count,
+            },
+            "PowerMenu" => PopoverContent::PowerMenu {
+                battery_pct: self.hw_snap.battery_percent,
+                charging: self.hw_snap.battery_charging,
+            },
             "Clock" => PopoverContent::Clock {
                 world: self.settings.world_clock_cities.clone(),
                 h24: self.settings.clock_24_hour,
+            },
+            "SunriseSunset" => PopoverContent::SunriseSunset {
+                snap: crate::productivity::sunrise::today_solar_snapshot(
+                    self.settings.sunrise_lat,
+                    self.settings.sunrise_lon,
+                ),
+                lat: self.settings.sunrise_lat,
+                lon: self.settings.sunrise_lon,
+            },
+            "DayProgress" => PopoverContent::DayProgress {
+                snap: crate::widgets::DayProgressSnapshot::now(),
+            },
+            "Stopwatch" => PopoverContent::Stopwatch {
+                running: self.stopwatch.running,
+                elapsed_sec: self.stopwatch.elapsed_sec,
+                laps: self.stopwatch.laps.clone(),
+            },
+            "Countdown" => PopoverContent::Countdown {
+                running: self.countdown.running,
+                total_sec: self.countdown.total_sec,
+                remaining_sec: self.countdown.remaining_sec,
             },
             "Storage" => PopoverContent::Storage {
                 drives: crate::hardware::stats::sample_drives_detailed(),
@@ -1535,32 +1731,82 @@ impl AppController {
                     brightness_pct: self.brightness_pct,
                     master_volume: audio.master_volume,
                     master_muted: audio.master_muted,
+                    mic_muted: audio.mic_muted,
                     battery_pct: self.hw_snap.battery_percent,
                     battery_charging: self.hw_snap.battery_charging,
                     wireless: self.wireless.clone(),
                 }
             }
+            "KeyboardLayout" => PopoverContent::KeyboardLayout {
+                layouts: crate::hardware::stats::list_keyboard_layouts(),
+                active_code: self.hw_snap.keyboard_layout.clone(),
+            },
             "Notes" => PopoverContent::Notes {
                 items: self.notes.notes().to_vec(),
             },
             "ScreenTime" => PopoverContent::ScreenTime {
                 total_formatted: self.screen_time.formatted_total(),
+                total_secs: self.screen_time.today_total_secs(),
+                hourly_secs: *self.screen_time.hourly_secs(),
                 top_apps: self.screen_time.top_apps(6),
             },
             "Calendar" => PopoverContent::Calendar {
                 events: self.calendar_events.clone(),
             },
+            "Focus" => PopoverContent::Focus {
+                running: self.focus_state.running,
+                is_break: matches!(
+                    self.focus_state.phase,
+                    crate::widgets::focus::FocusPhase::Break
+                ),
+                remaining_sec: self.focus_state.remaining_sec,
+                total_sec: self.focus_state.total_sec,
+                session_index: self.focus_state.session_index,
+                total_sessions: self.focus_state.total_sessions,
+                work_minutes: self.focus_state.work_minutes,
+                break_minutes: self.focus_state.break_minutes,
+            },
+            "RecentFiles" => PopoverContent::RecentFiles {
+                files: if self.recent_files_cache.is_empty() {
+                    crate::platform::shell::list_recent_files(8)
+                } else {
+                    self.recent_files_cache.clone()
+                },
+            },
+            "ClipboardQuick" => PopoverContent::Clipboard {
+                char_count: self.clipboard_preview.chars().count(),
+                preview: self.clipboard_preview.clone(),
+            },
             "BluetoothBattery" => PopoverContent::BluetoothBattery {
                 devices: self.wireless.clone(),
             },
-            "AiLimits" => PopoverContent::AiLimits {
-                quotas: self.ai_quotas.clone(),
-            },
-            w if w.starts_with("AiUsage") => PopoverContent::AiLimits {
-                quotas: self.ai_quotas.clone(),
-            },
+            "AiLimits" => self.build_ai_popover_content(None),
+            w if w.starts_with("AiUsage") => {
+                self.build_ai_popover_content(AiProviderId::from_widget_id(w))
+            }
             "PowerToys" => PopoverContent::PowerToys {
                 installed: crate::platform::powertoys::is_powertoys_installed(),
+                awake_on: crate::platform::powertoys::is_always_awake_enabled(),
+            },
+            "Crypto" => PopoverContent::Crypto {
+                tickers: self.market.crypto.clone(),
+                last_updated: self.market.last_updated.clone(),
+            },
+            "Currency" => PopoverContent::Currency {
+                from: self.settings.currency_from.clone(),
+                to: self.settings.currency_to.clone(),
+                amount: self.settings.currency_amount,
+                rate: self.market.currency_rate,
+                date: self.market.currency_date.clone(),
+            },
+            "GitHubActivity" => PopoverContent::GitHubActivity {
+                username: self.settings.github_username.clone(),
+                summary: self.market.github_summary.clone(),
+                push_count: self.market.github_push_count,
+                events: self.market.github_events.clone(),
+            },
+            "ColorPicker" => PopoverContent::ColorPicker {
+                history: self.color_history.clone(),
             },
             "CustomScript" => PopoverContent::CustomScript {
                 label: self.settings.custom_script_label.clone(),
@@ -1772,11 +2018,83 @@ impl AppController {
                 return;
             }
             "audio" => {
+                if val == "toggle_mute" {
+                    self.audio.send(AudioCommand::ToggleMasterMute);
+                    self.refresh_all(false);
+                    return;
+                }
                 self.audio.send(AudioCommand::Refresh);
                 let mf_rc = self.media_flyout.as_ref().and_then(|m| m.current_rect());
                 if let Some(ref mut vf) = self.volume_flyout {
                     vf.show(true, &self.monitors, mf_rc, self.audio_anchor);
                 }
+                return;
+            }
+            "mic" => {
+                if val == "toggle" {
+                    self.audio.send(AudioCommand::ToggleMicMute);
+                    self.refresh_all(false);
+                }
+                return;
+            }
+            "qs_mic" => {
+                self.audio.send(AudioCommand::ToggleMicMute);
+                let qs_content = self.popover_content("QuickSettings");
+                if let (
+                    Some(ref mut p),
+                    Some(PopoverContent::QuickSettings {
+                        night_light_on,
+                        dnd_on,
+                        wifi_on,
+                        bt_on,
+                        brightness_pct,
+                        master_volume,
+                        master_muted,
+                        mic_muted,
+                        battery_pct,
+                        battery_charging,
+                        wireless,
+                    }),
+                ) = (&mut self.widget_popover, qs_content)
+                {
+                    if p.open_widget() == Some("QuickSettings") {
+                        p.update(PopoverContent::QuickSettings {
+                            night_light_on,
+                            dnd_on,
+                            wifi_on,
+                            bt_on,
+                            brightness_pct,
+                            master_volume,
+                            master_muted,
+                            mic_muted: !mic_muted,
+                            battery_pct,
+                            battery_charging,
+                            wireless,
+                        });
+                    }
+                }
+                self.refresh_all(false);
+                return;
+            }
+            "kbd" => {
+                let target = self.last_kbd_target_hwnd;
+                if val == "next" {
+                    crate::hardware::stats::switch_keyboard_layout(target, None, true);
+                } else if val == "prev" {
+                    crate::hardware::stats::switch_keyboard_layout(target, None, false);
+                } else if let Some(hkl_s) = val.strip_prefix("set:") {
+                    if let Ok(hkl) = hkl_s.parse::<isize>() {
+                        crate::hardware::stats::switch_keyboard_layout(target, Some(hkl), true);
+                    }
+                }
+                self.hw_snap.keyboard_layout = crate::hardware::stats::sample_keyboard_layout();
+                let content = self.popover_content("KeyboardLayout");
+                if let (Some(ref mut p), Some(c)) = (&mut self.widget_popover, content) {
+                    if p.open_widget() == Some("KeyboardLayout") {
+                        p.update(c);
+                    }
+                }
+                self.refresh_all(false);
                 return;
             }
             "open" | "run" => {
@@ -1821,10 +2139,12 @@ impl AppController {
             }
             "night_light" | "qs_nightlight" => {
                 crate::hardware::quick_settings::toggle_night_light_or_open_settings();
-                let content = self.popover_content("QuickSettings");
-                if let (Some(ref mut p), Some(c)) = (&mut self.widget_popover, content) {
-                    if p.open_widget() == Some("QuickSettings") {
-                        p.update(c);
+                for target_id in ["QuickSettings", "Brightness"] {
+                    let content = self.popover_content(target_id);
+                    if let (Some(ref mut p), Some(c)) = (&mut self.widget_popover, content) {
+                        if p.open_widget() == Some(target_id) {
+                            p.update(c);
+                        }
                     }
                 }
                 self.refresh_all(false);
@@ -1864,18 +2184,36 @@ impl AppController {
             }
             "brightness_set" => {
                 if let Ok(pct) = val.parse::<i32>() {
-                    self.brightness_pct = self.brightness_ctrl.set(pct.clamp(0, 100) as u32);
+                    self.brightness_pct = self.brightness_ctrl.set(pct.clamp(5, 100) as u32);
                     for isl in &mut self.islands {
                         isl.show_osd(
                             &format!("Brightness {}%", self.brightness_pct),
                             self.brightness_pct as f32 / 100.0,
                         );
                     }
-                    let content = self.popover_content("QuickSettings");
-                    if let (Some(ref mut p), Some(c)) = (&mut self.widget_popover, content) {
-                        if p.open_widget() == Some("QuickSettings") {
-                            p.update(c);
+                    for target_id in ["QuickSettings", "Brightness"] {
+                        let content = self.popover_content(target_id);
+                        if let (Some(ref mut p), Some(c)) = (&mut self.widget_popover, content) {
+                            if p.open_widget() == Some(target_id) {
+                                p.update(c);
+                            }
                         }
+                    }
+                    self.refresh_all(false);
+                }
+                return;
+            }
+            "brightness_mon" => {
+                if let Some((mon_id, pct_s)) = val.rsplit_once(':') {
+                    if let Ok(pct) = pct_s.parse::<u32>() {
+                        self.brightness_pct = self.brightness_ctrl.set_monitor(mon_id, pct);
+                        let content = self.popover_content("Brightness");
+                        if let (Some(ref mut p), Some(c)) = (&mut self.widget_popover, content) {
+                            if p.open_widget() == Some("Brightness") {
+                                p.update(c);
+                            }
+                        }
+                        self.refresh_all(false);
                     }
                 }
                 return;
@@ -1900,10 +2238,264 @@ impl AppController {
                     "colorpicker" => crate::platform::powertoys::trigger_color_picker(),
                     "ocr" => crate::platform::powertoys::trigger_text_extractor(),
                     "ruler" => crate::platform::powertoys::trigger_screen_ruler(),
+                    "alwaysontop" => crate::platform::powertoys::trigger_always_on_top_shortcut(),
+                    "awake" => {
+                        let on = crate::platform::powertoys::toggle_always_awake();
+                        s.powertoys_always_awake = on;
+                        s.validate();
+                        let _ = SettingsStore::save(&s);
+                        self.settings.powertoys_always_awake = on;
+                        for isl in &mut self.islands {
+                            isl.show_osd(
+                                if on {
+                                    "Always Awake On"
+                                } else {
+                                    "Always Awake Off"
+                                },
+                                if on { 1.0 } else { 0.0 },
+                            );
+                        }
+                        let content = self.popover_content("PowerToys");
+                        if let (Some(ref mut p), Some(c)) = (&mut self.widget_popover, content) {
+                            if p.open_widget() == Some("PowerToys") {
+                                p.update(c);
+                            }
+                        }
+                    }
                     "workspaces" => crate::platform::powertoys::trigger_workspaces(),
                     "settings" => {
                         crate::platform::powertoys::open_powertoys_settings();
                     }
+                    _ => {}
+                }
+                return;
+            }
+            "mkt" => {
+                if val == "refresh" {
+                    self.trigger_market_poll();
+                }
+                return;
+            }
+            "fx" => {
+                if val == "swap" {
+                    std::mem::swap(&mut s.currency_from, &mut s.currency_to);
+                    s.validate();
+                    let _ = SettingsStore::save(&s);
+                    self.apply_updated_settings(s);
+                    self.trigger_market_poll();
+                } else if let Some(amt_s) = val.strip_prefix("amount:") {
+                    if let Ok(amt) = amt_s.parse::<f64>() {
+                        s.currency_amount = amt;
+                        s.validate();
+                        let _ = SettingsStore::save(&s);
+                        self.apply_updated_settings(s);
+                    }
+                }
+                let content = self.popover_content("Currency");
+                if let (Some(ref mut p), Some(c)) = (&mut self.widget_popover, content) {
+                    if p.open_widget() == Some("Currency") {
+                        p.update(c);
+                    }
+                }
+                self.refresh_all(false);
+                return;
+            }
+            "gh" => {
+                if val == "profile" {
+                    let u = self.settings.github_username.trim();
+                    if !u.is_empty() {
+                        open_url(&format!("https://github.com/{u}"));
+                    }
+                }
+                return;
+            }
+            "cp" => {
+                if val == "sample_2s" {
+                    self.color_pick_due = Some(Instant::now() + Duration::from_secs(2));
+                    for isl in &mut self.islands {
+                        isl.show_osd("Pick color (2s)...", 1.0);
+                    }
+                } else if let Some(hex) = val.strip_prefix("copy:") {
+                    let _ = crate::platform::shell::write_clipboard_text(hex);
+                    self.clipboard_preview = hex.to_string();
+                    for isl in &mut self.islands {
+                        isl.show_osd(&format!("Copied {hex}"), 1.0);
+                    }
+                } else if val == "open_popover" {
+                    let content = self.popover_content("ColorPicker");
+                    let anchor = self
+                        .osd_center_anchor()
+                        .unwrap_or(RectF::new(100.0, 100.0, 40.0, 40.0));
+                    if let (Some(ref mut pop), Some(c)) = (&mut self.widget_popover, content) {
+                        pop.open(
+                            "ColorPicker",
+                            c,
+                            anchor,
+                            &self.monitors,
+                            &self.settings,
+                            &self.tokens,
+                        );
+                    }
+                }
+                return;
+            }
+            "focus" => {
+                if val == "toggle" {
+                    self.focus_state.toggle();
+                } else if val == "skip" {
+                    self.focus_state.skip_phase();
+                } else if val == "reset" {
+                    self.focus_state.reset();
+                } else if let Some(rest) = val.strip_prefix("preset:") {
+                    if let Some((wm_s, bm_s)) = rest.split_once(':') {
+                        if let (Ok(wm), Ok(bm)) = (wm_s.parse::<i32>(), bm_s.parse::<i32>()) {
+                            self.focus_state.set_work_minutes(wm, bm);
+                        }
+                    }
+                }
+                let content = self.popover_content("Focus");
+                if let (Some(ref mut p), Some(c)) = (&mut self.widget_popover, content) {
+                    if p.open_widget() == Some("Focus") {
+                        p.update(c);
+                    }
+                }
+                self.refresh_all(false);
+                return;
+            }
+            "st" => {
+                if val == "reset" {
+                    self.screen_time.reset_today();
+                    let content = self.popover_content("ScreenTime");
+                    if let (Some(ref mut p), Some(c)) = (&mut self.widget_popover, content) {
+                        if p.open_widget() == Some("ScreenTime") {
+                            p.update(c);
+                        }
+                    }
+                    self.refresh_all(false);
+                }
+                return;
+            }
+            "note_copy" => {
+                if let Ok(id) = val.parse::<u64>() {
+                    if let Some(note) = self.notes.notes().iter().find(|n| n.id == id) {
+                        let _ = crate::platform::shell::write_clipboard_text(&note.text);
+                        for isl in &mut self.islands {
+                            isl.show_osd("Note copied", 1.0);
+                        }
+                    }
+                }
+                return;
+            }
+            "note_copy_latest" => {
+                if let Some(note) = self.notes.notes().first() {
+                    let _ = crate::platform::shell::write_clipboard_text(&note.text);
+                    for isl in &mut self.islands {
+                        isl.show_osd("Note copied", 1.0);
+                    }
+                }
+                return;
+            }
+            "cal" => {
+                if val == "refresh" && !self.settings.ical_urls.is_empty() {
+                    self.last_cal_poll = Instant::now();
+                    let urls = self.settings.ical_urls.clone();
+                    let tx = self.cal_tx.clone();
+                    let wake = Arc::clone(&self.wake_cb);
+                    let now_epoch = Utc::now().timestamp();
+                    std::thread::Builder::new()
+                        .name("bt-ical".into())
+                        .spawn(move || {
+                            let evs = sync_ical_feeds(&urls, now_epoch);
+                            let _ = tx.send(evs);
+                            wake();
+                        })
+                        .ok();
+                }
+                return;
+            }
+            "rf" => {
+                if val == "refresh" {
+                    self.recent_files_cache = crate::platform::shell::list_recent_files(8);
+                    let content = self.popover_content("RecentFiles");
+                    if let (Some(ref mut p), Some(c)) = (&mut self.widget_popover, content) {
+                        if p.open_widget() == Some("RecentFiles") {
+                            p.update(c);
+                        }
+                    }
+                } else if val == "folder" {
+                    open_recent_files_folder();
+                } else if let Some(idx_s) = val.strip_prefix("open:") {
+                    if let Ok(idx) = idx_s.parse::<usize>() {
+                        if let Some(entry) = self.recent_files_cache.get(idx) {
+                            launch_app(&entry.path);
+                        }
+                    }
+                }
+                return;
+            }
+            "aw" => {
+                if let Some(fg) = self
+                    .tracked_windows
+                    .iter()
+                    .find(|w| w.is_foreground)
+                    .map(|w| w.hwnd_raw)
+                {
+                    match val {
+                        "maximize" => toggle_maximize_window(fg),
+                        "snap_left" => {
+                            let idx = monitor_with_cursor(&self.monitors);
+                            if let Some(mon) = self.monitors.get(idx).or_else(|| self.monitors.first())
+                            {
+                                snap_window_half(fg, mon.work_area, true);
+                            }
+                        }
+                        "snap_right" => {
+                            let idx = monitor_with_cursor(&self.monitors);
+                            if let Some(mon) = self.monitors.get(idx).or_else(|| self.monitors.first())
+                            {
+                                snap_window_half(fg, mon.work_area, false);
+                            }
+                        }
+                        "next_mon" => {
+                            if let Some(next_mon) = self.monitors.get(1).or_else(|| self.monitors.first())
+                            {
+                                move_window_to_rect(fg, next_mon.work_area);
+                            }
+                        }
+                        "topmost" => {
+                            let _ = toggle_window_always_on_top(fg);
+                        }
+                        _ => {}
+                    }
+                }
+                return;
+            }
+            "clip" => {
+                match val {
+                    "history" => open_clipboard_history(),
+                    "clear" => {
+                        let _ = crate::platform::shell::clear_clipboard();
+                        self.clipboard_preview.clear();
+                    }
+                    "refresh" => {
+                        self.clipboard_preview = read_clipboard_preview(320);
+                    }
+                    _ => {}
+                }
+                let content = self.popover_content("ClipboardQuick");
+                if let (Some(ref mut p), Some(c)) = (&mut self.widget_popover, content) {
+                    if p.open_widget() == Some("ClipboardQuick") {
+                        p.update(c);
+                    }
+                }
+                self.refresh_all(false);
+                return;
+            }
+            "snip" => {
+                match val {
+                    "region" => open_snipping_tool(),
+                    "app" => crate::platform::shell::open_snipping_tool_app(),
+                    "folder" => crate::platform::shell::open_screenshots_folder(),
                     _ => {}
                 }
                 return;
@@ -1919,7 +2511,210 @@ impl AppController {
                         let prompt = crate::widgets::ai_widget_prompt(tr);
                         let _ = crate::platform::shell::write_clipboard_text(prompt);
                     }
+                    "copy_output" => {
+                        let txt = if self.custom_script_output.secondary.is_empty() {
+                            self.custom_script_output.primary.clone()
+                        } else {
+                            format!(
+                                "{} — {}",
+                                self.custom_script_output.primary,
+                                self.custom_script_output.secondary
+                            )
+                        };
+                        if !txt.trim().is_empty() {
+                            let _ = crate::platform::shell::write_clipboard_text(txt.trim());
+                            for isl in &mut self.islands {
+                                isl.show_osd("Output copied", 1.0);
+                            }
+                        }
+                    }
                     _ => {}
+                }
+                return;
+            }
+            "sw" => {
+                match val {
+                    "toggle" => self.stopwatch.toggle(),
+                    "lap" => self.stopwatch.lap(),
+                    "reset" => self.stopwatch.reset(),
+                    _ => {}
+                }
+                let content = self.popover_content("Stopwatch");
+                if let (Some(ref mut p), Some(c)) = (&mut self.widget_popover, content) {
+                    if p.open_widget() == Some("Stopwatch") {
+                        p.update(c);
+                    }
+                }
+                self.refresh_all(false);
+                return;
+            }
+            "cd" => {
+                if val == "toggle" {
+                    self.countdown.toggle();
+                    if self.countdown.running {
+                        self.countdown_done_at = None;
+                    }
+                } else if val == "reset" {
+                    self.countdown.reset();
+                    self.countdown_done_at = None;
+                } else if let Some(secs_str) = val.strip_prefix("set:") {
+                    if let Ok(secs) = secs_str.parse::<u32>() {
+                        self.countdown.set_seconds(secs);
+                        self.countdown_done_at = None;
+                    }
+                } else if let Some(delta_str) = val.strip_prefix("add:") {
+                    if let Ok(delta) = delta_str.parse::<i32>() {
+                        self.countdown.adjust_seconds(delta);
+                        self.countdown_done_at = None;
+                    }
+                }
+                let content = self.popover_content("Countdown");
+                if let (Some(ref mut p), Some(c)) = (&mut self.widget_popover, content) {
+                    if p.open_widget() == Some("Countdown") {
+                        p.update(c);
+                    }
+                }
+                self.refresh_all(false);
+                return;
+            }
+            "usb" => {
+                if let Some(letter_s) = val.strip_prefix("eject:") {
+                    if let Some(ch) = letter_s.chars().next() {
+                        let _ = eject_usb_drive(ch);
+                    }
+                    self.usb_drives = list_removable_usb_drives();
+                } else if let Some(letter_s) = val.strip_prefix("open:") {
+                    if let Some(ch) = letter_s.chars().next() {
+                        open_folder(&format!("{ch}:\\"));
+                    }
+                } else if val == "refresh" {
+                    self.usb_drives = list_removable_usb_drives();
+                }
+                let content = self.popover_content("UsbEject");
+                if let (Some(ref mut p), Some(c)) = (&mut self.widget_popover, content) {
+                    if p.open_widget() == Some("UsbEject") {
+                        p.update(c);
+                    }
+                }
+                self.refresh_all(false);
+                return;
+            }
+            "vd" => {
+                match val {
+                    "prev" => {
+                        switch_virtual_desktop(false);
+                        let cnt = self.virtual_desktop_count.max(1);
+                        self.virtual_desktop_index = if self.virtual_desktop_index <= 1 {
+                            cnt
+                        } else {
+                            self.virtual_desktop_index - 1
+                        };
+                    }
+                    "next" => {
+                        switch_virtual_desktop(true);
+                        let cnt = self.virtual_desktop_count.max(1);
+                        self.virtual_desktop_index = (self.virtual_desktop_index % cnt) + 1;
+                    }
+                    "new" => {
+                        new_virtual_desktop();
+                        self.virtual_desktop_count = self.virtual_desktop_count.saturating_add(1);
+                        self.virtual_desktop_index = self.virtual_desktop_count;
+                    }
+                    "close" => {
+                        close_virtual_desktop();
+                        if self.virtual_desktop_count > 1 {
+                            self.virtual_desktop_count -= 1;
+                            self.virtual_desktop_index =
+                                self.virtual_desktop_index.min(self.virtual_desktop_count);
+                        }
+                    }
+                    "taskview" => open_task_view(),
+                    _ => {}
+                }
+                let content = self.popover_content("VirtualDesktops");
+                if let (Some(ref mut p), Some(c)) = (&mut self.widget_popover, content) {
+                    if p.open_widget() == Some("VirtualDesktops") {
+                        p.update(c);
+                    }
+                }
+                self.refresh_all(false);
+                return;
+            }
+            "pwr" => {
+                match val {
+                    "lock" => lock_workstation(),
+                    "sleep" => sleep_workstation(),
+                    "restart" => restart_workstation(),
+                    "shutdown" => shutdown_workstation(),
+                    _ => {}
+                }
+                return;
+            }
+            "sys" => {
+                if val == "taskmgr" {
+                    open_task_manager();
+                }
+                return;
+            }
+            "osk" => {
+                match val {
+                    "toggle" => toggle_on_screen_keyboard(),
+                    "tabtip" => open_touch_keyboard(),
+                    _ => {}
+                }
+                self.refresh_all(false);
+                return;
+            }
+            "notif" => {
+                if val == "open" {
+                    open_notifications_center();
+                }
+                return;
+            }
+            "bt" => {
+                if val == "refresh" {
+                    self.refresh_wireless();
+                    let content = self.popover_content("BluetoothBattery");
+                    if let (Some(ref mut p), Some(c)) = (&mut self.widget_popover, content) {
+                        if p.open_widget() == Some("BluetoothBattery") {
+                            p.update(c);
+                        }
+                    }
+                    self.refresh_all(false);
+                }
+                return;
+            }
+            "ai" => {
+                if val == "refresh" {
+                    self.trigger_ai_quota_poll();
+                    self.refresh_ai_popover_if_open();
+                    self.refresh_all(false);
+                } else if val == "toggle_all" {
+                    self.ai_popover_show_all = !self.ai_popover_show_all;
+                    self.refresh_ai_popover_if_open();
+                } else if let Some(wid) = val.strip_prefix("focus:") {
+                    let target = AiProviderId::from_widget_id(wid);
+                    if self.ai_popover_focused == target {
+                        self.ai_popover_focused = None;
+                    } else {
+                        self.ai_popover_focused = target;
+                    }
+                    self.refresh_ai_popover_if_open();
+                } else if let Some(mode_str) = val.strip_prefix("ring:") {
+                    use crate::config::AiUsageRing;
+                    let mode = match mode_str {
+                        "Session" => Some(AiUsageRing::Session),
+                        "Weekly" => Some(AiUsageRing::Weekly),
+                        "Highest" => Some(AiUsageRing::Highest),
+                        _ => None,
+                    };
+                    if let Some(m) = mode {
+                        s.ai_usage_ring = m;
+                        s.validate();
+                        let _ = SettingsStore::save(&s);
+                        self.apply_updated_settings(s);
+                        self.refresh_ai_popover_if_open();
+                    }
                 }
                 return;
             }
@@ -1945,8 +2740,24 @@ impl AppController {
         let was_top_bar = self.settings.top_bar.enabled;
         let was_edge = self.settings.edge;
         let was_accent_src = self.settings.accent_source;
+        let hotkeys_changed = self.settings.launcher_hotkey != new_s.launcher_hotkey
+            || self.settings.dock_hotkey != new_s.dock_hotkey
+            || self.settings.volume_flyout_shortcut_enabled != new_s.volume_flyout_shortcut_enabled
+            || self.settings.todo_hotkey_enabled != new_s.todo_hotkey_enabled;
         let cmd_changed = self.settings.custom_script_command != new_s.custom_script_command;
         self.settings = new_s;
+        if hotkeys_changed {
+            // Drop first so UnregisterHotKey completes synchronously before re-registering.
+            self.hotkeys = None;
+            self.hotkeys = Some(HotkeyWorker::start(
+                self.hk_tx.clone(),
+                self.settings.launcher_hotkey,
+                self.settings.dock_hotkey,
+                self.settings.volume_flyout_shortcut_enabled,
+                self.settings.todo_hotkey_enabled,
+                false,
+            ));
+        }
         if cmd_changed && !self.settings.custom_script_command.trim().is_empty() {
             self.last_script_poll = Instant::now() - Duration::from_secs(3600);
         }
@@ -1996,6 +2807,97 @@ impl AppController {
         self.configure_hot_corners();
         self.sync_autohide_timer();
         self.refresh_all(false);
+    }
+
+    fn trigger_market_poll(&mut self) {
+        self.last_market_poll = Instant::now();
+        let pairs = self.settings.crypto_pairs.clone();
+        let from = self.settings.currency_from.clone();
+        let to = self.settings.currency_to.clone();
+        let gh = self.settings.github_username.clone();
+        let tx = self.mkt_tx.clone();
+        let wake = Arc::clone(&self.wake_cb);
+        std::thread::Builder::new()
+            .name("bt-market".into())
+            .spawn(move || {
+                let fx = crate::hardware::market::fetch_currency_rate_with_date(&from, &to);
+                let (gh_sum, gh_push, gh_events) =
+                    crate::hardware::market::fetch_github_activity_detailed(&gh);
+                let m = MarketSnapshot {
+                    crypto: fetch_crypto_tickers(&pairs),
+                    currency_rate: fx.as_ref().map(|(r, _)| *r),
+                    currency_date: fx.map(|(_, d)| d).unwrap_or_default(),
+                    github_summary: gh_sum,
+                    github_push_count: gh_push,
+                    github_events: gh_events,
+                    last_updated: chrono::Local::now().format("%H:%M:%S").to_string(),
+                };
+                let _ = tx.send(m);
+                wake();
+            })
+            .ok();
+    }
+
+    fn trigger_ai_quota_poll(&mut self) {
+        if self.ai_poll_in_flight {
+            return;
+        }
+        self.last_ai_poll = Instant::now();
+        self.ai_poll_in_flight = true;
+        let ag = self.settings.antigravity_groups;
+        let tx = self.ai_tx.clone();
+        let wake = Arc::clone(&self.wake_cb);
+        std::thread::Builder::new()
+            .name("bt-ai-usage".into())
+            .spawn(move || {
+                let quotas = AiUsageService::query_all(ag);
+                let _ = tx.send(quotas);
+                wake();
+            })
+            .ok();
+    }
+
+    fn build_ai_popover_content(&self, default_focus: Option<AiProviderId>) -> PopoverContent {
+        let quotas = if self.ai_quotas.is_empty() {
+            AiProviderId::ALL
+                .iter()
+                .map(|&provider| crate::hardware::AiQuotaInfo {
+                    provider,
+                    configured: false,
+                    session_used_pct: 0.0,
+                    weekly_used_pct: 0.0,
+                    reset_countdown: "Checking…".into(),
+                    detail_lines: vec!["Scanning local usage…".into()],
+                })
+                .collect()
+        } else {
+            self.ai_quotas.clone()
+        };
+        PopoverContent::AiLimits {
+            quotas,
+            focused: self.ai_popover_focused.or(default_focus),
+            ring_mode: self.settings.ai_usage_ring,
+            refreshing: self.ai_poll_in_flight,
+            last_updated: self
+                .last_ai_updated
+                .clone()
+                .unwrap_or_else(|| "Ready".into()),
+            show_all: self.ai_popover_show_all,
+        }
+    }
+
+    fn refresh_ai_popover_if_open(&mut self) {
+        let open_ai = self
+            .widget_popover
+            .as_ref()
+            .and_then(|p| p.open_widget().map(str::to_string))
+            .filter(|w| w == "AiLimits" || w.starts_with("AiUsage"));
+        if let Some(wid) = open_ai {
+            let content = self.popover_content(&wid);
+            if let (Some(ref mut p), Some(c)) = (&mut self.widget_popover, content) {
+                p.update(c);
+            }
+        }
     }
 
     fn trigger_custom_script_poll(&mut self) {
@@ -2459,6 +3361,16 @@ impl AppController {
         if self.color_pick_due.is_some_and(|t| Instant::now() >= t) {
             self.color_pick_due = None;
             if let Some((hex, r, g, b)) = sample_cursor_pixel_hex() {
+                self.clipboard_preview = hex.clone();
+                self.color_history.retain(|(h, _, _, _)| h != &hex);
+                self.color_history.insert(0, (hex.clone(), r, g, b));
+                self.color_history.truncate(6);
+                let content = self.popover_content("ColorPicker");
+                if let (Some(ref mut p), Some(c)) = (&mut self.widget_popover, content) {
+                    if p.open_widget() == Some("ColorPicker") {
+                        p.update(c);
+                    }
+                }
                 let label = format!("Copied {hex} ({r},{g},{b})");
                 for isl in &mut self.islands {
                     isl.show_osd(&label, 1.0);
@@ -2478,6 +3390,14 @@ impl AppController {
                 TaskbarReplacementSession::enforce_hidden();
             }
             self.focus_state.tick_one_second();
+            if self.focus_state.running {
+                let f_content = self.popover_content("Focus");
+                if let (Some(ref mut p), Some(c)) = (&mut self.widget_popover, f_content) {
+                    if p.open_widget() == Some("Focus") {
+                        p.update(c);
+                    }
+                }
+            }
             self.stopwatch.tick_one_second();
             let cd_was_running = self.countdown.running;
             self.countdown.tick_one_second();
@@ -2544,13 +3464,14 @@ impl AppController {
                 self.clipboard_preview = read_clipboard_preview(24);
             }
 
-            // While the headphones card is open it follows the device every 5 s.
+            // While the headphones card or audio flyout is open, follow the device every 5 s.
             let bt_open = self
                 .widget_popover
                 .as_ref()
                 .and_then(|p| p.open_widget())
                 .is_some_and(|w| w == "BluetoothBattery");
-            let wireless_every = if bt_open {
+            let vf_open = self.volume_flyout.as_ref().is_some_and(|v| v.is_visible());
+            let wireless_every = if bt_open || vf_open {
                 Duration::from_secs(5)
             } else {
                 Duration::from_secs(self.settings.wireless_battery_poll_seconds as u64 * mult)
@@ -2560,14 +3481,20 @@ impl AppController {
                     .settings
                     .widgets
                     .iter()
-                    .any(|w| w == "BluetoothBattery" || w == "QuickSettings")
-                    || self.settings.show_quick_settings_button)
+                    .any(|w| w == "BluetoothBattery" || w == "QuickSettings" || w == "Audio")
+                    || self.settings.show_quick_settings_button
+                    || vf_open)
             {
                 self.refresh_wireless();
                 if bt_open {
                     let c = self.popover_content("BluetoothBattery");
                     if let (Some(c), Some(p)) = (c, self.widget_popover.as_mut()) {
                         p.update(c);
+                    }
+                }
+                if vf_open {
+                    if let Some(ref mut vf) = self.volume_flyout {
+                        vf.update_wireless(&self.wireless);
                     }
                 }
             }
@@ -2598,36 +3525,7 @@ impl AppController {
                 && !self.ai_poll_in_flight
                 && self.settings.widgets.iter().any(|w| w.starts_with("Ai"))
             {
-                self.last_ai_poll = Instant::now();
-                self.ai_poll_in_flight = true;
-                let ag = self.settings.antigravity_groups;
-                let tx = self.ai_tx.clone();
-                let wake = Arc::clone(&self.wake_cb);
-                std::thread::Builder::new()
-                    .name("bt-ai-usage".into())
-                    .spawn(move || {
-                        let providers = [
-                            AiProviderId::Claude,
-                            AiProviderId::Codex,
-                            AiProviderId::Antigravity,
-                            AiProviderId::OpenCode,
-                            AiProviderId::Copilot,
-                            AiProviderId::DeepSeek,
-                            AiProviderId::OpenRouter,
-                            AiProviderId::Cursor,
-                            AiProviderId::Gemini,
-                            AiProviderId::Grok,
-                            AiProviderId::ChatGpt,
-                            AiProviderId::Glm,
-                        ];
-                        let quotas = providers
-                            .iter()
-                            .map(|&p| AiUsageService::query_provider(p, ag))
-                            .collect();
-                        let _ = tx.send(quotas);
-                        wake();
-                    })
-                    .ok();
+                self.trigger_ai_quota_poll();
             }
 
             if self.settings.widgets.iter().any(|w| w == "CustomScript")
@@ -2706,25 +3604,7 @@ impl AppController {
                     .iter()
                     .any(|w| w == "Crypto" || w == "Currency" || w == "GitHubActivity")
             {
-                self.last_market_poll = Instant::now();
-                let pairs = self.settings.crypto_pairs.clone();
-                let from = self.settings.currency_from.clone();
-                let to = self.settings.currency_to.clone();
-                let gh = self.settings.github_username.clone();
-                let tx = self.mkt_tx.clone();
-                let wake = Arc::clone(&self.wake_cb);
-                std::thread::Builder::new()
-                    .name("bt-market".into())
-                    .spawn(move || {
-                        let m = MarketSnapshot {
-                            crypto: fetch_crypto_tickers(&pairs),
-                            currency_rate: fetch_currency_rate(&from, &to),
-                            github_summary: fetch_github_activity(&gh).unwrap_or_default(),
-                        };
-                        let _ = tx.send(m);
-                        wake();
-                    })
-                    .ok();
+                self.trigger_market_poll();
             }
 
             if self.last_cal_poll.elapsed() >= Duration::from_secs(300 * mult)
@@ -2805,6 +3685,16 @@ impl AppController {
         if self.color_pick_due.is_some_and(|t| Instant::now() >= t) {
             self.color_pick_due = None;
             if let Some((hex, r, g, b)) = sample_cursor_pixel_hex() {
+                self.clipboard_preview = hex.clone();
+                self.color_history.retain(|(h, _, _, _)| h != &hex);
+                self.color_history.insert(0, (hex.clone(), r, g, b));
+                self.color_history.truncate(6);
+                let content = self.popover_content("ColorPicker");
+                if let (Some(ref mut p), Some(c)) = (&mut self.widget_popover, content) {
+                    if p.open_widget() == Some("ColorPicker") {
+                        p.update(c);
+                    }
+                }
                 let label = format!("Copied {hex} ({r},{g},{b})");
                 for isl in &mut self.islands {
                     isl.show_osd(&label, 1.0);
@@ -2821,7 +3711,23 @@ impl AppController {
                 .as_ref()
                 .and_then(|p| p.open_widget().map(|s| s.to_string()));
             if let Some(id) = open {
-                if id == "SystemStats" || id == "Clock" || id == "QuickSettings" {
+                if matches!(
+                    id.as_str(),
+                    "SystemStats"
+                        | "TopCpu"
+                        | "TopRam"
+                        | "Brightness"
+                        | "NetSpeed"
+                        | "Battery"
+                        | "UsbEject"
+                        | "VirtualDesktops"
+                        | "Clock"
+                        | "QuickSettings"
+                        | "SunriseSunset"
+                        | "DayProgress"
+                        | "Stopwatch"
+                        | "Countdown"
+                ) {
                     if let Some(c) = self.popover_content(&id) {
                         if let Some(ref mut p) = self.widget_popover {
                             p.update(c);
@@ -2846,6 +3752,7 @@ impl AppController {
             mf.update_data(&media_snap, &self.settings, &self.tokens);
         }
         if let Some(ref mut vf) = self.volume_flyout {
+            vf.update_wireless(&self.wireless);
             vf.update_audio(&audio_snap, &self.settings, &self.tokens);
         }
         if let Some(ref mut pv) = self.preview {

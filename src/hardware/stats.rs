@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::FILETIME;
+use windows::Win32::Foundation::{FILETIME, HWND, LPARAM, WPARAM};
 use windows::Win32::NetworkManagement::IpHelper::{
     FreeMibTable, GetIfTable2, MIB_IF_ROW2, MIB_IF_TABLE2,
 };
@@ -11,7 +11,10 @@ use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::GetSystemTimes;
-use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, GetKeyboardLayoutList, HKL};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetWindowThreadProcessId, PostMessageW, WM_INPUTLANGCHANGEREQUEST,
+};
 
 #[derive(Debug, Clone, Default)]
 pub struct StorageDriveInfo {
@@ -194,8 +197,14 @@ pub struct HardwareSnapshot {
     pub gpu_available: bool,
     pub net_down_bps: u64,
     pub net_up_bps: u64,
+    pub net_down_history: Vec<f32>,
+    pub net_up_history: Vec<f32>,
+    pub net_session_rx: u64,
+    pub net_session_tx: u64,
     pub battery_percent: Option<u8>,
     pub battery_charging: bool,
+    pub battery_ac_online: bool,
+    pub battery_life_secs: Option<u32>,
     pub energy_saver_active: bool,
     pub keyboard_layout: String,
     pub drives: Vec<StorageDriveInfo>,
@@ -210,12 +219,16 @@ pub struct HardwareReader {
     prev_user: u64,
     prev_rx: u64,
     prev_tx: u64,
+    session_rx: u64,
+    session_tx: u64,
     prev_net_time: std::time::Instant,
     nvml: Option<NvmlReader>,
     pdh_gpu: Option<PdhGpuReader>,
     cpu_hist: VecDeque<f32>,
     ram_hist: VecDeque<f32>,
     gpu_hist: VecDeque<f32>,
+    net_down_hist: VecDeque<f32>,
+    net_up_hist: VecDeque<f32>,
     /// Last successful GPU reading; NVML queries fail intermittently (e.g. while an
     /// Optimus dGPU is power-gated), which made the GPU columns blink in and out.
     gpu_last: Option<(f32, f32, std::time::Instant)>,
@@ -241,12 +254,16 @@ impl HardwareReader {
             prev_user: 0,
             prev_rx: 0,
             prev_tx: 0,
+            session_rx: 0,
+            session_tx: 0,
             prev_net_time: std::time::Instant::now(),
             nvml,
             pdh_gpu,
             cpu_hist: VecDeque::with_capacity(32),
             ram_hist: VecDeque::with_capacity(32),
             gpu_hist: VecDeque::with_capacity(32),
+            net_down_hist: VecDeque::with_capacity(32),
+            net_up_hist: VecDeque::with_capacity(32),
             gpu_last: None,
         }
     }
@@ -274,7 +291,7 @@ impl HardwareReader {
             (None, None) => (None, None),
         };
         let (net_down, net_up) = self.sample_net_speed();
-        let (bat_pct, bat_chg, energy_saver) = sample_battery();
+        let (bat_pct, bat_chg, energy_saver, ac_online, bat_life) = sample_battery();
         let kbd = sample_keyboard_layout();
         let drives = if include_drives {
             sample_drives()
@@ -287,6 +304,8 @@ impl HardwareReader {
         if let Some(g) = gpu_pct {
             push_hist(&mut self.gpu_hist, g);
         }
+        push_hist(&mut self.net_down_hist, net_down as f32 / 1024.0);
+        push_hist(&mut self.net_up_hist, net_up as f32 / 1024.0);
 
         HardwareSnapshot {
             cpu_percent: cpu,
@@ -298,8 +317,14 @@ impl HardwareReader {
             gpu_available: self.nvml.is_some() || self.pdh_gpu.is_some(),
             net_down_bps: net_down,
             net_up_bps: net_up,
+            net_down_history: self.net_down_hist.iter().copied().collect(),
+            net_up_history: self.net_up_hist.iter().copied().collect(),
+            net_session_rx: self.session_rx,
+            net_session_tx: self.session_tx,
             battery_percent: bat_pct,
             battery_charging: bat_chg,
+            battery_ac_online: ac_online,
+            battery_life_secs: bat_life,
             energy_saver_active: energy_saver,
             keyboard_layout: kbd,
             drives,
@@ -363,8 +388,12 @@ impl HardwareReader {
                 self.prev_tx = tx;
                 return (0, 0);
             }
-            let down = ((rx.saturating_sub(self.prev_rx)) as f64 / elapsed) as u64;
-            let up = ((tx.saturating_sub(self.prev_tx)) as f64 / elapsed) as u64;
+            let drx = rx.saturating_sub(self.prev_rx);
+            let dtx = tx.saturating_sub(self.prev_tx);
+            self.session_rx = self.session_rx.saturating_add(drx);
+            self.session_tx = self.session_tx.saturating_add(dtx);
+            let down = (drx as f64 / elapsed) as u64;
+            let up = (dtx as f64 / elapsed) as u64;
             self.prev_rx = rx;
             self.prev_tx = tx;
             (down, up)
@@ -402,46 +431,166 @@ fn sample_memory() -> (f32, f32, f32) {
     (0.0, 0.0, 0.0)
 }
 
-fn sample_battery() -> (Option<u8>, bool, bool) {
+fn sample_battery() -> (Option<u8>, bool, bool, bool, Option<u32>) {
     unsafe {
         let mut st = SYSTEM_POWER_STATUS::default();
         if GetSystemPowerStatus(&mut st).is_ok() {
             let energy_saver = st.SystemStatusFlag == 1;
+            let ac_online = st.ACLineStatus == 1;
+            let life_secs = (st.BatteryLifeTime != u32::MAX && st.BatteryLifeTime > 0)
+                .then_some(st.BatteryLifeTime);
             if st.BatteryFlag == 128 || st.BatteryLifePercent == 255 {
-                return (None, false, energy_saver);
+                return (None, false, energy_saver, ac_online, None);
             }
             return (
                 Some(st.BatteryLifePercent.min(100)),
                 (st.BatteryFlag & 8) != 0,
                 energy_saver,
+                ac_online,
+                life_secs,
             );
         }
     }
-    (None, false, false)
+    (None, false, false, false, None)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyboardLayoutEntry {
+    pub hkl: isize,
+    pub code: String,
+    pub name: String,
+    pub active: bool,
+}
+
+pub fn keyboard_layout_code_name(lang_id: u16) -> (&'static str, &'static str) {
+    match lang_id & 0x3FF {
+        0x09 => ("ENG", "English"),
+        0x1F => ("TUR", "Türkçe"),
+        0x07 => ("DEU", "Deutsch"),
+        0x0A => ("ESP", "Español"),
+        0x0C => ("FRA", "Français"),
+        0x10 => ("ITA", "Italiano"),
+        0x11 => ("JPN", "日本語"),
+        0x12 => ("KOR", "한국어"),
+        0x13 => ("NLD", "Nederlands"),
+        0x15 => ("POL", "Polski"),
+        0x16 => ("POR", "Português"),
+        0x19 => ("RUS", "Русский"),
+        0x22 => ("UKR", "Українська"),
+        0x04 => ("ZHO", "中文"),
+        0x01 => ("ARA", "العربية"),
+        0x08 => ("ELL", "Ελληνικά"),
+        0x0D => ("HEB", "עברית"),
+        0x1D => ("SWE", "Svenska"),
+        0x05 => ("CES", "Čeština"),
+        0x0E => ("HUN", "Magyar"),
+        0x18 => ("RON", "Română"),
+        _ => ("KBD", "Keyboard"),
+    }
+}
+
+pub fn keyboard_layout_name_for_code(code: &str) -> &'static str {
+    match code {
+        "ENG" => "English",
+        "TUR" => "Türkçe",
+        "DEU" => "Deutsch",
+        "ESP" => "Español",
+        "FRA" => "Français",
+        "ITA" => "Italiano",
+        "JPN" => "日本語",
+        "KOR" => "한국어",
+        "NLD" => "Nederlands",
+        "POL" => "Polski",
+        "POR" => "Português",
+        "RUS" => "Русский",
+        "UKR" => "Українська",
+        "ZHO" => "中文",
+        "ARA" => "العربية",
+        "ELL" => "Ελληνικά",
+        "HEB" => "עברית",
+        "SWE" => "Svenska",
+        "CES" => "Čeština",
+        "HUN" => "Magyar",
+        "RON" => "Română",
+        _ => "Keyboard",
+    }
+}
+
+unsafe fn active_foreground_hkl() -> HKL {
+    let fg = GetForegroundWindow();
+    let tid = if !fg.0.is_null() {
+        GetWindowThreadProcessId(fg, None)
+    } else {
+        0
+    };
+    GetKeyboardLayout(tid)
 }
 
 pub fn sample_keyboard_layout() -> String {
     unsafe {
-        let hkl = GetKeyboardLayout(0);
-        let lang_id = (hkl.0 as usize) & 0xFFFF;
-        match lang_id & 0x3FF {
-            0x09 => "ENG",
-            0x1F => "TUR",
-            0x07 => "DEU",
-            0x0A => "ESP",
-            0x0C => "FRA",
-            0x10 => "ITA",
-            0x11 => "JPN",
-            0x12 => "KOR",
-            0x13 => "NLD",
-            0x15 => "POL",
-            0x16 => "POR",
-            0x19 => "RUS",
-            0x22 => "UKR",
-            0x04 => "ZHO",
-            _ => "KBD",
+        let hkl = active_foreground_hkl();
+        let lang_id = ((hkl.0 as usize) & 0xFFFF) as u16;
+        keyboard_layout_code_name(lang_id).0.to_string()
+    }
+}
+
+pub fn list_keyboard_layouts() -> Vec<KeyboardLayoutEntry> {
+    unsafe {
+        let active_hkl = active_foreground_hkl().0 as isize;
+        let mut buf = [HKL::default(); 16];
+        let count = (GetKeyboardLayoutList(Some(&mut buf)) as usize).min(buf.len());
+        let mut out = Vec::new();
+        for h in buf.into_iter().take(count) {
+            let raw = h.0 as isize;
+            if raw == 0 || out.iter().any(|e: &KeyboardLayoutEntry| e.hkl == raw) {
+                continue;
+            }
+            let lang_id = ((raw as usize) & 0xFFFF) as u16;
+            let (code, name) = keyboard_layout_code_name(lang_id);
+            out.push(KeyboardLayoutEntry {
+                hkl: raw,
+                code: code.to_string(),
+                name: name.to_string(),
+                active: raw == active_hkl,
+            });
         }
-        .to_string()
+        if !out.is_empty() && !out.iter().any(|e| e.active) {
+            out[0].active = true;
+        }
+        out
+    }
+}
+
+pub fn switch_keyboard_layout(target_hwnd: Option<usize>, target_hkl: Option<isize>, next: bool) {
+    let layouts = list_keyboard_layouts();
+    if layouts.is_empty() {
+        return;
+    }
+    let chosen_hkl = if let Some(h) = target_hkl {
+        h
+    } else {
+        let cur_idx = layouts.iter().position(|e| e.active).unwrap_or(0);
+        let len = layouts.len();
+        let next_idx = if next {
+            (cur_idx + 1) % len
+        } else {
+            (cur_idx + len - 1) % len
+        };
+        layouts[next_idx].hkl
+    };
+    unsafe {
+        let hwnd = match target_hwnd {
+            Some(raw) if raw != 0 => HWND(raw as *mut c_void),
+            _ => GetForegroundWindow(),
+        };
+        if !hwnd.0.is_null() {
+            let _ = PostMessageW(
+                hwnd,
+                WM_INPUTLANGCHANGEREQUEST,
+                WPARAM(0),
+                LPARAM(chosen_hkl),
+            );
+        }
     }
 }
 
@@ -499,6 +648,32 @@ pub fn format_net_speed(bps: u64) -> String {
         format!("{:.0} KB/s", bps as f64 / 1024.0)
     } else {
         format!("{bps} B/s")
+    }
+}
+
+pub fn format_net_speed_compact(bps: u64) -> String {
+    if bps >= 1024 * 1024 * 1024 {
+        format!("{:.1}G", bps as f64 / (1024.0 * 1024.0 * 1024.0))
+    } else if bps >= 10 * 1024 * 1024 {
+        format!("{:.0}M", bps as f64 / (1024.0 * 1024.0))
+    } else if bps >= 1024 * 1024 {
+        format!("{:.1}M", bps as f64 / (1024.0 * 1024.0))
+    } else if bps >= 1024 {
+        format!("{:.0}K", bps as f64 / 1024.0)
+    } else {
+        "0K".into()
+    }
+}
+
+pub fn format_bytes_total(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 * 1024 {
+        format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    } else if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{:.0} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
     }
 }
 

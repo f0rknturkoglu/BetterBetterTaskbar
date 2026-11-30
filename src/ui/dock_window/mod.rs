@@ -8,7 +8,7 @@ use crate::platform::backdrop::{apply_window_backdrop, strip_dwm_frame, Backdrop
 use crate::platform::jumplist::resolve_shortcut;
 use crate::platform::monitors::MonitorInfoData;
 use crate::platform::shell::{
-    copy_file_to_desktop, launch_app_with_arg, open_folder, open_recycle_bin, open_task_view,
+    copy_file_to_desktop, launch_app_with_arg, open_task_view,
     open_windows_search, open_windows_start, query_recycle_bin_items, send_file_to_recycle_bin,
     toggle_show_desktop,
 };
@@ -53,10 +53,11 @@ const DOCK_CLASS: &str = "BBTaskbar_Dock";
 
 mod menu;
 mod paint;
-use menu::{handle_right_click, show_power_popup_menu};
+use menu::handle_right_click;
 use paint::{
-    measure_widget_compact, measure_widget_width, media_control_rects, paint_dock, sticky_width,
-    vertical_widget_len, widget_card_rect, widget_glyph,
+    ai_refresh_rect, audio_mute_rect, measure_widget_compact, measure_widget_width,
+    media_control_rects, paint_dock, sticky_width, timer_control_rects, vertical_widget_len,
+    widget_card_rect, widget_glyph,
 };
 /// Posted by the vsync pump once per DWM composition while an animation runs.
 const WM_APP_VSYNC: u32 = 0x8000 + 40;
@@ -139,6 +140,11 @@ pub enum DockAction {
     OpenSettings,
     ToggleLauncher,
     ToggleTrayPopup(RectF),
+    ToggleStackPopup {
+        folder: String,
+        anchor: RectF,
+        edge: crate::config::DockEdge,
+    },
     OpenMediaFlyout,
     OpenVolumeFlyout,
     Media(MediaCommand),
@@ -202,6 +208,234 @@ pub enum DockAction {
 }
 
 #[derive(Debug, Clone)]
+pub(super) enum WidgetVisual {
+    None,
+    SunriseSunset {
+        arc_progress: f32,
+        is_daytime: bool,
+        next_time: String,
+        tooltip: String,
+    },
+    DayProgress {
+        day_frac: f32,
+        pct_label: String,
+        left_short: String,
+        tooltip: String,
+    },
+    Stopwatch {
+        running: bool,
+        elapsed_sec: u32,
+        sweep_frac: f32,
+        short_time: String,
+        tooltip: String,
+    },
+    Countdown {
+        running: bool,
+        finished: bool,
+        remaining_sec: u32,
+        total_sec: u32,
+        remaining_frac: f32,
+        short_time: String,
+        tooltip: String,
+    },
+    SystemStats {
+        cpu_pct: f32,
+        ram_pct: f32,
+        tooltip: String,
+    },
+    TopCpu {
+        pct: f32,
+        tooltip: String,
+    },
+    TopRam {
+        frac: f32,
+        compact_val: String,
+        tooltip: String,
+    },
+    Brightness {
+        pct: u32,
+        tooltip: String,
+    },
+    NetSpeed {
+        down_compact: String,
+        up_compact: String,
+        down_active: bool,
+        up_active: bool,
+        tooltip: String,
+    },
+    Battery {
+        pct: Option<u8>,
+        charging: bool,
+        energy_saver: bool,
+        tooltip: String,
+    },
+    BluetoothBattery {
+        pct: Option<u8>,
+        is_low: bool,
+        kind_glyph: GlyphKind,
+        count: usize,
+        tooltip: String,
+    },
+    Storage {
+        used_frac: f32,
+        free_compact: String,
+        tooltip: String,
+    },
+    UsbEject {
+        count: usize,
+        first_letter: String,
+        tooltip: String,
+    },
+    OnScreenKeyboard {
+        open: bool,
+        tooltip: String,
+    },
+    Notifications {
+        dnd_on: bool,
+        tooltip: String,
+    },
+    VirtualDesktops {
+        index: u32,
+        count: u32,
+        tooltip: String,
+    },
+    PowerMenu {
+        tooltip: String,
+    },
+    AiLimits {
+        peak_pct: f32,
+        active_count: usize,
+        top_bars: Vec<(crate::theme::ColorRgba, f32)>,
+        tooltip: String,
+    },
+    AiQuota {
+        code: &'static str,
+        brand: crate::theme::ColorRgba,
+        configured: bool,
+        pct: f32,
+        session_pct: f32,
+        weekly_pct: f32,
+        tooltip: String,
+    },
+    Media {
+        active: bool,
+        playing: bool,
+        progress: Option<f32>,
+        tooltip: String,
+    },
+    Audio {
+        volume: f32,
+        muted: bool,
+        mic_muted: bool,
+        bt_device_name: Option<String>,
+        bt_battery_pct: Option<u8>,
+        bt_is_low: bool,
+        tooltip: String,
+    },
+    Microphone {
+        muted: bool,
+        tooltip: String,
+    },
+    QuickSettings {
+        night_light_on: bool,
+        dnd_on: bool,
+        master_muted: bool,
+        tooltip: String,
+    },
+    NightLight {
+        enabled: bool,
+        tooltip: String,
+    },
+    DoNotDisturb {
+        enabled: bool,
+        tooltip: String,
+    },
+    KeyboardLayout {
+        code: String,
+        tooltip: String,
+    },
+    Focus {
+        running: bool,
+        is_break: bool,
+        progress: f32,
+        short_time: String,
+        session_index: u32,
+        total_sessions: u32,
+        tooltip: String,
+    },
+    ScreenTime {
+        daily_frac: f32,
+        compact_total: String,
+        tooltip: String,
+    },
+    Todos {
+        open: usize,
+        total: usize,
+        frac: f32,
+        tooltip: String,
+    },
+    Notes {
+        count: usize,
+        tooltip: String,
+    },
+    Calendar {
+        has_event: bool,
+        happening_now: bool,
+        soon: bool,
+        day_num: u32,
+        tooltip: String,
+    },
+    RecentFiles {
+        tooltip: String,
+    },
+    ActiveWindow {
+        monogram: String,
+        is_desktop: bool,
+        tooltip: String,
+    },
+    ClipboardQuick {
+        has_text: bool,
+        tooltip: String,
+    },
+    Screenshot {
+        tooltip: String,
+    },
+    PowerToys {
+        installed: bool,
+        awake_on: bool,
+        tooltip: String,
+    },
+    Crypto {
+        sym: String,
+        price_short: String,
+        change_pct: f64,
+        has_data: bool,
+        tooltip: String,
+    },
+    Currency {
+        from: String,
+        converted_short: String,
+        has_rate: bool,
+        tooltip: String,
+    },
+    GitHubActivity {
+        connected: bool,
+        push_count: usize,
+        tooltip: String,
+    },
+    ColorPicker {
+        swatch: Option<crate::theme::ColorRgba>,
+        tooltip: String,
+    },
+    CustomScript {
+        accent: Option<crate::theme::ColorRgba>,
+        has_error: bool,
+        progress: Option<f32>,
+        tooltip: String,
+    },
+}
+
+#[derive(Debug, Clone)]
 pub(super) enum SlotKind {
     Start,
     Search,
@@ -245,6 +479,7 @@ pub(super) enum SlotKind {
         media_active: bool,
         media_playing: bool,
         viz_active: bool,
+        visual: WidgetVisual,
     },
     /// Top status bar only: the foreground app's name, menu-bar style.
     AppTitle {
@@ -319,8 +554,6 @@ pub(super) struct DockState {
     pub(super) divider_drag: Option<(f32, f64)>,
     /// Start of the little "gulp" animation after something is dropped on the bin.
     pub(super) bin_anim: Option<Instant>,
-    /// Fan popup for folder stacks (created on first use).
-    pub(super) stack_popup: Option<crate::ui::stack_popup::StackPopup>,
     /// Set while we release mouse capture ourselves, so the resulting
     /// WM_CAPTURECHANGED is not mistaken for an aborted drag.
     pub(super) releasing_capture: bool,
@@ -587,7 +820,6 @@ impl DockWindow {
             live_width: None,
             resize_pending: None,
             releasing_capture: false,
-            stack_popup: None,
             bin_anim: None,
             middle_press_slot: None,
             last_recycle_query: None,
@@ -1230,6 +1462,815 @@ pub(super) fn rebuild_slots(
             } else {
                 measured
             };
+            let visual = match w_render.id.as_str() {
+                "SunriseSunset" => {
+                    let snap = crate::productivity::sunrise::today_solar_snapshot(
+                        st.settings.sunrise_lat,
+                        st.settings.sunrise_lon,
+                    );
+                    let sr = crate::productivity::sunrise::format_hours_hhmm(snap.sunrise_hours);
+                    let ss = crate::productivity::sunrise::format_hours_hhmm(snap.sunset_hours);
+                    let next_time = if snap.next_is_sunset {
+                        ss.clone()
+                    } else {
+                        sr.clone()
+                    };
+                    let ev = if snap.next_is_sunset { "Set" } else { "Rise" };
+                    let until = crate::productivity::sunrise::format_duration_hm(
+                        snap.minutes_until_next,
+                    );
+                    WidgetVisual::SunriseSunset {
+                        arc_progress: snap.arc_progress,
+                        is_daytime: snap.is_daytime,
+                        next_time,
+                        tooltip: format!("↑ {sr}  ↓ {ss} · {ev} in {until}"),
+                    }
+                }
+                "DayProgress" => {
+                    let snap = crate::widgets::DayProgressSnapshot::now();
+                    let pct_label = format!("{:.0}%", snap.day_frac * 100.0);
+                    let left_short =
+                        crate::productivity::sunrise::format_duration_hm(snap.remaining_sec / 60);
+                    let tooltip = format!(
+                        "Day {pct_label} ({left_short} left) · W {:.0}% · Y {:.0}%",
+                        snap.week_frac * 100.0,
+                        snap.year_frac * 100.0
+                    );
+                    WidgetVisual::DayProgress {
+                        day_frac: snap.day_frac,
+                        pct_label,
+                        left_short,
+                        tooltip,
+                    }
+                }
+                "Stopwatch" => {
+                    let sw = data.stopwatch;
+                    let state = if sw.running {
+                        "Running"
+                    } else if sw.elapsed_sec > 0 {
+                        "Paused"
+                    } else {
+                        "Ready"
+                    };
+                    let tooltip = if sw.laps.is_empty() {
+                        format!("Stopwatch · {} ({state})", sw.formatted())
+                    } else {
+                        format!("Stopwatch · {} ({state}, {} laps)", sw.formatted(), sw.laps.len())
+                    };
+                    WidgetVisual::Stopwatch {
+                        running: sw.running,
+                        elapsed_sec: sw.elapsed_sec,
+                        sweep_frac: (sw.elapsed_sec % 60) as f32 / 60.0,
+                        short_time: sw.short_label(),
+                        tooltip,
+                    }
+                }
+                "Countdown" => {
+                    let cd = data.countdown;
+                    let finished = cd.is_finished();
+                    let state = if finished {
+                        "Finished!"
+                    } else if cd.running {
+                        "Running"
+                    } else if cd.remaining_sec < cd.total_sec {
+                        "Paused"
+                    } else {
+                        "Ready"
+                    };
+                    let tooltip = format!("Timer · {} / {} ({state})", cd.formatted(), cd.total_label());
+                    WidgetVisual::Countdown {
+                        running: cd.running,
+                        finished,
+                        remaining_sec: cd.remaining_sec,
+                        total_sec: cd.total_sec,
+                        remaining_frac: cd.remaining_fraction(),
+                        short_time: cd.short_label(),
+                        tooltip,
+                    }
+                }
+                "SystemStats" => {
+                    let gpu_part = data
+                        .hw
+                        .gpu_percent
+                        .map(|g| format!(" · GPU {g:.0}%"))
+                        .unwrap_or_default();
+                    let temp_part = data
+                        .hw
+                        .gpu_temp_c
+                        .map(|t| format!(" {t:.0}°C"))
+                        .unwrap_or_default();
+                    WidgetVisual::SystemStats {
+                        cpu_pct: data.hw.cpu_percent,
+                        ram_pct: data.hw.ram_percent,
+                        tooltip: format!(
+                            "CPU {:.0}% · RAM {:.0}%{gpu_part}{temp_part}",
+                            data.hw.cpu_percent, data.hw.ram_percent
+                        ),
+                    }
+                }
+                "TopCpu" => {
+                    let app = if data.top_procs.top_cpu_name.is_empty() {
+                        "Idle".into()
+                    } else {
+                        data.top_procs.top_cpu_name.clone()
+                    };
+                    let pct = data.top_procs.top_cpu_percent;
+                    WidgetVisual::TopCpu {
+                        pct,
+                        tooltip: format!("Top CPU: {app} ({pct:.1}%)"),
+                    }
+                }
+                "TopRam" => {
+                    let app = if data.top_procs.top_ram_name.is_empty() {
+                        "RAM".into()
+                    } else {
+                        data.top_procs.top_ram_name.clone()
+                    };
+                    let mb = data.top_procs.top_ram_mb;
+                    let frac = if data.hw.ram_total_gb > 0.1 {
+                        (mb as f32 / (data.hw.ram_total_gb * 1024.0)).clamp(0.0, 1.0)
+                    } else {
+                        (data.hw.ram_percent / 100.0).clamp(0.0, 1.0)
+                    };
+                    let compact_val = crate::hardware::processes::format_ram_compact(mb);
+                    let full_val = crate::hardware::processes::format_ram_mb(mb);
+                    WidgetVisual::TopRam {
+                        frac,
+                        compact_val,
+                        tooltip: format!("Top RAM: {app} ({full_val})"),
+                    }
+                }
+                "Brightness" => WidgetVisual::Brightness {
+                    pct: data.brightness_pct,
+                    tooltip: format!("Display Brightness · {}% (Scroll to adjust)", data.brightness_pct),
+                },
+                "NetSpeed" => {
+                    let down_s = crate::hardware::stats::format_net_speed(data.hw.net_down_bps);
+                    let up_s = crate::hardware::stats::format_net_speed(data.hw.net_up_bps);
+                    WidgetVisual::NetSpeed {
+                        down_compact: crate::hardware::stats::format_net_speed_compact(
+                            data.hw.net_down_bps,
+                        ),
+                        up_compact: crate::hardware::stats::format_net_speed_compact(
+                            data.hw.net_up_bps,
+                        ),
+                        down_active: data.hw.net_down_bps >= 1024,
+                        up_active: data.hw.net_up_bps >= 1024,
+                        tooltip: format!("↓ {down_s}  ·  ↑ {up_s}"),
+                    }
+                }
+                "Battery" => {
+                    let pct = data.hw.battery_percent;
+                    let state = if data.hw.battery_charging {
+                        "Charging".into()
+                    } else if data.hw.energy_saver_active {
+                        "Energy Saver".into()
+                    } else if let Some(secs) = data.hw.battery_life_secs {
+                        format!(
+                            "{} left",
+                            crate::productivity::sunrise::format_duration_hm(secs / 60)
+                        )
+                    } else if data.hw.battery_ac_online {
+                        "Plugged in".into()
+                    } else {
+                        "AC Power".into()
+                    };
+                    let tooltip = match pct {
+                        Some(p) => format!("Battery {p}% · {state}"),
+                        None => format!("Power · {state}"),
+                    };
+                    WidgetVisual::Battery {
+                        pct,
+                        charging: data.hw.battery_charging,
+                        energy_saver: data.hw.energy_saver_active,
+                        tooltip,
+                    }
+                }
+                "BluetoothBattery" => {
+                    let first = data.wireless.first();
+                    let pct = first.map(|d| d.percent);
+                    let is_low = first.is_some_and(|d| d.is_low);
+                    let kind_glyph = first
+                        .map(|d| crate::widgets::wireless_glyph(d.kind))
+                        .unwrap_or(GlyphKind::Bluetooth);
+                    let tooltip = if let Some(d) = first {
+                        if data.wireless.len() > 1 {
+                            format!(
+                                "{} · {}% (+{} more)",
+                                d.name,
+                                d.percent,
+                                data.wireless.len() - 1
+                            )
+                        } else {
+                            format!("{} · {}%", d.name, d.percent)
+                        }
+                    } else {
+                        "Wireless Devices · None connected".into()
+                    };
+                    WidgetVisual::BluetoothBattery {
+                        pct,
+                        is_low,
+                        kind_glyph,
+                        count: data.wireless.len(),
+                        tooltip,
+                    }
+                }
+                "Storage" => {
+                    let first = data.hw.drives.first();
+                    let used_frac = first
+                        .map(|d| (d.used_percent / 100.0).clamp(0.0, 1.0))
+                        .unwrap_or(0.0);
+                    let free_compact = first
+                        .map(|d| format!("{:.0}G", d.free_gb))
+                        .unwrap_or_else(|| "—".into());
+                    let tooltip = first
+                        .map(|d| {
+                            format!(
+                                "{} {:.0} GB free / {:.0} GB ({:.0}% used)",
+                                d.letter, d.free_gb, d.total_gb, d.used_percent
+                            )
+                        })
+                        .unwrap_or_else(|| "Storage".into());
+                    WidgetVisual::Storage {
+                        used_frac,
+                        free_compact,
+                        tooltip,
+                    }
+                }
+                "UsbEject" => {
+                    let count = data.usb_drives.len();
+                    let first_letter = data
+                        .usb_drives
+                        .first()
+                        .map(|d| d.label.clone())
+                        .unwrap_or_default();
+                    let tooltip = if count > 1 {
+                        format!("{count} removable USB drives · Click to eject")
+                    } else if let Some(d) = data.usb_drives.first() {
+                        if d.volume_name.is_empty() {
+                            format!("Safely eject {}", d.label)
+                        } else {
+                            format!("Safely eject {} ({})", d.label, d.volume_name)
+                        }
+                    } else {
+                        "USB Eject · No removable drives".into()
+                    };
+                    WidgetVisual::UsbEject {
+                        count,
+                        first_letter,
+                        tooltip,
+                    }
+                }
+                "OnScreenKeyboard" => {
+                    let open = crate::platform::shell::is_on_screen_keyboard_open();
+                    WidgetVisual::OnScreenKeyboard {
+                        open,
+                        tooltip: if open {
+                            "On-Screen Keyboard (Open · Click to close)".into()
+                        } else {
+                            "On-Screen Keyboard (Click to open)".into()
+                        },
+                    }
+                }
+                "Notifications" => {
+                    let dnd_on = st.settings.focus_mode_enabled;
+                    WidgetVisual::Notifications {
+                        dnd_on,
+                        tooltip: if dnd_on {
+                            "Notifications · Do Not Disturb On (Win+N)".into()
+                        } else {
+                            "Notification Center (Win+N)".into()
+                        },
+                    }
+                }
+                "VirtualDesktops" => {
+                    let index = data.virtual_desktop_index.max(1);
+                    let count = data.virtual_desktop_count.max(index);
+                    WidgetVisual::VirtualDesktops {
+                        index,
+                        count,
+                        tooltip: format!("Virtual Desktop {index} of {count} (Scroll to switch)"),
+                    }
+                }
+                "PowerMenu" => WidgetVisual::PowerMenu {
+                    tooltip: "Power Menu · Lock, Sleep, Restart, Shutdown".into(),
+                },
+                "AiLimits" => {
+                    let mode = st.settings.ai_usage_ring;
+                    let mut active: Vec<&crate::hardware::AiQuotaInfo> =
+                        data.ai_quotas.iter().filter(|q| q.configured).collect();
+                    active.sort_by(|a, b| {
+                        b.ring_percent(mode)
+                            .partial_cmp(&a.ring_percent(mode))
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    });
+                    let active_count = active.len();
+                    let peak_pct = active
+                        .first()
+                        .map(|q| q.ring_percent(mode).clamp(0.0, 100.0))
+                        .unwrap_or(0.0);
+                    let top_bars = active
+                        .iter()
+                        .take(4)
+                        .map(|q| {
+                            (
+                                q.provider.brand_color(),
+                                (q.ring_percent(mode) / 100.0).clamp(0.0, 1.0),
+                            )
+                        })
+                        .collect();
+                    let tooltip = if active_count > 0 {
+                        let summary: Vec<String> = active
+                            .iter()
+                            .take(3)
+                            .map(|q| {
+                                format!(
+                                    "{} {:.0}%",
+                                    q.provider.short_name(),
+                                    q.ring_percent(mode).clamp(0.0, 100.0)
+                                )
+                            })
+                            .collect();
+                        format!("AI Quotas · {active_count} active · {}", summary.join(", "))
+                    } else {
+                        "AI Quotas · No local providers configured".into()
+                    };
+                    WidgetVisual::AiLimits {
+                        peak_pct,
+                        active_count,
+                        top_bars,
+                        tooltip,
+                    }
+                }
+                other if other.starts_with("AiUsage") => {
+                    if let Some(provider) = crate::hardware::AiProviderId::from_widget_id(other) {
+                        let mode = st.settings.ai_usage_ring;
+                        if let Some(q) = data.ai_quotas.iter().find(|q| q.provider == provider) {
+                            let pct = q.ring_percent(mode).clamp(0.0, 100.0);
+                            let s_pct = q.session_used_pct.clamp(0.0, 100.0);
+                            let w_pct = q.weekly_used_pct.clamp(0.0, 100.0);
+                            let tooltip = if q.configured {
+                                format!(
+                                    "{} · 5h {:.0}% · 7d {:.0}% · {}",
+                                    provider.short_name(),
+                                    s_pct,
+                                    w_pct,
+                                    q.reset_countdown
+                                )
+                            } else {
+                                format!("{} · Not configured", provider.short_name())
+                            };
+                            WidgetVisual::AiQuota {
+                                code: provider.badge_code(),
+                                brand: provider.brand_color(),
+                                configured: q.configured,
+                                pct,
+                                session_pct: s_pct,
+                                weekly_pct: w_pct,
+                                tooltip,
+                            }
+                        } else {
+                            WidgetVisual::AiQuota {
+                                code: provider.badge_code(),
+                                brand: provider.brand_color(),
+                                configured: false,
+                                pct: 0.0,
+                                session_pct: 0.0,
+                                weekly_pct: 0.0,
+                                tooltip: format!("{} · Checking…", provider.short_name()),
+                            }
+                        }
+                    } else {
+                        WidgetVisual::None
+                    }
+                }
+                "Media" => {
+                    let state = if media_playing {
+                        "Playing"
+                    } else if media_active {
+                        "Paused"
+                    } else {
+                        "Idle"
+                    };
+                    let tooltip = if media_active {
+                        if w_render.secondary.is_empty() {
+                            format!("{} ({state})", w_render.primary)
+                        } else {
+                            format!("{} — {} ({state})", w_render.primary, w_render.secondary)
+                        }
+                    } else {
+                        "No Media Playing".into()
+                    };
+                    WidgetVisual::Media {
+                        active: media_active,
+                        playing: media_playing,
+                        progress: w_render.progress_frac,
+                        tooltip,
+                    }
+                }
+                "Audio" => {
+                    let pct = (data.master_volume * 100.0).round() as i32;
+                    let bt_dev = data
+                        .wireless
+                        .iter()
+                        .find(|d| {
+                            matches!(
+                                d.kind,
+                                crate::hardware::WirelessDeviceKind::Headset
+                                    | crate::hardware::WirelessDeviceKind::Earbuds
+                                    | crate::hardware::WirelessDeviceKind::Speaker
+                            )
+                        })
+                        .or_else(|| data.wireless.first());
+                    let bt_device_name = bt_dev.map(|d| d.name.clone());
+                    let bt_battery_pct = bt_dev.map(|d| d.percent);
+                    let bt_is_low = bt_dev.is_some_and(|d| d.is_low);
+                    let bt_part = bt_dev
+                        .map(|d| format!(" · {} {}%", d.name, d.percent))
+                        .unwrap_or_default();
+                    let mic_part = if data.mic_muted {
+                        " · Mic Muted"
+                    } else {
+                        " · Mic Live"
+                    };
+                    let base = if data.master_muted {
+                        "Master Volume: Muted".to_string()
+                    } else {
+                        format!("Master Volume: {pct}%")
+                    };
+                    WidgetVisual::Audio {
+                        volume: data.master_volume.clamp(0.0, 1.0),
+                        muted: data.master_muted,
+                        mic_muted: data.mic_muted,
+                        bt_device_name,
+                        bt_battery_pct,
+                        bt_is_low,
+                        tooltip: format!("{base}{bt_part}{mic_part} (Click for mixer)"),
+                    }
+                }
+                "Microphone" => WidgetVisual::Microphone {
+                    muted: data.mic_muted,
+                    tooltip: if data.mic_muted {
+                        "Microphone: Muted (Click to unmute)".into()
+                    } else {
+                        "Microphone: Live (Click to mute)".into()
+                    },
+                },
+                "QuickSettings" => {
+                    let vol_s = if data.master_muted {
+                        "Muted".into()
+                    } else {
+                        format!("{:.0}%", (data.master_volume * 100.0).round())
+                    };
+                    let dnd_on = st.settings.focus_mode_enabled;
+                    WidgetVisual::QuickSettings {
+                        night_light_on: data.night_light_on,
+                        dnd_on,
+                        master_muted: data.master_muted,
+                        tooltip: format!(
+                            "Quick Settings · Vol {vol_s} · Night {} · DND {}",
+                            if data.night_light_on { "On" } else { "Off" },
+                            if dnd_on { "On" } else { "Off" }
+                        ),
+                    }
+                }
+                "NightLight" => WidgetVisual::NightLight {
+                    enabled: data.night_light_on,
+                    tooltip: if data.night_light_on {
+                        "Night Light: On (Click to turn off)".into()
+                    } else {
+                        "Night Light: Off (Click to turn on)".into()
+                    },
+                },
+                "DoNotDisturb" => {
+                    let enabled = st.settings.focus_mode_enabled;
+                    WidgetVisual::DoNotDisturb {
+                        enabled,
+                        tooltip: if enabled {
+                            "Do Not Disturb: On (Click to allow alerts)".into()
+                        } else {
+                            "Do Not Disturb: Off (Click to mute alerts)".into()
+                        },
+                    }
+                }
+                "KeyboardLayout" => {
+                    let code = w_render.primary.clone();
+                    let name = crate::hardware::stats::keyboard_layout_name_for_code(&code);
+                    WidgetVisual::KeyboardLayout {
+                        tooltip: format!(
+                            "Keyboard: {code} ({name}) · Click for layouts · Scroll to switch"
+                        ),
+                        code,
+                    }
+                }
+                "Focus" => {
+                    let is_break = matches!(
+                        data.focus.phase,
+                        crate::widgets::focus::FocusPhase::Break
+                    );
+                    let state = if data.focus.running {
+                        "Running"
+                    } else {
+                        "Paused"
+                    };
+                    WidgetVisual::Focus {
+                        running: data.focus.running,
+                        is_break,
+                        progress: data.focus.progress().clamp(0.0, 1.0),
+                        short_time: data.focus.short_label(),
+                        session_index: data.focus.session_index.max(1) as u32,
+                        total_sessions: data.focus.total_sessions.max(1) as u32,
+                        tooltip: format!(
+                            "Focus Timer · {} · {} ({state})",
+                            data.focus.formatted(),
+                            data.focus.session_label()
+                        ),
+                    }
+                }
+                "ScreenTime" => {
+                    let total = data.screen_time.today_total_secs();
+                    let top = data.screen_time.top_apps(1);
+                    let top_part = top
+                        .first()
+                        .map(|(app, s)| {
+                            let mins = s / 60;
+                            format!(" · Top: {app} ({mins}m)")
+                        })
+                        .unwrap_or_default();
+                    WidgetVisual::ScreenTime {
+                        daily_frac: (total as f32 / (8.0 * 3600.0)).clamp(0.0, 1.0),
+                        compact_total: data.screen_time.formatted_compact(),
+                        tooltip: format!(
+                            "Screen Time Today: {}{top_part}",
+                            data.screen_time.formatted_total()
+                        ),
+                    }
+                }
+                "Todos" => {
+                    let done = data.todos.iter().filter(|t| t.done).count();
+                    let total = data.todos.len();
+                    let open = total.saturating_sub(done);
+                    let next = data
+                        .todos
+                        .iter()
+                        .find(|t| !t.done)
+                        .map(|t| format!(" · Next: {}", t.text))
+                        .unwrap_or_default();
+                    WidgetVisual::Todos {
+                        open,
+                        total,
+                        frac: if total > 0 {
+                            (done as f32 / total as f32).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        },
+                        tooltip: format!("Reminders · {open} open / {total} total{next}"),
+                    }
+                }
+                "Notes" => {
+                    let count = data.notes.len();
+                    let prev = data
+                        .notes
+                        .first()
+                        .map(|n| format!(" · {}", n.text))
+                        .unwrap_or_else(|| " · Click to add note".into());
+                    WidgetVisual::Notes {
+                        count,
+                        tooltip: format!("Quick Notes ({count}){prev}"),
+                    }
+                }
+                "Calendar" => {
+                    use chrono::Datelike;
+                    let now_ep = chrono::Utc::now().timestamp();
+                    let day_num = chrono::Local::now().day();
+                    if let Some(ev) = crate::productivity::calendar::next_upcoming_event(
+                        data.calendar_events,
+                        now_ep,
+                    ) {
+                        let happening_now =
+                            crate::productivity::calendar::is_event_live(ev, now_ep);
+                        let mins = (ev.start_epoch - now_ep) / 60;
+                        let soon = !happening_now && (0..=15).contains(&mins);
+                        let eta = crate::productivity::calendar::format_time_until(
+                            ev.start_epoch,
+                            now_ep,
+                        );
+                        WidgetVisual::Calendar {
+                            has_event: true,
+                            happening_now,
+                            soon,
+                            day_num,
+                            tooltip: format!("Next: {} ({eta})", ev.title),
+                        }
+                    } else {
+                        WidgetVisual::Calendar {
+                            has_event: false,
+                            happening_now: false,
+                            soon: false,
+                            day_num,
+                            tooltip: "Calendar · No upcoming events".into(),
+                        }
+                    }
+                }
+                "RecentFiles" => WidgetVisual::RecentFiles {
+                    tooltip: "Recent Files · Click to view recent documents".into(),
+                },
+                "ActiveWindow" => {
+                    let is_desktop = data.active_window_app.trim().is_empty();
+                    let raw = if is_desktop {
+                        "DT"
+                    } else {
+                        data.active_window_app.trim()
+                    };
+                    let monogram: String = raw
+                        .chars()
+                        .filter(|c| c.is_alphanumeric())
+                        .take(2)
+                        .collect::<String>()
+                        .to_ascii_uppercase();
+                    let monogram = if monogram.is_empty() {
+                        "WN".into()
+                    } else {
+                        monogram
+                    };
+                    let tooltip = if is_desktop {
+                        "Active Window: Desktop".into()
+                    } else if data.active_window_title.is_empty() {
+                        format!("{} (Click to Maximize / Restore)", data.active_window_app)
+                    } else {
+                        format!(
+                            "{} — {} (Click to Maximize / Restore)",
+                            data.active_window_app, data.active_window_title
+                        )
+                    };
+                    WidgetVisual::ActiveWindow {
+                        monogram,
+                        is_desktop,
+                        tooltip,
+                    }
+                }
+                "ClipboardQuick" => {
+                    let has_text = !data.clipboard_preview.is_empty();
+                    let tooltip = if has_text {
+                        format!("Clipboard: {} (Click to inspect · Win+V)", data.clipboard_preview)
+                    } else {
+                        "Clipboard: Empty (Click for history · Win+V)".into()
+                    };
+                    WidgetVisual::ClipboardQuick { has_text, tooltip }
+                }
+                "Screenshot" => WidgetVisual::Screenshot {
+                    tooltip: "Screen Snip · Click to capture region (Win+Shift+S)".into(),
+                },
+                "PowerToys" => {
+                    let installed = crate::platform::powertoys::is_powertoys_installed();
+                    let awake_on = crate::platform::powertoys::is_always_awake_enabled();
+                    let awake_part = if awake_on { " · Always Awake ON" } else { "" };
+                    WidgetVisual::PowerToys {
+                        installed,
+                        awake_on,
+                        tooltip: if installed {
+                            format!("PowerToys Hub · Connected{awake_part} (Click for tools)")
+                        } else {
+                            format!("PowerToys Hub · Not installed{awake_part} (Click for tools)")
+                        },
+                    }
+                }
+                "Crypto" => {
+                    if let Some(first) = data.market.crypto.first() {
+                        let sym = first.symbol.trim_end_matches("USDT").to_string();
+                        let price_short =
+                            crate::hardware::market::format_crypto_price(first.price);
+                        let lines: Vec<String> = data
+                            .market
+                            .crypto
+                            .iter()
+                            .take(4)
+                            .map(|c| {
+                                format!(
+                                    "{} {} ({:+.1}%)",
+                                    c.symbol.trim_end_matches("USDT"),
+                                    crate::hardware::market::format_crypto_price(c.price),
+                                    c.change_24h_pct
+                                )
+                            })
+                            .collect();
+                        WidgetVisual::Crypto {
+                            sym,
+                            price_short,
+                            change_pct: first.change_24h_pct,
+                            has_data: true,
+                            tooltip: format!("Crypto · {}", lines.join(" · ")),
+                        }
+                    } else {
+                        WidgetVisual::Crypto {
+                            sym: "BTC".into(),
+                            price_short: "—".into(),
+                            change_pct: 0.0,
+                            has_data: false,
+                            tooltip: "Crypto · Fetching Binance prices…".into(),
+                        }
+                    }
+                }
+                "Currency" => {
+                    let from = st.settings.currency_from.clone();
+                    let to = st.settings.currency_to.clone();
+                    let amt = st.settings.currency_amount;
+                    let (converted_short, has_rate, tooltip) = match data.market.currency_rate {
+                        Some(r) => {
+                            let val = amt * r;
+                            let short = if val >= 100.0 {
+                                format!("{val:.0}")
+                            } else {
+                                format!("{val:.1}")
+                            };
+                            (
+                                short,
+                                true,
+                                format!("{amt:.0} {from} = {val:.2} {to} (1 {from} = {r:.4} {to})"),
+                            )
+                        }
+                        None => (
+                            "—".into(),
+                            false,
+                            format!("{amt:.0} {from} → {to} · Fetching rate…"),
+                        ),
+                    };
+                    WidgetVisual::Currency {
+                        from,
+                        converted_short,
+                        has_rate,
+                        tooltip,
+                    }
+                }
+                "GitHubActivity" => {
+                    let user = st.settings.github_username.trim();
+                    let connected = !user.is_empty();
+                    let push_count = data.market.github_push_count;
+                    let tooltip = if !connected {
+                        "GitHub Activity · Set username in settings".into()
+                    } else if data.market.github_summary.is_empty() {
+                        format!("GitHub @{user} · Loading events…")
+                    } else if let Some(ev) = data.market.github_events.first() {
+                        format!(
+                            "GitHub · {} · Latest: {} in {}",
+                            data.market.github_summary, ev.kind, ev.repo
+                        )
+                    } else {
+                        format!("GitHub · {}", data.market.github_summary)
+                    };
+                    WidgetVisual::GitHubActivity {
+                        connected,
+                        push_count,
+                        tooltip,
+                    }
+                }
+                "ColorPicker" => {
+                    let clip = data.clipboard_preview.trim();
+                    let swatch = if clip.len() == 7 && clip.starts_with('#') {
+                        crate::theme::ColorRgba::from_hex(clip)
+                    } else {
+                        None
+                    };
+                    let tooltip = if swatch.is_some() {
+                        format!("Color Picker · {} on clipboard (Click to pick)", clip.to_ascii_uppercase())
+                    } else {
+                        "Color Picker · Click to sample color (#HEX)".into()
+                    };
+                    WidgetVisual::ColorPicker { swatch, tooltip }
+                }
+                "CustomScript" => {
+                    let out = data.custom_script;
+                    let has_error = out.last_error.is_some()
+                        || out.state.as_deref() == Some("err")
+                        || out.state.as_deref() == Some("error");
+                    let accent = out
+                        .color_hex
+                        .as_deref()
+                        .and_then(crate::theme::ColorRgba::from_hex)
+                        .or(match out.state.as_deref() {
+                            Some("ok") | Some("good") => Some(st.tokens.success),
+                            Some("warn") | Some("warning") => Some(st.tokens.warning),
+                            Some("err") | Some("error") => Some(st.tokens.danger),
+                            _ => None,
+                        });
+                    let tip = if let Some(ref e) = out.last_error {
+                        format!("Script Error: {e}")
+                    } else if !out.tooltip.is_empty() {
+                        out.tooltip.clone()
+                    } else if !out.primary.is_empty() {
+                        format!("{} · {}", out.primary, out.secondary)
+                    } else {
+                        "Custom Script · Click to view or configure".into()
+                    };
+                    WidgetVisual::CustomScript {
+                        accent,
+                        has_error,
+                        progress: out.progress,
+                        tooltip: tip,
+                    }
+                }
+                _ => WidgetVisual::None,
+            };
             slots.push(DockSlot {
                 key: format!("widget:{wid}"),
                 kind: SlotKind::Widget {
@@ -1242,6 +2283,7 @@ pub(super) fn rebuild_slots(
                     media_active,
                     media_playing,
                     viz_active,
+                    visual,
                 },
                 base_len: measured,
                 rect: RectF::default(),
@@ -2322,6 +3364,14 @@ unsafe extern "system" fn wnd_proc(
                 .slots
                 .iter()
                 .any(|s| s.key == "widget:VirtualDesktops" && s.rect.contains(px, py));
+            let over_countdown = st
+                .slots
+                .iter()
+                .any(|s| s.key == "widget:Countdown" && s.rect.contains(px, py));
+            let over_kbd = st
+                .slots
+                .iter()
+                .any(|s| s.key == "widget:KeyboardLayout" && s.rect.contains(px, py));
             let hovered_multi_windows = st.slots.iter().find_map(|s| {
                 if s.rect.contains(px, py) {
                     if let SlotKind::App {
@@ -2349,6 +3399,14 @@ unsafe extern "system" fn wnd_proc(
                 let _ = st
                     .action_tx
                     .send(DockAction::CycleVirtualDesktop(delta < 0.0));
+            } else if over_countdown {
+                let step = if delta > 0.0 { 60 } else { -60 };
+                let _ = st
+                    .action_tx
+                    .send(DockAction::SettingCommand(format!("cd:add:{step}")));
+            } else if over_kbd {
+                let cmd = if delta < 0.0 { "kbd:next" } else { "kbd:prev" };
+                let _ = st.action_tx.send(DockAction::SettingCommand(cmd.into()));
             } else if let Some(wins) =
                 hovered_multi_windows.filter(|_| st.settings.wheel_switch_app_windows)
             {
@@ -2588,50 +3646,52 @@ fn handle_left_click(st: &mut DockState, px: f32, py: f32) {
         }
         SlotKind::ShowDesktop => toggle_show_desktop(),
         SlotKind::RecycleBin { .. } => {
-            // Same fan as folder stacks, listing the most recently deleted items.
-            if st.stack_popup.is_none() {
-                st.stack_popup = crate::ui::stack_popup::StackPopup::new(&st.tokens);
-            }
             let g = &st.geometry;
-            let anchor = RectF::new(
-                g.window_rect.x + slot.rect.x,
-                g.bar_rect.y,
-                slot.rect.width,
-                g.bar_rect.height,
-            )
-            .scaled(st.scale);
-            let edge = st.settings.edge;
-            let tokens = st.tokens.clone();
-            let key = crate::ui::stack_popup::RECYCLE_KEY;
-            match st.stack_popup {
-                Some(ref mut p) if p.is_open_for(key) || p.just_closed_for(key) => p.hide(),
-                Some(ref mut p) => p.open(key, anchor, edge, &tokens),
-                None => open_recycle_bin(),
+            let anchor = if g.is_vertical {
+                RectF::new(
+                    g.bar_rect.x,
+                    g.window_rect.y + slot.rect.y,
+                    g.bar_rect.width,
+                    slot.rect.height,
+                )
+            } else {
+                RectF::new(
+                    g.window_rect.x + slot.rect.x,
+                    g.bar_rect.y,
+                    slot.rect.width,
+                    g.bar_rect.height,
+                )
             }
+            .scaled(st.scale);
+            let _ = st.action_tx.send(DockAction::ToggleStackPopup {
+                folder: crate::ui::stack_popup::RECYCLE_KEY.to_string(),
+                anchor,
+                edge: st.settings.edge,
+            });
         }
         SlotKind::Stack { folder, .. } => {
-            // macOS-style fan of the folder's newest items (right-click still offers
-            // "Open folder").
-            if st.stack_popup.is_none() {
-                st.stack_popup = crate::ui::stack_popup::StackPopup::new(&st.tokens);
-            }
             let g = &st.geometry;
-            let anchor = RectF::new(
-                g.window_rect.x + slot.rect.x,
-                g.bar_rect.y,
-                slot.rect.width,
-                g.bar_rect.height,
-            )
-            .scaled(st.scale);
-            let edge = st.settings.edge;
-            let tokens = st.tokens.clone();
-            match st.stack_popup {
-                // The fan closes itself as soon as the dock is clicked (focus loss), so
-                // "open" here also covers "closed by this very click".
-                Some(ref mut p) if p.is_open_for(&folder) || p.just_closed_for(&folder) => p.hide(),
-                Some(ref mut p) => p.open(&folder, anchor, edge, &tokens),
-                None => open_folder(&folder),
+            let anchor = if g.is_vertical {
+                RectF::new(
+                    g.bar_rect.x,
+                    g.window_rect.y + slot.rect.y,
+                    g.bar_rect.width,
+                    slot.rect.height,
+                )
+            } else {
+                RectF::new(
+                    g.window_rect.x + slot.rect.x,
+                    g.bar_rect.y,
+                    slot.rect.width,
+                    g.bar_rect.height,
+                )
             }
+            .scaled(st.scale);
+            let _ = st.action_tx.send(DockAction::ToggleStackPopup {
+                folder,
+                anchor,
+                edge: st.settings.edge,
+            });
         }
         SlotKind::App {
             exe_path, running, ..
@@ -2670,13 +3730,142 @@ fn handle_left_click(st: &mut DockState, px: f32, py: f32) {
         }
         SlotKind::AppTitle { .. } => open_task_view(),
         SlotKind::Widget {
-            id, media_active, ..
+            id,
+            media_active,
+            visual,
+            ..
         } => {
+            let is_small = !st.geometry.is_vertical
+                && st.role != BarRole::TopStatusBar
+                && st
+                    .settings
+                    .widget_sizes
+                    .get(slot.key.strip_prefix("widget:").unwrap_or(id.as_str()))
+                    .is_some_and(|v| v == "small");
+            if (id == "Stopwatch" || id == "Countdown")
+                && !is_small
+                && !st.geometry.is_vertical
+                && st.role != BarRole::TopStatusBar
+            {
+                let btns = timer_control_rects(widget_card_rect(slot.rect));
+                let hit_y = slot.rect.contains(px, py);
+                if hit_y && px >= btns[0].x - 2.0 && px <= btns[0].right() + 2.0 {
+                    let cmd = if id == "Stopwatch" {
+                        "sw:toggle"
+                    } else {
+                        "cd:toggle"
+                    };
+                    let _ = st.action_tx.send(DockAction::SettingCommand(cmd.into()));
+                    return;
+                }
+                if hit_y && px >= btns[1].x - 2.0 && px <= btns[1].right() + 2.0 {
+                    let cmd = match visual {
+                        WidgetVisual::Stopwatch {
+                            running,
+                            elapsed_sec,
+                            ..
+                        } => {
+                            if running {
+                                Some("sw:lap")
+                            } else if elapsed_sec > 0 {
+                                Some("sw:reset")
+                            } else {
+                                None
+                            }
+                        }
+                        WidgetVisual::Countdown {
+                            running,
+                            finished,
+                            remaining_sec,
+                            total_sec,
+                            ..
+                        } => {
+                            if running || finished || remaining_sec != total_sec {
+                                Some("cd:reset")
+                            } else {
+                                Some("cd:add:60")
+                            }
+                        }
+                        _ => None,
+                    };
+                    if let Some(cmd) = cmd {
+                        let _ = st.action_tx.send(DockAction::SettingCommand(cmd.into()));
+                        return;
+                    }
+                }
+            }
+            if id == "Focus"
+                && !is_small
+                && !st.geometry.is_vertical
+                && st.role != BarRole::TopStatusBar
+            {
+                let btns = timer_control_rects(widget_card_rect(slot.rect));
+                let hit_y = slot.rect.contains(px, py);
+                if hit_y && px >= btns[0].x - 2.0 && px <= btns[0].right() + 2.0 {
+                    let _ = st
+                        .action_tx
+                        .send(DockAction::SettingCommand("focus:toggle".into()));
+                    return;
+                }
+                if hit_y && px >= btns[1].x - 2.0 && px <= btns[1].right() + 2.0 {
+                    let cmd = if matches!(visual, WidgetVisual::Focus { running: true, .. }) {
+                        "focus:skip"
+                    } else {
+                        "focus:reset"
+                    };
+                    let _ = st.action_tx.send(DockAction::SettingCommand(cmd.into()));
+                    return;
+                }
+            }
+            if id == "VirtualDesktops"
+                && !is_small
+                && !st.geometry.is_vertical
+                && st.role != BarRole::TopStatusBar
+            {
+                let btns = timer_control_rects(widget_card_rect(slot.rect));
+                let hit_y = slot.rect.contains(px, py);
+                if hit_y && px >= btns[0].x - 2.0 && px <= btns[0].right() + 2.0 {
+                    let _ = st.action_tx.send(DockAction::CycleVirtualDesktop(false));
+                    return;
+                }
+                if hit_y && px >= btns[1].x - 2.0 && px <= btns[1].right() + 2.0 {
+                    let _ = st.action_tx.send(DockAction::CycleVirtualDesktop(true));
+                    return;
+                }
+            }
+            if id == "CustomScript"
+                && !is_small
+                && !st.geometry.is_vertical
+                && st.role != BarRole::TopStatusBar
+            {
+                let btn = ai_refresh_rect(widget_card_rect(slot.rect));
+                if slot.rect.contains(px, py) && px >= btn.x - 2.0 && px <= btn.right() + 2.0 {
+                    let _ = st
+                        .action_tx
+                        .send(DockAction::SettingCommand("cs:run".into()));
+                    return;
+                }
+            }
+            if (id == "AiLimits" || id.starts_with("AiUsage"))
+                && !is_small
+                && !st.geometry.is_vertical
+                && st.role != BarRole::TopStatusBar
+            {
+                let btn = ai_refresh_rect(widget_card_rect(slot.rect));
+                if slot.rect.contains(px, py) && px >= btn.x - 2.0 && px <= btn.right() + 2.0 {
+                    let _ = st
+                        .action_tx
+                        .send(DockAction::SettingCommand("ai:refresh".into()));
+                    return;
+                }
+            }
             if id == "Media" {
                 // Inline prev / play / next hit zones (same geometry as the painter).
                 if st.settings.taskbar_widget_controls_enabled
                     && media_active
+                    && !is_small
                     && !st.geometry.is_vertical
+                    && st.role != BarRole::TopStatusBar
                 {
                     let btns = media_control_rects(widget_card_rect(slot.rect));
                     let cmds = [
@@ -2698,25 +3887,49 @@ fn handle_left_click(st: &mut DockState, px: f32, py: f32) {
                     .action_tx
                     .send(DockAction::SettingCommand("media:flyout".into()));
             } else if id == "Audio" {
-                let _ = st.action_tx.send(DockAction::OpenVolumeFlyout);
-            } else if id == "PowerMenu" {
-                unsafe {
-                    show_power_popup_menu(st.hwnd);
+                if !is_small && !st.geometry.is_vertical && st.role != BarRole::TopStatusBar {
+                    let btn = audio_mute_rect(widget_card_rect(slot.rect));
+                    if slot.rect.contains(px, py) && px >= btn.x - 2.0 && px <= btn.right() + 2.0 {
+                        let _ = st
+                            .action_tx
+                            .send(DockAction::SettingCommand("audio:toggle_mute".into()));
+                        return;
+                    }
                 }
+                let _ = st.action_tx.send(DockAction::OpenVolumeFlyout);
             } else if matches!(
                 id.as_str(),
                 "Weather"
                     | "SystemStats"
+                    | "TopCpu"
+                    | "TopRam"
+                    | "Brightness"
+                    | "NetSpeed"
+                    | "Battery"
+                    | "UsbEject"
+                    | "VirtualDesktops"
+                    | "PowerMenu"
+                    | "KeyboardLayout"
                     | "Clock"
+                    | "SunriseSunset"
+                    | "DayProgress"
+                    | "Stopwatch"
+                    | "Countdown"
+                    | "Focus"
                     | "Storage"
                     | "Todos"
                     | "QuickSettings"
                     | "Notes"
                     | "ScreenTime"
                     | "Calendar"
+                    | "RecentFiles"
+                    | "ClipboardQuick"
                     | "BluetoothBattery"
                     | "AiLimits"
                     | "PowerToys"
+                    | "Crypto"
+                    | "Currency"
+                    | "GitHubActivity"
                     | "CustomScript"
             ) || id.starts_with("AiUsage")
                 || id.starts_with("custom:")

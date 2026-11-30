@@ -23,6 +23,28 @@ pub enum AiProviderId {
 }
 
 impl AiProviderId {
+    pub const ALL: &'static [AiProviderId] = &[
+        Self::Claude,
+        Self::ChatGpt,
+        Self::Gemini,
+        Self::Grok,
+        Self::Glm,
+        Self::Codex,
+        Self::Antigravity,
+        Self::OpenCode,
+        Self::Copilot,
+        Self::DeepSeek,
+        Self::OpenRouter,
+        Self::Cursor,
+    ];
+
+    pub fn from_widget_id(id: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|p| p.widget_id().eq_ignore_ascii_case(id))
+    }
+
     pub fn widget_id(self) -> &'static str {
         match self {
             Self::Claude => "AiUsageClaude",
@@ -56,6 +78,44 @@ impl AiProviderId {
             Self::Glm => "GLM",
         }
     }
+
+    pub fn badge_code(self) -> &'static str {
+        match self {
+            Self::Claude => "CL",
+            Self::ChatGpt => "CG",
+            Self::Gemini => "GM",
+            Self::Grok => "GK",
+            Self::Glm => "GL",
+            Self::Codex => "CX",
+            Self::Antigravity => "AG",
+            Self::OpenCode => "OC",
+            Self::Copilot => "CP",
+            Self::DeepSeek => "DS",
+            Self::OpenRouter => "OR",
+            Self::Cursor => "CR",
+        }
+    }
+
+    pub fn brand_color(self) -> crate::theme::ColorRgba {
+        use crate::theme::ColorRgba;
+        const fn rgb(r: u8, g: u8, b: u8) -> ColorRgba {
+            ColorRgba::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0)
+        }
+        match self {
+            Self::Claude => rgb(217, 119, 87),
+            Self::ChatGpt => rgb(16, 163, 127),
+            Self::Gemini => rgb(66, 133, 244),
+            Self::Grok => rgb(148, 163, 184),
+            Self::Glm => rgb(99, 102, 241),
+            Self::Codex => rgb(34, 197, 94),
+            Self::Antigravity => rgb(139, 92, 246),
+            Self::OpenCode => rgb(245, 158, 11),
+            Self::Copilot => rgb(56, 189, 248),
+            Self::DeepSeek => rgb(59, 130, 246),
+            Self::OpenRouter => rgb(236, 72, 153),
+            Self::Cursor => rgb(6, 182, 212),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -81,6 +141,14 @@ impl AiQuotaInfo {
 pub struct AiUsageService;
 
 impl AiUsageService {
+    /// Queries all 12 AI providers using read-only local credential & transcript inspection.
+    pub fn query_all(ag_groups: AntigravityGroupsFlags) -> Vec<AiQuotaInfo> {
+        AiProviderId::ALL
+            .iter()
+            .map(|&p| Self::query_provider(p, ag_groups))
+            .collect()
+    }
+
     /// Performs strictly read-only local credential & transcript inspection without modifying, logging, or exporting secrets.
     pub fn query_provider(
         provider: AiProviderId,

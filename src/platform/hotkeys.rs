@@ -49,6 +49,7 @@ pub const ID_HOTKEY_WIN_NUM_BASE: i32 = 1100;
 
 pub struct HotkeyWorker {
     thread_id: u32,
+    join: Option<std::thread::JoinHandle<()>>,
 }
 
 impl HotkeyWorker {
@@ -63,7 +64,7 @@ impl HotkeyWorker {
         let _ = HOOK_SENDER.set(tx.clone());
         let (tid_tx, tid_rx) = std::sync::mpsc::channel::<u32>();
 
-        std::thread::Builder::new()
+        let join = std::thread::Builder::new()
             .name("bt-hotkeys".into())
             .spawn(move || unsafe {
                 let tid = windows::Win32::System::Threading::GetCurrentThreadId();
@@ -149,7 +150,7 @@ impl HotkeyWorker {
             .ok();
 
         let thread_id = tid_rx.recv().unwrap_or(0);
-        Self { thread_id }
+        Self { thread_id, join }
     }
 }
 
@@ -159,6 +160,9 @@ impl Drop for HotkeyWorker {
             unsafe {
                 let _ = PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
             }
+        }
+        if let Some(j) = self.join.take() {
+            let _ = j.join();
         }
     }
 }
