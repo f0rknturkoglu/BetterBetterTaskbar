@@ -5,6 +5,22 @@ All notable changes to BBTaskbar are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- Every built-in widget had a design pass: clearer wording (no more "Snip", "#HEX", "6P", "DND"), full names
+  instead of truncated ones, no duplicated status pills, and popover headers in one style.
+- The first-run lineup is Media, Audio, Battery and Clock.
+- Service widgets show their own logos (Claude, Gemini, OpenAI, Copilot, GitHub, Bitcoin, …), drawn from
+  Simple Icons (CC0); the generic star icon is gone.
+- AI quota tiles show real figures only: Claude's subscription usage (Claude Code CLI sign-in), the Gemini and
+  Antigravity pools from the running Antigravity app, and OpenRouter limits. Others show activity instead of a guess.
+
+### Fixed
+- Weather showed a sun in every weather; it now follows the condition.
+- Sunrise & Sunset invented 06:30 / 18:30 where the sun does not rise or set.
+- A paused Media widget waits 15 s (was 6 s) before it hides, so a short pause no longer resizes the dock.
+- The Light theme's charging bolt was invisible; "−4°" lost its minus sign; 12-hour clocks showed "01:17 PM".
+- A failing script widget kept its old progress bar.
+
 ### Removed
 - The liquid glass no longer brightens where the mouse pointer is; moving the mouse over the bar no longer
   re-renders the glass.

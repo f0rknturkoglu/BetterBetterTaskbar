@@ -252,26 +252,36 @@ fn build_sample_data() -> SampleData {
         WifiNetwork::preview("Studio-Guest", 68, false),
     ];
 
+    // Mirrors what the app shows: real figures for providers that report them,
+    // activity for the ones that do not.
     let quotas_raw = [
-        (AiProviderId::Claude, true, 42.0, 68.0, "2h 14m", "Sonnet 4 · 1.2M tok"),
-        (AiProviderId::Gemini, true, 68.0, 51.0, "3h 40m", "Gemini 2.5 Pro · Local CLI"),
-        (AiProviderId::ChatGpt, true, 28.0, 44.0, "4h 05m", "Plus · Codex sync"),
-        (AiProviderId::Antigravity, true, 54.0, 39.0, "1h 50m", "Flash/Pro · Connected"),
-        (AiProviderId::Copilot, true, 31.0, 58.0, "11d", "Pro · 310/1000 req"),
-        (AiProviderId::Cursor, true, 64.0, 64.0, "14d", "Pro · 320/500 fast"),
-        (AiProviderId::DeepSeek, true, 18.0, 22.0, "$12.40", "Balance remaining"),
-        (AiProviderId::OpenRouter, true, 24.0, 35.0, "$18.90", "Credits available"),
-        (AiProviderId::Codex, true, 22.0, 41.0, "3h 12m", "CLI session active"),
+        (AiProviderId::Claude, true, 42.0, 68.0, "Resets in 2h 14m", "5h 42% (resets 16:20) · 7d 68% (resets in 3d 4h)"),
+        (AiProviderId::Gemini, true, 51.0, 51.0, "Resets in 3h 40m", "51% used · resets 17:46 · 20 models"),
+        (AiProviderId::ChatGpt, true, 0.0, 0.0, "312k tok · 5h", "Activity: 312k tokens in 5h · 2.1M in 7d"),
+        (AiProviderId::Antigravity, true, 51.0, 22.0, "Resets in 3h 40m", "Gemini 51% used · resets 17:46"),
+        (AiProviderId::Copilot, true, 0.0, 0.0, "Signed in", "Copilot does not report a quota locally"),
+        (AiProviderId::Cursor, true, 0.0, 0.0, "Signed in", "Cursor does not report a quota locally"),
+        (AiProviderId::DeepSeek, true, 0.0, 0.0, "$12.40 left", "Balance remaining"),
+        (AiProviderId::OpenRouter, true, 35.0, 35.0, "$8.75 / $25.00", "OpenRouter key spending limit"),
+        (AiProviderId::Codex, true, 0.0, 0.0, "540k tok · 5h", "Activity: 540k tokens in 5h · 3.8M in 7d"),
         (AiProviderId::Grok, false, 0.0, 0.0, "—", "Add API key in Settings"),
         (AiProviderId::Glm, false, 0.0, 0.0, "—", "Coding Plan idle"),
-        (AiProviderId::OpenCode, true, 15.0, 27.0, "5h 00m", "Local logs synced"),
+        (AiProviderId::OpenCode, true, 0.0, 0.0, "120k tok · 5h", "Activity: 120k tokens in 5h · 900k in 7d"),
     ];
     let ai_quotas = quotas_raw
         .into_iter()
         .map(|(provider, configured, sess, week, reset, detail)| AiQuotaInfo {
             provider,
-            // Gallery samples stand for providers that report real figures.
-            exact: configured,
+            // Only providers that report a real figure show a percentage in the app;
+            // the gallery shows the others the same way (name + activity).
+            exact: configured
+                && matches!(
+                    provider,
+                    AiProviderId::Claude
+                        | AiProviderId::Gemini
+                        | AiProviderId::Antigravity
+                        | AiProviderId::OpenRouter
+                ),
             configured,
             session_used_pct: sess,
             weekly_used_pct: week,

@@ -519,7 +519,8 @@ fn query_openrouter_balance() -> Option<AiQuotaInfo> {
     };
     Some(AiQuotaInfo {
         provider: AiProviderId::OpenRouter,
-        exact: false,
+        // A spending limit makes the percentage real; without one it is a balance only.
+        exact: limit.is_some_and(|l| l > 0.0),
         configured: true,
         session_used_pct: pct,
         weekly_used_pct: pct,

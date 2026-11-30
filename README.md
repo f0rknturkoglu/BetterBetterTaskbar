@@ -133,9 +133,13 @@ The website's Liquid Glass lab runs a line-for-line WebGL port of the same shade
 ### Widgets are experimental
 
 There are 55 built-in widget tiles — clock, weather, media & spectrum, CPU / RAM / GPU rings, network, storage, Bluetooth
-battery, focus timer, calendar (`.ics`), to-dos, notes, world clocks, crypto & currency, AI quota rings for 11 providers,
-PowerToys hub and more. They work, but most have **not had an individual design pass yet**; expect visual changes between
-releases. Bug reports and design feedback are very welcome.
+battery, focus timer, calendar (`.ics`), to-dos, notes, world clocks, crypto & currency, AI quota rings for 12 providers,
+PowerToys hub and more. Every widget has had a first design pass, but they are still young; expect visual changes
+between releases. Bug reports and design feedback are very welcome.
+
+AI quota tiles only show a percentage when the provider itself reports one: Claude (signed in with the Claude Code
+CLI), Gemini and Antigravity (read locally from the running Antigravity app) and OpenRouter keys with a spending limit.
+The others show sign-in status or recent activity rather than an estimate.
 
 ---
 
