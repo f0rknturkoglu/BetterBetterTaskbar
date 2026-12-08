@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
   <noscript><link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet"></noscript>
-  <link rel="stylesheet" href="style.css?v=31">
+  <link rel="stylesheet" href="style.css?v=34">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -27,6 +27,7 @@
     </a>
     <nav aria-label="Sections">
       <a href="#dock">Dock</a>
+      <a href="#film">Film</a>
       <a href="#pixels">Pixels</a>
       <a href="#glass">Glass</a>
       <a href="#features">Features</a>
@@ -51,13 +52,14 @@
             <p class="lede">A dock, a taskbar, widgets, flyouts and a Dynamic Island — written from scratch in Rust on Direct2D. The bar below is a live replica, and its liquid glass is a real refraction shader.</p>
             <div class="hero-cta">
               <a class="btn btn-ink" href="#install">Download for Windows</a>
-              <a class="link-arrow" href="https://github.com/f0rknturkoglu/BetterBetterTaskbar">Read the source <span aria-hidden="true">→</span></a>
+              <a class="link-arrow" href="#film"><span class="cta-wide">Watch the film</span><span class="cta-narrow">Film</span> · 1:12 <span aria-hidden="true">▶</span></a>
+              <a class="link-arrow cta-source" href="https://github.com/f0rknturkoglu/BetterBetterTaskbar">Read the source <span aria-hidden="true">→</span></a>
             </div>
             <dl class="specs mono">
-              <div><dt>Binary</dt><dd>5.3 MB, one exe</dd></div>
-              <div><dt>Frame</dt><dd>0.8 ms Direct2D</dd></div>
+              <div><dt>Binary</dt><dd>5.6 MB, one exe</dd></div>
+              <div><dt>Frame</dt><dd>1.0 ms Direct2D</dd></div>
               <div><dt>Runtimes</dt><dd>none</dd></div>
-              <div><dt>Idle CPU</dt><dd>≈ 0.5 %</dd></div>
+              <div><dt>Idle CPU</dt><dd>≈ 0.4 %</dd></div>
             </dl>
             <button class="scroll-cue mono" id="hero-cue" type="button">Scroll — the dock assembles itself <span aria-hidden="true">↓</span></button>
           </div>
@@ -91,6 +93,27 @@
 
         </div>
       </div>
+    </section>
+
+    <!-- ================================================================ FILM -->
+    <section class="sec sec-dark film-sec" id="film">
+      <header class="sec-head">
+        <p class="num mono">▶ 1:12</p>
+        <h2>The whole tour, <em>in seventy-two seconds.</em></h2>
+        <p class="sec-lede">Glass, layouts, the top bar, 55 widgets, settings and what it costs your machine. Every frame is the running app or its own HLSL shader — nothing mocked up. Quiet soundtrack.</p>
+      </header>
+      <figure class="film" data-reveal>
+        <video id="film-video" controls playsinline preload="none" width="1280" height="720"
+               poster="assets/film/poster.jpg" aria-label="BBTaskbar launch film, 72 seconds">
+          <source src="assets/film/bbtaskbar-film-720p.mp4" type="video/mp4">
+          <a href="assets/film/bbtaskbar-film-720p.mp4">Download the film (MP4, 20 MB)</a>
+        </video>
+        <button class="film-play" id="film-play" type="button" aria-label="Play the 72-second film">
+          <span class="film-play-ring" aria-hidden="true"><svg viewBox="0 0 24 24" width="30" height="30"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg></span>
+          <span class="mono">Play · 1:12 · sound on</span>
+        </button>
+      </figure>
+      <p class="caption mono">720p · 20 MB · H.264 + AAC. <a href="assets/film/bbtaskbar-film-720p.mp4" download>Download the MP4</a></p>
     </section>
 
     <!-- ================================================================ PIXELS -->
@@ -371,6 +394,6 @@
     </nav>
   </footer>
 
-  <script type="module" src="js/main.js?v=28"></script>
+  <script type="module" src="js/main.js?v=29"></script>
 </body>
 </html>

@@ -629,6 +629,18 @@ $$(".copy").forEach((b) => b.addEventListener("click", async () => {
   setTimeout(() => (b.textContent = "Copy"), 1500);
 }));
 
+/* ------------------------------------------------------------------ film */
+{
+  const video = $("#film-video"), play = $("#film-play"), fig = video && video.closest(".film");
+  if (video && play) {
+    play.addEventListener("click", () => { video.muted = false; video.play().catch(() => {}); video.focus(); });
+    video.addEventListener("play", () => fig.classList.add("playing"));
+    video.addEventListener("ended", () => fig.classList.remove("playing"));
+    // Leaving the section pauses the film instead of letting it play to nobody.
+    new IntersectionObserver(([en]) => { if (!en.isIntersecting && !video.paused) video.pause(); }, { threshold: 0.15 }).observe(video);
+  }
+}
+
 /* ------------------------------------------------------------------ loop */
 let ticking = false;
 window.addEventListener("scroll", () => {
