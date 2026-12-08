@@ -5,7 +5,15 @@ All notable changes to BBTaskbar are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-08
+
 ### Added
+- **One-click updates.** Settings › About checks GitHub for a newer release (and once a day in the background,
+  which can be turned off). When one is found the row turns into **Update now**: it downloads the release's
+  `bettertaskbar.exe`, checks it against `SHA256SUMS.txt`, swaps the binary and restarts the taskbar in a few
+  seconds. Nothing installs without a click. Installed copies also show the new version under Windows'
+  Installed apps.
+- A 72-second launch film on the website.
 - **macOS-style top bar.** A second bar along the top edge with its own **Top Bar** settings page:
   - A system menu on the left (About This PC, System Settings, BetterTaskbar Settings, Force Quit); it can open the
     Windows Start menu instead.
@@ -53,6 +61,12 @@ All notable changes to BBTaskbar are documented here. The format follows
   widgets reordered the dock's list.
 
 ### Changed
+- Checking for updates no longer opens the browser, and the separate, always-visible "Install latest update" row is
+  gone: the update row offers the install only when there is something to install.
+- Update downloads must match the release's SHA-256 checksum; a release without one is refused instead of installed
+  unchecked. GitHub's rate limit, a missing release and offline errors are told apart.
+- If an update can't be written (for example in a protected folder), the app says so before closing instead of
+  quitting, and a swap that fails halfway brings the previous version back.
 - Liquid Glass is clearer: frost 15 % → 6 %, the tint never darkens, and the tone is applied only where the wallpaper
   would fight the text, so the refraction shows through. Settings you never touched move to the new tuning once.
 - Media, volume and tray flyouts open below the top bar when they are opened from it.

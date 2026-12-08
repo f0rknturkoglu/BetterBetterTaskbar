@@ -2,17 +2,30 @@ use std::ffi::c_void;
 use windows::core::{w, HSTRING};
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
-    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
-    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
+    WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
+    WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
+    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
 };
 
 /// Performs a lightweight synchronous HTTPS GET returning raw bytes (zero OpenSSL/tokio bloat).
+/// The status code is not checked: callers that parse error bodies keep working.
 pub fn https_get_bytes(
     host: &str,
     path: &str,
     extra_headers: Option<&str>,
     max_bytes: usize,
 ) -> Result<Vec<u8>, String> {
+    https_get_with_status(host, path, extra_headers, max_bytes).map(|(_, body)| body)
+}
+
+/// Like [`https_get_bytes`] but also returns the final HTTP status code (after redirects,
+/// which WinHTTP follows by default). 0 means the server sent no readable status.
+pub fn https_get_with_status(
+    host: &str,
+    path: &str,
+    extra_headers: Option<&str>,
+    max_bytes: usize,
+) -> Result<(u32, Vec<u8>), String> {
     unsafe {
         let session = WinHttpOpen(
             w!("BetterTaskbar/1.0"),
@@ -59,6 +72,17 @@ pub fn https_get_bytes(
             return Err("WinHttpSendRequest/ReceiveResponse failed".into());
         }
 
+        let mut status = 0u32;
+        let mut status_len = std::mem::size_of::<u32>() as u32;
+        let _ = WinHttpQueryHeaders(
+            req,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            windows::core::PCWSTR::null(),
+            Some(&mut status as *mut u32 as *mut c_void),
+            &mut status_len,
+            std::ptr::null_mut(),
+        );
+
         let mut body = Vec::with_capacity(4096);
         loop {
             let mut avail = 0u32;
@@ -84,7 +108,7 @@ pub fn https_get_bytes(
         let _ = WinHttpCloseHandle(req);
         let _ = WinHttpCloseHandle(conn);
         let _ = WinHttpCloseHandle(session);
-        Ok(body)
+        Ok((status, body))
     }
 }
 
@@ -95,6 +119,7 @@ pub fn https_get(host: &str, path: &str, extra_headers: Option<&str>) -> Result<
 }
 
 /// Downloads raw bytes from an explicit `https://host/path...` URL (up to 64 MB).
+/// Anything but a 2xx answer is an error, so an error page is never mistaken for the file.
 pub fn https_download_url_bytes(url: &str) -> Result<Vec<u8>, String> {
     let stripped = url
         .trim()
@@ -104,5 +129,8 @@ pub fn https_download_url_bytes(url: &str) -> Result<Vec<u8>, String> {
         Some(idx) => (&stripped[..idx], &stripped[idx..]),
         None => (stripped, "/"),
     };
-    https_get_bytes(host, rest, None, 64 * 1024 * 1024)
+    match https_get_with_status(host, rest, None, 64 * 1024 * 1024)? {
+        (200..=299, body) => Ok(body),
+        (code, _) => Err(format!("Download failed (HTTP {code})")),
+    }
 }

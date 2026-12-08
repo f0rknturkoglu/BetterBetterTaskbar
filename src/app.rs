@@ -346,6 +346,7 @@ pub fn run_interactive(open_settings_on_start: bool) {
     let tray_popup = TrayPopupWindow::new(&settings, &tokens, tray_tx);
     let stack_popup = crate::ui::stack_popup::StackPopup::new(&tokens);
     let mut settings_win = SettingsWindow::new(&settings, &tokens, set_tx);
+    crate::platform::updater::cleanup_update_leftovers();
     let own_tray = Some(OwnTrayIcon::new(
         ctrl_hwnd,
         WM_APP_TRAY_CALLBACK,
@@ -773,17 +774,21 @@ impl AppController {
 
                     if crate::platform::updater::is_newer_version(current, &rel.version) {
                         let ver = rel.version.clone();
-                        let url = rel.html_url.clone();
                         self.pending_release = Some(rel);
                         for isl in &mut self.islands {
                             isl.show_osd(&format!("Update v{ver} ready"), 1.0);
                         }
-                        if !silent {
-                            crate::platform::shell::open_url(&url);
+                        // Settings offers the one-click update; no browser tab is opened.
+                        if let Some(ref mut sw) = self.settings_win {
+                            sw.set_update_available(Some(&ver));
                         }
-                        Some(format!("Update available: v{ver} (current v{current})"))
+                        Some(String::new())
                     } else {
-                        (!silent).then(|| format!("Up to date (v{current})"))
+                        self.pending_release = None;
+                        if let Some(ref mut sw) = self.settings_win {
+                            sw.set_update_available(None);
+                        }
+                        (!silent).then(|| format!("You're up to date (v{current})"))
                     }
                 }
                 Err(e) => (!silent).then(|| format!("Update check failed: {e}")),
@@ -795,21 +800,35 @@ impl AppController {
         while let Ok(res) = self.install_upd_rx.try_recv() {
             match res {
                 Ok(staged) => {
-                    if let Ok(cur_exe) = std::env::current_exe() {
-                        if crate::platform::updater::spawn_apply_update(&staged, &cur_exe).is_ok() {
+                    let res =
+                        std::env::current_exe()
+                            .map_err(|e| e.to_string())
+                            .and_then(|cur_exe| {
+                                crate::platform::updater::ensure_replaceable(&cur_exe)?;
+                                crate::platform::updater::spawn_apply_update(&staged, &cur_exe)
+                            });
+                    match res {
+                        Ok(()) => {
+                            if let Some(ref mut sw) = self.settings_win {
+                                sw.set_update_status("Restarting BBTaskbar…");
+                            }
+                            // A normal quit: the native taskbar is restored and the watchdog
+                            // sees a clean exit; the updater relaunches the new version.
                             unsafe {
                                 PostQuitMessage(0);
                             }
                             return;
                         }
-                    }
-                    if let Some(ref mut sw) = self.settings_win {
-                        sw.set_update_status("Failed launching staged updater");
+                        Err(e) => {
+                            if let Some(ref mut sw) = self.settings_win {
+                                sw.set_update_status(&format!("Update failed: {e}"));
+                            }
+                        }
                     }
                 }
                 Err(e) => {
                     if let Some(ref mut sw) = self.settings_win {
-                        sw.set_update_status(&format!("Update install failed: {e}"));
+                        sw.set_update_status(&format!("Update failed: {e}"));
                     }
                 }
             }

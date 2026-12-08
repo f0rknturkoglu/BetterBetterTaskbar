@@ -1480,43 +1480,46 @@ pub(super) fn build_rows_for_state(st: &SettingsState) -> Vec<SettingRow> {
                 loc.get_or("SetBtn_open_data", "Data Dir"),
                 "open_data",
             ),
-            SettingRow::action(
-                loc.get_or("SetTitle_check_update", "Check for GitHub Updates"),
-                if st.update_status.is_empty() {
-                    loc.get_or(
-                        "SetSub_check_update",
-                        "Checks f0rknturkoglu/BetterBetterTaskbar latest GitHub Release",
-                    )
-                    .to_string()
-                } else {
-                    st.update_status.clone()
-                },
-                loc.get_or("SetBtn_check_update", "Check Now"),
-                "check_update",
-            ),
+            match &st.update_available {
+                // One row that turns from "Check now" into "Update now" once a release is found.
+                Some(ver) => SettingRow::action(
+                    loc.get_or("SetTitle_update_ready", "Update available: v{ver}")
+                        .replace("{ver}", ver),
+                    if st.update_status.is_empty() {
+                        loc.get_or(
+                            "SetSub_update_ready",
+                            "You have v{cur}. Downloads, checks the SHA-256 and restarts the taskbar in a few seconds.",
+                        )
+                        .replace("{cur}", env!("CARGO_PKG_VERSION"))
+                    } else {
+                        st.update_status.clone()
+                    },
+                    loc.get_or("SetBtn_install_update", "Update Now"),
+                    "install_update",
+                ),
+                None => SettingRow::action(
+                    loc.get_or("SetTitle_check_update", "Check for Updates"),
+                    if st.update_status.is_empty() {
+                        loc.get_or("SetSub_check_update", "Looks for a newer release on GitHub")
+                            .to_string()
+                    } else {
+                        st.update_status.clone()
+                    },
+                    loc.get_or("SetBtn_check_update", "Check Now"),
+                    "check_update",
+                ),
+            },
             SettingRow::toggle(
                 loc.get_or(
                     "SetTitle_auto_check_updates",
-                    "Automatic Background Update Check",
+                    "Check for Updates Automatically",
                 ),
                 loc.get_or(
                     "SetSub_auto_check_updates",
-                    "Silently checks GitHub Releases once per day",
+                    "Once a day, in the background. Nothing installs without your click.",
                 ),
                 s.auto_check_updates,
                 "auto_check_updates",
-            ),
-            SettingRow::action(
-                loc.get_or(
-                    "SetTitle_install_update",
-                    "Download & Install Latest Update",
-                ),
-                loc.get_or(
-                    "SetSub_install_update",
-                    "Verifies SHA-256 checksum and applies atomic self-update",
-                ),
-                loc.get_or("SetBtn_install_update", "Install"),
-                "install_update",
             ),
             SettingRow::action(
                 loc.get_or("SetTitle_quit_app", "Restore Native Windows Taskbar & Quit"),

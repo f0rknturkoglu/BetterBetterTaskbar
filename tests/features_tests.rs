@@ -830,6 +830,66 @@ fn github_updater_semver_and_json_parsing() {
 }
 
 #[test]
+fn updater_status_messages_staging_and_swap() {
+    use bettertaskbar::platform::updater::{
+        ensure_replaceable, release_status_error, staged_update_path, swap_binary,
+    };
+
+    assert_eq!(release_status_error(200), None);
+    assert!(release_status_error(404)
+        .unwrap()
+        .contains("No published release"));
+    assert!(release_status_error(403).unwrap().contains("rate limit"));
+    assert!(release_status_error(500).unwrap().contains("500"));
+
+    // A hostile tag can't walk out of %TEMP%.
+    let p = staged_update_path("../../evil\0.2.0");
+    assert_eq!(p.parent(), Some(std::env::temp_dir().as_path()));
+    assert!(p
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .starts_with("bbtaskbar-update-"));
+
+    let dir = std::env::temp_dir().join(format!("bbt-swap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("bettertaskbar.exe");
+    let staged = dir.join("staged.exe");
+    std::fs::write(&target, b"old").unwrap();
+    std::fs::write(&staged, b"new").unwrap();
+    ensure_replaceable(&target).expect("temp dir is writable");
+    swap_binary(&staged, &target).expect("swap");
+    assert_eq!(std::fs::read(&target).unwrap(), b"new");
+    assert!(!target.with_extension("exe.bak").exists());
+
+    // A missing staged file leaves the old binary in place.
+    std::fs::remove_file(&staged).unwrap();
+    assert!(swap_binary(&staged, &target).is_err());
+    assert_eq!(std::fs::read(&target).unwrap(), b"new");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Hits GitHub: `cargo test -- --ignored live_github_release` downloads the latest release's
+/// exe through the real updater path and checks it against SHA256SUMS.txt.
+#[test]
+#[ignore]
+fn live_github_release_downloads_and_verifies() {
+    use bettertaskbar::platform::updater::{check_latest_release, download_and_stage_update};
+    let rel = check_latest_release().expect("latest release");
+    let staged = download_and_stage_update(&rel).expect("download + SHA-256");
+    let bytes = std::fs::read(&staged).unwrap();
+    assert!(bytes.starts_with(b"MZ"));
+    println!(
+        "LIVE_RELEASE {} -> {} ({} bytes)",
+        rel.version,
+        staged.display(),
+        bytes.len()
+    );
+    let _ = std::fs::remove_file(staged);
+}
+
+#[test]
 fn tray_hidden_hwnd_finder_handles_zero_and_current_pid() {
     use bettertaskbar::platform::tray::find_app_hidden_hwnd;
     assert_eq!(find_app_hidden_hwnd(0), 0);

@@ -361,6 +361,9 @@ pub(super) struct SettingsState {
     weather_status: String,
     /// Status feedback for update checks and custom script AI prompt copy.
     update_status: String,
+    /// The newer release found by the last check, if any; turns the update row into "Update now".
+    update_available: Option<String>,
+    update_installing: bool,
     script_status: String,
     search_clear_rect: RectF,
     dropdown: Option<Dropdown>,
@@ -433,6 +436,8 @@ impl SettingsWindow {
             editing: None,
             weather_status: String::new(),
             update_status: String::new(),
+            update_available: None,
+            update_installing: false,
             script_status: String::new(),
             search_clear_rect: RectF::default(),
             dropdown: None,
@@ -521,7 +526,18 @@ impl SettingsWindow {
         }
     }
 
+    pub fn set_update_available(&mut self, version: Option<&str>) {
+        self.state.update_available = version.map(str::to_string);
+        if self.state.visible {
+            unsafe {
+                let _ = InvalidateRect(self.hwnd, None, false);
+            }
+        }
+    }
+
     pub fn set_update_status(&mut self, status: &str) {
+        // Any final word from the app (failure, restart) ends the install in progress.
+        self.state.update_installing = false;
         self.state.update_status = status.to_string();
         if self.state.visible {
             unsafe {
@@ -1142,17 +1158,21 @@ fn apply_row_click(st: &mut SettingsState, id: &str, click_frac: Option<f32>) {
         }
         "auto_check_updates" => s.auto_check_updates = !s.auto_check_updates,
         "install_update" => {
+            if st.update_installing {
+                return;
+            }
+            st.update_installing = true;
             st.update_status = st
                 .loc
-                .get_or(
-                    "DownloadingUpdate",
-                    "Downloading & verifying SHA-256 update…",
-                )
+                .get_or("DownloadingUpdate", "Downloading and verifying the update…")
                 .to_string();
             let _ = st.tx.send(SettingsUiAction::InstallUpdate);
             return;
         }
         "check_update" => {
+            if st.update_installing {
+                return;
+            }
             st.update_status = st
                 .loc
                 .get_or("CheckingUpdates", "Checking GitHub Releases…")

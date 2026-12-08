@@ -1,6 +1,6 @@
 [package]
 name = "bettertaskbar"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Ultra-lightweight native Rust floating dock, taskbar replacement, modular widgets, Dynamic Island, and Fluent 2 OSD flyouts for Windows 10 & 11"
 license = "MIT"

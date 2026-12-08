@@ -1,4 +1,4 @@
-use crate::platform::http::{https_download_url_bytes, https_get};
+use crate::platform::http::{https_download_url_bytes, https_get_with_status};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -89,13 +89,30 @@ pub fn parse_github_release_json(json: &str) -> Option<ReleaseInfo> {
 }
 
 pub fn check_latest_release() -> Result<ReleaseInfo, String> {
-    let body = https_get(
+    let (status, body) = https_get_with_status(
         "api.github.com",
         "/repos/f0rknturkoglu/BetterBetterTaskbar/releases/latest",
         Some("Accept: application/vnd.github+json\r\n"),
-    )?;
+        2 * 1024 * 1024,
+    )
+    .map_err(|_| "Couldn't reach GitHub. Check your connection.".to_string())?;
+    if let Some(msg) = release_status_error(status) {
+        return Err(msg);
+    }
+    let body = String::from_utf8_lossy(&body);
     parse_github_release_json(&body)
-        .ok_or_else(|| "No published GitHub Release found yet".to_string())
+        .ok_or_else(|| "GitHub sent a release this version can't read".to_string())
+}
+
+/// A user-facing message for a non-2xx answer from the GitHub releases API.
+pub fn release_status_error(status: u32) -> Option<String> {
+    match status {
+        200..=299 => None,
+        404 => Some("No published release yet".into()),
+        // Unauthenticated API calls are limited to 60 an hour per IP address.
+        403 | 429 => Some("GitHub's rate limit was reached. Try again in an hour.".into()),
+        code => Some(format!("GitHub answered with HTTP {code}")),
+    }
 }
 
 /// Pure-Rust RFC 6234 SHA-256 digest (hex lowercase, zero dependencies).
@@ -204,30 +221,78 @@ pub fn verify_bytes_sha256(bytes: &[u8], expected_hex: &str) -> bool {
     sha256_hex(bytes).eq_ignore_ascii_case(expected_hex.trim())
 }
 
-/// Downloads the release `.exe`, validates PE signature + SHA-256 (when `SHA256SUMS.txt` is published),
-/// and writes `%TEMP%\bbtaskbar-staged-update.exe`.
+/// Where a downloaded release waits to be applied. One file per version, so a staged copy
+/// that is still running `--apply-update` is never overwritten by the next download.
+pub fn staged_update_path(version: &str) -> PathBuf {
+    let safe: String = version
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+        .collect();
+    std::env::temp_dir().join(format!("bbtaskbar-update-{safe}.exe"))
+}
+
+/// Downloads the release `.exe`, checks that it is a PE file and that its SHA-256 matches the
+/// release's `SHA256SUMS.txt`, and stages it in `%TEMP%`. Every release ships that file, so a
+/// missing file or entry is an error rather than a skipped check.
 pub fn download_and_stage_update(rel: &ReleaseInfo) -> Result<PathBuf, String> {
     let url = rel
         .exe_download_url
         .as_deref()
-        .ok_or_else(|| "Release has no standalone bettertaskbar.exe asset".to_string())?;
+        .ok_or_else(|| "This release has no bettertaskbar.exe to download".to_string())?;
+    let sums_url = rel
+        .checksums_url
+        .as_deref()
+        .ok_or_else(|| "This release has no SHA256SUMS.txt to verify against".to_string())?;
+    let sums_bytes = https_download_url_bytes(sums_url)?;
+    let asset_name = url.rsplit('/').next().unwrap_or("bettertaskbar.exe");
+    let expected = parse_sha256sums(&String::from_utf8_lossy(&sums_bytes), asset_name)
+        .ok_or_else(|| format!("SHA256SUMS.txt has no entry for {asset_name}"))?;
+
     let bytes = https_download_url_bytes(url)?;
     if bytes.len() < 64 * 1024 || !bytes.starts_with(b"MZ") {
-        return Err("Downloaded binary is not a valid Windows executable".into());
+        return Err("The download is not a Windows executable".into());
     }
-    if let Some(sums_url) = rel.checksums_url.as_deref() {
-        let sums_bytes = https_download_url_bytes(sums_url)?;
-        let sums_txt = String::from_utf8_lossy(&sums_bytes);
-        let asset_name = url.rsplit('/').next().unwrap_or("bettertaskbar.exe");
-        if let Some(expected) = parse_sha256sums(&sums_txt, asset_name) {
-            if !verify_bytes_sha256(&bytes, &expected) {
-                return Err("SHA-256 verification failed for downloaded update".into());
+    if !verify_bytes_sha256(&bytes, &expected) {
+        return Err("The download doesn't match its SHA-256 checksum".into());
+    }
+    let staged = staged_update_path(&rel.version);
+    std::fs::write(&staged, &bytes).map_err(|e| format!("Couldn't save the update: {e}"))?;
+    Ok(staged)
+}
+
+/// Confirms the folder holding `target` is writable before the app quits to apply an update,
+/// so a copy in a protected folder fails here instead of after the taskbar is gone.
+pub fn ensure_replaceable(target: &Path) -> Result<(), String> {
+    let dir = target
+        .parent()
+        .ok_or_else(|| "Can't find the app's folder".to_string())?;
+    let probe = dir.join(".bbtaskbar-update-probe");
+    std::fs::write(&probe, b"probe").map_err(|_| {
+        format!(
+            "Can't write to {}. Reinstall with the installer or download the release manually.",
+            dir.display()
+        )
+    })?;
+    let _ = std::fs::remove_file(&probe);
+    Ok(())
+}
+
+/// Deletes leftovers of earlier updates: staged downloads in `%TEMP%` and the `.exe.bak`
+/// a swap keeps while the old binary is still running. Best effort; locked files stay.
+pub fn cleanup_update_leftovers() {
+    if let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) {
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+            if (name.starts_with("bbtaskbar-update-") && name.ends_with(".exe"))
+                || name == "bbtaskbar-staged-update.exe"
+            {
+                let _ = std::fs::remove_file(e.path());
             }
         }
     }
-    let staged = std::env::temp_dir().join("bbtaskbar-staged-update.exe");
-    std::fs::write(&staged, &bytes).map_err(|e| format!("Failed staging update: {e}"))?;
-    Ok(staged)
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::fs::remove_file(exe.with_extension("exe.bak"));
+    }
 }
 
 /// Launches the staged copy in `--apply-update` mode so the running exe can exit and be replaced atomically.
@@ -237,7 +302,8 @@ pub fn spawn_apply_update(staged: &Path, target: &Path) -> Result<(), String> {
     cmd.arg("--apply-update")
         .arg(staged)
         .arg(target)
-        .arg(pid.to_string());
+        .arg(pid.to_string())
+        .arg(env!("CARGO_PKG_VERSION"));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -248,7 +314,9 @@ pub fn spawn_apply_update(staged: &Path, target: &Path) -> Result<(), String> {
         .map_err(|e| format!("Failed spawning updater: {e}"))
 }
 
-/// Executed by `--apply-update <staged> <target> <parent_pid>` to atomically swap the executable and relaunch.
+/// Executed by `--apply-update <staged> <target> <parent_pid> [old_version]` (this code runs from
+/// the *new* binary) to swap the executable and relaunch it. Whatever happens, something is
+/// relaunched: the new binary on success, the old one if the swap failed.
 pub fn run_apply_update(staged: &Path, target: &Path, parent_pid: u32) -> Result<(), String> {
     for _ in 0..50 {
         if !is_pid_alive(parent_pid) {
@@ -257,20 +325,104 @@ pub fn run_apply_update(staged: &Path, target: &Path, parent_pid: u32) -> Result
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
 
+    let result = swap_binary(staged, target);
+    if result.is_ok() {
+        record_installed_version(target, env!("CARGO_PKG_VERSION"));
+    } else if let Err(e) = &result {
+        crate::log::error(format!("Update could not be applied: {e}"));
+    }
+    let mut cmd = std::process::Command::new(target);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        cmd.creation_flags(DETACHED_PROCESS);
+    }
+    let _ = cmd.spawn();
+    result
+}
+
+/// Moves the running binary aside (Windows allows renaming a running exe, not overwriting it)
+/// and copies the new one in, retrying briefly in case antivirus is still scanning either file.
+pub fn swap_binary(staged: &Path, target: &Path) -> Result<(), String> {
     let backup = target.with_extension("exe.bak");
-    if target.exists() {
-        let _ = std::fs::remove_file(&backup);
-        let _ = std::fs::rename(target, &backup);
-    }
-    if let Err(e) = std::fs::copy(staged, target) {
-        if backup.exists() {
-            let _ = std::fs::rename(&backup, target);
-        }
-        return Err(format!("Failed writing updated binary: {e}"));
-    }
     let _ = std::fs::remove_file(&backup);
-    let _ = std::process::Command::new(target).spawn();
-    Ok(())
+    if target.exists() {
+        std::fs::rename(target, &backup)
+            .map_err(|e| format!("Couldn't move the old binary: {e}"))?;
+    }
+    let mut last_err = String::new();
+    for _ in 0..10 {
+        match std::fs::copy(staged, target) {
+            Ok(_) => {
+                // The old binary may still be mapped by the exiting watchdog; startup cleans it later.
+                let _ = std::fs::remove_file(&backup);
+                return Ok(());
+            }
+            Err(e) => {
+                last_err = e.to_string();
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+        }
+    }
+    let _ = std::fs::remove_file(target);
+    let _ = std::fs::rename(&backup, target);
+    Err(format!("Couldn't write the new binary: {last_err}"))
+}
+
+/// Inno Setup's uninstall entry (the installer's AppId) still shows the installed version in
+/// Settings > Apps after a self-update; point it at the new one when it describes this copy.
+fn record_installed_version(target: &Path, version: &str) {
+    #[cfg(windows)]
+    unsafe {
+        use windows::core::{w, HSTRING};
+        use windows::Win32::System::Registry::{
+            RegCloseKey, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+            KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ,
+        };
+        let key_path = HSTRING::from(
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{8E9D19B4-7D65-4C1E-A4F1-BB7A5FB4A001}_is1",
+        );
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            &key_path,
+            0,
+            KEY_QUERY_VALUE | KEY_SET_VALUE,
+            &mut hkey,
+        )
+        .is_err()
+        {
+            return;
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = (buf.len() * 2) as u32;
+        let located = RegQueryValueExW(
+            hkey,
+            w!("InstallLocation"),
+            None,
+            None,
+            Some(buf.as_mut_ptr() as *mut u8),
+            Some(&mut len),
+        )
+        .is_ok();
+        let install_dir = String::from_utf16_lossy(&buf[..(len as usize / 2).min(buf.len())]);
+        let install_dir = install_dir.trim_end_matches('\0').trim_end_matches('\\');
+        let ours = located
+            && target
+                .parent()
+                .is_some_and(|d| d.to_string_lossy().eq_ignore_ascii_case(install_dir));
+        if ours {
+            let wide: Vec<u16> = version.encode_utf16().chain(std::iter::once(0)).collect();
+            let bytes = std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
+            let _ = RegSetValueExW(hkey, w!("DisplayVersion"), 0, REG_SZ, Some(bytes));
+        }
+        let _ = RegCloseKey(hkey);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (target, version);
+    }
 }
 
 fn is_pid_alive(pid: u32) -> bool {
