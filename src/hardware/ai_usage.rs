@@ -333,8 +333,7 @@ fn collect_recent_jsonl_files(root: &Path, max_age_days: u64, limit: usize) -> V
 
 fn query_claude_local(now_epoch: i64) -> AiQuotaInfo {
     use crate::hardware::ai_live::{
-        claude_plan_label, clock_label, parse_claude_limit_events, query_claude_usage,
-        until_label,
+        claude_plan_label, clock_label, parse_claude_limit_events, query_claude_usage, until_label,
     };
     let root = std::env::var("USERPROFILE")
         .ok()
@@ -445,7 +444,8 @@ fn query_claude_local(now_epoch: i64) -> AiQuotaInfo {
         reset_countdown: if tok_5h > 0 {
             format!("{} tok · 5h", format_token_count(tok_5h))
         } else {
-            plan.map(|p| format!("Claude {p}")).unwrap_or_else(|| "Ready".into())
+            plan.map(|p| format!("Claude {p}"))
+                .unwrap_or_else(|| "Ready".into())
         },
         detail_lines: vec![
             activity,
@@ -731,7 +731,9 @@ fn query_gemini_local(now_epoch: i64, ag_groups: AntigravityGroupsFlags) -> AiQu
 }
 
 fn query_antigravity_local(now_epoch: i64, ag_groups: AntigravityGroupsFlags) -> AiQuotaInfo {
-    use crate::hardware::ai_live::{antigravity_installed, clock_label, query_antigravity, until_label};
+    use crate::hardware::ai_live::{
+        antigravity_installed, clock_label, query_antigravity, until_label,
+    };
     let Some(st) = query_antigravity(ag_groups.gemini, ag_groups.claude, ag_groups.argon) else {
         let installed = antigravity_installed();
         return AiQuotaInfo {

@@ -323,7 +323,11 @@ fn island_size(st: &IslandState) -> (f32, f32) {
     let t = st.expand_anim.current.clamp(0.0, 1.0);
     let merged = is_notch_merged(&st.settings);
     let compact_w = if st.osd_notice.is_some() {
-        if merged { 230.0 } else { 260.0 }
+        if merged {
+            230.0
+        } else {
+            260.0
+        }
     } else if merged {
         (158.0 + (st.primary_text.chars().count() as f32) * 6.0).clamp(190.0, 276.0)
     } else {

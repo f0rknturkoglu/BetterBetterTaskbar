@@ -82,9 +82,7 @@ pub(super) fn row_group(loc: &Localization, id: &str) -> (u8, String) {
         | "top_bar_fs_reveal"
         | "top_bar_notch_merge"
         | "top_bar_dbl_max"
-        | "top_bar_wheel_action" => {
-            (0, loc.get_or("GroupTopBarGeneral", "Top bar").into())
-        }
+        | "top_bar_wheel_action" => (0, loc.get_or("GroupTopBarGeneral", "Top bar").into()),
         "top_bar_start_action"
         | "top_bar_clock_position"
         | "top_bar_show_app_menus"
@@ -99,7 +97,8 @@ pub(super) fn row_group(loc: &Localization, id: &str) -> (u8, String) {
         ),
         "top_bar_bg" | "top_bar_opacity" | "top_bar_adaptive_surface" => (
             2,
-            loc.get_or("GroupTopBarSurface", "Surface & material").into(),
+            loc.get_or("GroupTopBarSurface", "Surface & material")
+                .into(),
         ),
         "hc_mode" | "hc_tl" | "hc_tr" | "hc_bl" | "hc_br" => {
             (3, loc.get_or("GroupHotCorners", "Hot corners").into())

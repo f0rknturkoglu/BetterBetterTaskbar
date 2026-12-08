@@ -178,7 +178,11 @@ impl VolumeFlyoutWindow {
         if !settings.volume_control_enabled {
             show_native_volume_osd();
         }
-        if self.state.visible && self.state.expanded && self.state.dragging_pid.is_none() && !self.state.dragging_mic {
+        if self.state.visible
+            && self.state.expanded
+            && self.state.dragging_pid.is_none()
+            && !self.state.dragging_mic
+        {
             unsafe {
                 fit_window(&mut self.state, self.hwnd);
             }
@@ -192,7 +196,11 @@ impl VolumeFlyoutWindow {
 
     pub fn update_wireless(&mut self, wireless: &[WirelessDeviceBattery]) {
         self.state.wireless = wireless.to_vec();
-        if self.state.visible && self.state.expanded && self.state.dragging_pid.is_none() && !self.state.dragging_mic {
+        if self.state.visible
+            && self.state.expanded
+            && self.state.dragging_pid.is_none()
+            && !self.state.dragging_mic
+        {
             unsafe {
                 fit_window(&mut self.state, self.hwnd);
                 let _ = InvalidateRect(self.hwnd, None, false);
@@ -359,7 +367,11 @@ unsafe extern "system" fn wnd_proc(
             if st.expand_anim.step(dt) {
                 let _ = InvalidateRect(hwnd, None, false);
             }
-            if is_cursor_over_hwnd(hwnd) || st.dragging_pid.is_some() || st.dragging_mic || st.bt_busy {
+            if is_cursor_over_hwnd(hwnd)
+                || st.dragging_pid.is_some()
+                || st.dragging_mic
+                || st.bt_busy
+            {
                 st.hide_at = Some(
                     now + Duration::from_millis(st.settings.volume_control_duration_ms as u64),
                 );
@@ -386,8 +398,7 @@ unsafe extern "system" fn wnd_proc(
                 let _ = st.audio_tx.send(AudioCommand::SetMasterVolume(frac));
             } else if st.mic_slider_rect.contains(px, py) {
                 st.dragging_mic = true;
-                let frac =
-                    ((px - st.mic_slider_rect.x) / st.mic_slider_rect.width).clamp(0.0, 1.0);
+                let frac = ((px - st.mic_slider_rect.x) / st.mic_slider_rect.width).clamp(0.0, 1.0);
                 let _ = st.audio_tx.send(AudioCommand::SetMicVolume(frac));
             } else {
                 for &(pid, _, srect) in &st.session_rects {
@@ -424,8 +435,7 @@ unsafe extern "system" fn wnd_proc(
             st.hover = Some((px, py));
             let _ = InvalidateRect(hwnd, None, false);
             if st.dragging_mic {
-                let frac =
-                    ((px - st.mic_slider_rect.x) / st.mic_slider_rect.width).clamp(0.0, 1.0);
+                let frac = ((px - st.mic_slider_rect.x) / st.mic_slider_rect.width).clamp(0.0, 1.0);
                 let _ = st.audio_tx.send(AudioCommand::SetMicVolume(frac));
             } else if let Some(target_pid) = st.dragging_pid {
                 match target_pid {
@@ -676,7 +686,14 @@ fn device_list_h(st: &VolumeState) -> f32 {
 fn current_height(st: &VolumeState) -> f32 {
     if st.expanded && st.settings.volume_mixer_enabled {
         let rows = st.audio.app_sessions.len().clamp(1, MAX_ROWS) as f32;
-        4.0 + DEV_H + device_list_h(st) + bt_section_h(st) + rows * ROW_H + 6.0 + MIC_H + HEAD_H + FOOT_H
+        4.0 + DEV_H
+            + device_list_h(st)
+            + bt_section_h(st)
+            + rows * ROW_H
+            + 6.0
+            + MIC_H
+            + HEAD_H
+            + FOOT_H
     } else {
         HEAD_H
     }
@@ -966,12 +983,21 @@ unsafe fn paint_volume(st: &mut VolumeState) {
                 TextAlign::Leading,
                 fg2,
             );
-            let act_r = RectF::new(row.right() - 78.0, row.y + (row.height - 24.0) * 0.5, 70.0, 24.0);
+            let act_r = RectF::new(
+                row.right() - 78.0,
+                row.y + (row.height - 24.0) * 0.5,
+                70.0,
+                24.0,
+            );
             let hov = is_hover(act_r);
             draw_button_bg(
                 &rt,
                 act_r,
-                if hov { hover_bg } else { st.tokens.text_secondary.with_alpha(0.12) },
+                if hov {
+                    hover_bg
+                } else {
+                    st.tokens.text_secondary.with_alpha(0.12)
+                },
                 false,
             );
             draw_text(
@@ -1027,11 +1053,7 @@ unsafe fn paint_volume(st: &mut VolumeState) {
                     TextAlign::Leading,
                     fg,
                 );
-                let state_lbl = if dev.connected {
-                    "Connected"
-                } else {
-                    "Paired"
-                };
+                let state_lbl = if dev.connected { "Connected" } else { "Paired" };
                 let sub = match dev.battery_pct {
                     Some(pct) => format!("{state_lbl} · {pct}%"),
                     None => state_lbl.to_string(),
@@ -1048,7 +1070,12 @@ unsafe fn paint_volume(st: &mut VolumeState) {
                     if dev.is_low { st.tokens.danger } else { fg2 },
                 );
                 if let Some(pct) = dev.battery_pct {
-                    let bat_r = RectF::new(act_r.x - bat_w - 4.0, row.y + (row.height - 20.0) * 0.5, bat_w, 20.0);
+                    let bat_r = RectF::new(
+                        act_r.x - bat_w - 4.0,
+                        row.y + (row.height - 20.0) * 0.5,
+                        bat_w,
+                        20.0,
+                    );
                     let bcol = crate::widgets::wireless_ring_color(&st.tokens, pct, dev.is_low);
                     draw_button_bg(&rt, bat_r, bcol.with_alpha(0.18), false);
                     draw_text(
@@ -1269,7 +1296,11 @@ unsafe fn paint_volume(st: &mut VolumeState) {
         st.mic_mute_rect = RectF::new(12.0, mic_y + (MIC_H - 32.0) * 0.5, 32.0, 32.0);
         if is_hover(st.mic_mute_rect) || st.audio.mic_muted {
             let bg = if st.audio.mic_muted {
-                st.tokens.danger.with_alpha(if is_hover(st.mic_mute_rect) { 0.28 } else { 0.18 })
+                st.tokens.danger.with_alpha(if is_hover(st.mic_mute_rect) {
+                    0.28
+                } else {
+                    0.18
+                })
             } else {
                 hover_bg
             };
@@ -1278,7 +1309,12 @@ unsafe fn paint_volume(st: &mut VolumeState) {
         draw_glyph(
             &st.ctx.d2d_factory,
             &rt,
-            RectF::new(st.mic_mute_rect.x + 8.0, st.mic_mute_rect.y + 8.0, 16.0, 16.0),
+            RectF::new(
+                st.mic_mute_rect.x + 8.0,
+                st.mic_mute_rect.y + 8.0,
+                16.0,
+                16.0,
+            ),
             if st.audio.mic_muted {
                 GlyphKind::MicOff
             } else {

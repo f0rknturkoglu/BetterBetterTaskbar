@@ -134,9 +134,7 @@ pub fn fetch_currency_rate(from: &str, to: &str) -> Option<f64> {
     fetch_currency_rate_with_date(from, to).map(|(r, _)| r)
 }
 
-pub fn fetch_github_activity_detailed(
-    username: &str,
-) -> (String, usize, Vec<GitHubEventSummary>) {
+pub fn fetch_github_activity_detailed(username: &str) -> (String, usize, Vec<GitHubEventSummary>) {
     let user = username.trim();
     if user.is_empty() {
         return (String::new(), 0, Vec::new());
@@ -177,7 +175,11 @@ pub fn fetch_github_activity_detailed(
                 .pointer("/repo/name")
                 .and_then(|r| r.as_str())
                 .unwrap_or("repo");
-            let repo = repo_full.rsplit('/').next().unwrap_or(repo_full).to_string();
+            let repo = repo_full
+                .rsplit('/')
+                .next()
+                .unwrap_or(repo_full)
+                .to_string();
             let raw_ts = e.get("created_at").and_then(|c| c.as_str()).unwrap_or("");
             let created_at = if raw_ts.len() >= 16 {
                 format!("{} {}", &raw_ts[5..10], &raw_ts[11..16])

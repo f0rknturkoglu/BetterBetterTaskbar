@@ -120,7 +120,10 @@ pub fn parse_antigravity_status(
     let plan = us
         .pointer("/userTier/name")
         .and_then(|x| x.as_str())
-        .or_else(|| us.pointer("/planStatus/planInfo/planName").and_then(|x| x.as_str()))
+        .or_else(|| {
+            us.pointer("/planStatus/planInfo/planName")
+                .and_then(|x| x.as_str())
+        })
         .unwrap_or("")
         .to_string();
     if gemini.is_none() && claude.is_none() {
@@ -156,7 +159,10 @@ fn local_post_json(port: u16, path: &str, headers: &[(&str, &str)], body: &str) 
     if !head.starts_with("HTTP/1.1 200") && !head.starts_with("HTTP/1.0 200") {
         return None;
     }
-    if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+    if head
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
         Some(dechunk(rest))
     } else {
         Some(rest.to_string())
@@ -178,7 +184,11 @@ fn dechunk(mut s: &str) -> String {
 }
 
 /// Asks the running Antigravity for its quota. `None` when it is not running.
-pub fn query_antigravity(want_gemini: bool, want_claude: bool, want_argon: bool) -> Option<AntigravityStatus> {
+pub fn query_antigravity(
+    want_gemini: bool,
+    want_claude: bool,
+    want_argon: bool,
+) -> Option<AntigravityStatus> {
     let dir = home()?.join(".gemini").join("antigravity").join("daemon");
     let mut hubs: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(&dir)
         .ok()?
@@ -192,7 +202,8 @@ pub fn query_antigravity(want_gemini: bool, want_claude: bool, want_argon: bool)
         .collect();
     // Newest first; older files are left behind by earlier launches.
     hubs.sort_by_key(|h| std::cmp::Reverse(h.0));
-    let body = r#"{"metadata":{"ideName":"antigravity","extensionName":"antigravity","locale":"en"}}"#;
+    let body =
+        r#"{"metadata":{"ideName":"antigravity","extensionName":"antigravity","locale":"en"}}"#;
     for (_, p) in hubs.into_iter().take(3) {
         let Ok(raw) = std::fs::read_to_string(&p) else {
             continue;
@@ -209,7 +220,10 @@ pub fn query_antigravity(want_gemini: bool, want_claude: bool, want_argon: bool)
         let Some(resp) = local_post_json(
             port as u16,
             "/exa.language_server_pb.LanguageServerService/GetUserStatus",
-            &[("Connect-Protocol-Version", "1"), ("X-Codeium-Csrf-Token", csrf)],
+            &[
+                ("Connect-Protocol-Version", "1"),
+                ("X-Codeium-Csrf-Token", csrf),
+            ],
             body,
         ) else {
             continue;
@@ -288,7 +302,8 @@ pub fn query_claude_usage(now_epoch: i64) -> Option<ClaudeUsage> {
     let hdr = format!(
         "Authorization: Bearer {token}\r\nanthropic-beta: oauth-2025-04-20\r\nAccept: application/json\r\n"
     );
-    let raw = crate::platform::http::https_get("api.anthropic.com", "/api/oauth/usage", Some(&hdr)).ok()?;
+    let raw = crate::platform::http::https_get("api.anthropic.com", "/api/oauth/usage", Some(&hdr))
+        .ok()?;
     parse_claude_usage(&raw)
 }
 

@@ -1128,13 +1128,21 @@ fn liquid_glass_tone_is_full_only_where_glyphs_need_it() {
     // The dock's tint stays a whisper so the wallpaper shows through.
     assert!(dock_glass_tint(true, 1.0)[3] <= 0.02);
     assert!(dock_glass_tint(false, 1.0)[3] <= 0.05);
-    assert_eq!(GlassAdapt::dock(true), GlassAdapt::Dark(DOCK_GLASS_TONE_DARK));
-    assert_eq!(GlassAdapt::dock(false), GlassAdapt::Light(DOCK_GLASS_TONE_LIGHT));
+    assert_eq!(
+        GlassAdapt::dock(true),
+        GlassAdapt::Dark(DOCK_GLASS_TONE_DARK)
+    );
+    assert_eq!(
+        GlassAdapt::dock(false),
+        GlassAdapt::Light(DOCK_GLASS_TONE_LIGHT)
+    );
 }
 
 #[test]
 fn top_bar_phase1_defaults_and_roundtrip() {
-    use bettertaskbar::config::{AppSettings, TopBarClockPosition, TopBarConfig, TopBarStartAction};
+    use bettertaskbar::config::{
+        AppSettings, TopBarClockPosition, TopBarConfig, TopBarStartAction,
+    };
 
     let def = TopBarConfig::default();
     assert_eq!(def.start_action, TopBarStartAction::SystemMenu);
@@ -1184,7 +1192,9 @@ fn top_bar_friendly_app_title_and_tr_localization() {
 
 #[test]
 fn top_bar_phase2_zone_cycling_and_roundtrip() {
-    use bettertaskbar::config::{AppSettings, Localization, TopBarClockPosition, TopBarConfig, TopBarZone};
+    use bettertaskbar::config::{
+        AppSettings, Localization, TopBarClockPosition, TopBarConfig, TopBarZone,
+    };
 
     let mut cfg = TopBarConfig::default();
     assert_eq!(cfg.effective_zone("Clock"), TopBarZone::Right);
@@ -1207,17 +1217,34 @@ fn top_bar_phase2_zone_cycling_and_roundtrip() {
     // Assign Media -> Right -> Center -> Left
     assert_eq!(cfg.cycle_widget_zone("Media"), Some(TopBarZone::Right));
     assert_eq!(cfg.cycle_widget_zone("Media"), Some(TopBarZone::Center));
-    assert_eq!(cfg.cycle_widget_zone("VirtualDesktops"), Some(TopBarZone::Right));
-    assert_eq!(cfg.cycle_widget_zone("VirtualDesktops"), Some(TopBarZone::Center));
-    assert_eq!(cfg.cycle_widget_zone("VirtualDesktops"), Some(TopBarZone::Left));
+    assert_eq!(
+        cfg.cycle_widget_zone("VirtualDesktops"),
+        Some(TopBarZone::Right)
+    );
+    assert_eq!(
+        cfg.cycle_widget_zone("VirtualDesktops"),
+        Some(TopBarZone::Center)
+    );
+    assert_eq!(
+        cfg.cycle_widget_zone("VirtualDesktops"),
+        Some(TopBarZone::Left)
+    );
 
-    let mut s = AppSettings::default();
-    s.top_bar = cfg.clone();
+    let s = AppSettings {
+        top_bar: cfg.clone(),
+        ..Default::default()
+    };
     let json = serde_json::to_string(&s).unwrap();
     let rt: AppSettings = serde_json::from_str(&json).unwrap();
     assert_eq!(rt.top_bar, cfg);
-    assert_eq!(rt.top_bar.widget_zone_if_enabled("VirtualDesktops"), Some(TopBarZone::Left));
-    assert_eq!(rt.top_bar.widget_zone_if_enabled("Media"), Some(TopBarZone::Center));
+    assert_eq!(
+        rt.top_bar.widget_zone_if_enabled("VirtualDesktops"),
+        Some(TopBarZone::Left)
+    );
+    assert_eq!(
+        rt.top_bar.widget_zone_if_enabled("Media"),
+        Some(TopBarZone::Center)
+    );
 
     let tr = Localization::new("tr-TR");
     assert_eq!(tr.get("NavTopBar"), "Üst Bar");
@@ -1273,17 +1300,37 @@ fn top_bar_phase3_adaptive_surface_fullscreen_and_notch() {
     assert!((off_t - 0.75).abs() < 1e-6 && (off_r - 0.55).abs() < 1e-6);
 
     // Fullscreen reveal rules:
-    assert!(!evaluate_top_bar_fullscreen_hidden(false, true, false, false, 0, 0, false));
-    assert!(evaluate_top_bar_fullscreen_hidden(true, false, true, true, 500, 0, false));
-    assert!(evaluate_top_bar_fullscreen_hidden(true, true, true, false, 100, 0, false));
-    assert!(!evaluate_top_bar_fullscreen_hidden(true, true, true, false, 180, 0, false));
-    assert!(!evaluate_top_bar_fullscreen_hidden(true, true, false, true, 0, 0, true));
-    assert!(!evaluate_top_bar_fullscreen_hidden(true, true, false, false, 0, 200, true));
-    assert!(evaluate_top_bar_fullscreen_hidden(true, true, false, false, 0, 300, true));
+    assert!(!evaluate_top_bar_fullscreen_hidden(
+        false, true, false, false, 0, 0, false
+    ));
+    assert!(evaluate_top_bar_fullscreen_hidden(
+        true, false, true, true, 500, 0, false
+    ));
+    assert!(evaluate_top_bar_fullscreen_hidden(
+        true, true, true, false, 100, 0, false
+    ));
+    assert!(!evaluate_top_bar_fullscreen_hidden(
+        true, true, true, false, 180, 0, false
+    ));
+    assert!(!evaluate_top_bar_fullscreen_hidden(
+        true, true, false, true, 0, 0, true
+    ));
+    assert!(!evaluate_top_bar_fullscreen_hidden(
+        true, true, false, false, 0, 200, true
+    ));
+    assert!(evaluate_top_bar_fullscreen_hidden(
+        true, true, false, false, 0, 300, true
+    ));
 
     let tr = Localization::new("tr-TR");
-    assert_eq!(tr.get("SetTitle_top_bar_adaptive"), "Uyarlanabilir üst bar yüzeyi");
-    assert_eq!(tr.get("SetTitle_top_bar_fs_reveal"), "Tam ekranda üst kenardan aç");
+    assert_eq!(
+        tr.get("SetTitle_top_bar_adaptive"),
+        "Uyarlanabilir üst bar yüzeyi"
+    );
+    assert_eq!(
+        tr.get("SetTitle_top_bar_fs_reveal"),
+        "Tam ekranda üst kenardan aç"
+    );
     assert_eq!(
         tr.get("SetTitle_top_bar_notch_merge"),
         "Dynamic Island'ı çentik olarak birleştir"
@@ -1323,12 +1370,30 @@ fn top_bar_phase4_tray_status_and_micro_interactions() {
     }
 
     let tr = Localization::new("tr-TR");
-    assert_eq!(tr.get("SetTitle_top_bar_collapsible_tray"), "Katlanabilir sabit tepsi");
-    assert_eq!(tr.get("SetTitle_top_bar_status_indicators"), "Canlı durum göstergeleri");
-    assert_eq!(tr.get("SetTitle_top_bar_dbl_max"), "Boş alana çift tıklayınca büyüt");
-    assert_eq!(tr.get("SetTitle_top_bar_wheel_action"), "Üst bar fare tekerleği");
-    assert_eq!(tr.get("TopBar_TrayExpand"), "Sabitlenmiş tepsi simgelerini göster");
-    assert_eq!(tr.get("TopBar_TrayCollapse"), "Sabitlenmiş tepsi simgelerini gizle");
+    assert_eq!(
+        tr.get("SetTitle_top_bar_collapsible_tray"),
+        "Katlanabilir sabit tepsi"
+    );
+    assert_eq!(
+        tr.get("SetTitle_top_bar_status_indicators"),
+        "Canlı durum göstergeleri"
+    );
+    assert_eq!(
+        tr.get("SetTitle_top_bar_dbl_max"),
+        "Boş alana çift tıklayınca büyüt"
+    );
+    assert_eq!(
+        tr.get("SetTitle_top_bar_wheel_action"),
+        "Üst bar fare tekerleği"
+    );
+    assert_eq!(
+        tr.get("TopBar_TrayExpand"),
+        "Sabitlenmiş tepsi simgelerini göster"
+    );
+    assert_eq!(
+        tr.get("TopBar_TrayCollapse"),
+        "Sabitlenmiş tepsi simgelerini gizle"
+    );
     assert_eq!(tr.get("TopBar_MicMuted"), "Mikrofon Sessizde");
     assert_eq!(tr.get("TopBarWheelDesktop"), "Masaüstü Değiştir");
 }

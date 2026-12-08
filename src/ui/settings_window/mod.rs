@@ -974,18 +974,12 @@ fn apply_row_click(st: &mut SettingsState, id: &str, click_frac: Option<f32>) {
         }
         "top_bar_adaptive_surface" => s.top_bar.adaptive_surface = !s.top_bar.adaptive_surface,
         "top_bar_fs_reveal" => s.top_bar.fullscreen_reveal = !s.top_bar.fullscreen_reveal,
-        "top_bar_notch_merge" => {
-            s.top_bar.notch_merge_island = !s.top_bar.notch_merge_island
-        }
-        "top_bar_collapsible_tray" => {
-            s.top_bar.collapsible_tray = !s.top_bar.collapsible_tray
-        }
+        "top_bar_notch_merge" => s.top_bar.notch_merge_island = !s.top_bar.notch_merge_island,
+        "top_bar_collapsible_tray" => s.top_bar.collapsible_tray = !s.top_bar.collapsible_tray,
         "top_bar_status_indicators" => {
             s.top_bar.show_status_indicators = !s.top_bar.show_status_indicators
         }
-        "top_bar_dbl_max" => {
-            s.top_bar.double_click_maximize = !s.top_bar.double_click_maximize
-        }
+        "top_bar_dbl_max" => s.top_bar.double_click_maximize = !s.top_bar.double_click_maximize,
         "top_bar_wheel_action" => {
             s.top_bar.wheel_action = match s.top_bar.wheel_action {
                 TopBarWheelAction::Volume => TopBarWheelAction::VirtualDesktop,

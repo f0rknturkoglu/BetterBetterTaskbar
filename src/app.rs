@@ -1,12 +1,10 @@
 use crate::automations::{AutomationEngine, AutomationTrigger};
 use crate::config::{AppSettings, EmptySpaceDoubleClickAction, Localization, SettingsStore};
 use crate::hardware::{
-    eject_usb_drive, list_removable_usb_drives,
-    market::fetch_crypto_tickers,
-    AiProviderId, AiUsageService, BrightnessController, HardwareReader, HardwareSnapshot,
-    MarketSnapshot, ProcessSampler, QuickSettingsAction, QuickSettingsService, RemovableDrive,
-    TopProcessStats, WeatherService, WeatherSnapshot, WirelessBatteryAggregator,
-    WirelessDeviceBattery,
+    eject_usb_drive, list_removable_usb_drives, market::fetch_crypto_tickers, AiProviderId,
+    AiUsageService, BrightnessController, HardwareReader, HardwareSnapshot, MarketSnapshot,
+    ProcessSampler, QuickSettingsAction, QuickSettingsService, RemovableDrive, TopProcessStats,
+    WeatherService, WeatherSnapshot, WirelessBatteryAggregator, WirelessDeviceBattery,
 };
 use crate::layout::{AutoHideController, AutoHideState, RectF};
 use crate::log;
@@ -887,8 +885,7 @@ impl AppController {
                         if let Some(ref mut vf) = self.volume_flyout {
                             vf.hide();
                         }
-                        if pop.is_shown_for(&id)
-                            && (pop.current_anchor().y - anchor.y).abs() < 60.0
+                        if pop.is_shown_for(&id) && (pop.current_anchor().y - anchor.y).abs() < 60.0
                         {
                             pop.hide();
                         } else {
@@ -2546,21 +2543,24 @@ impl AppController {
                         "maximize" => toggle_maximize_window(fg.hwnd_raw),
                         "center" => {
                             let idx = monitor_with_cursor(&self.monitors);
-                            if let Some(mon) = self.monitors.get(idx).or_else(|| self.monitors.first())
+                            if let Some(mon) =
+                                self.monitors.get(idx).or_else(|| self.monitors.first())
                             {
                                 center_window_in_rect(fg.hwnd_raw, mon.work_area);
                             }
                         }
                         "snap_left" => {
                             let idx = monitor_with_cursor(&self.monitors);
-                            if let Some(mon) = self.monitors.get(idx).or_else(|| self.monitors.first())
+                            if let Some(mon) =
+                                self.monitors.get(idx).or_else(|| self.monitors.first())
                             {
                                 snap_window_half(fg.hwnd_raw, mon.work_area, true);
                             }
                         }
                         "snap_right" => {
                             let idx = monitor_with_cursor(&self.monitors);
-                            if let Some(mon) = self.monitors.get(idx).or_else(|| self.monitors.first())
+                            if let Some(mon) =
+                                self.monitors.get(idx).or_else(|| self.monitors.first())
                             {
                                 snap_window_half(fg.hwnd_raw, mon.work_area, false);
                             }

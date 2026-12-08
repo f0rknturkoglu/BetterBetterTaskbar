@@ -170,11 +170,8 @@ impl MediaFlyoutWindow {
         // Slide toward the screen edge the flyout lives on (down from a top bar, up from a bottom dock).
         let from_top = match anchor {
             Some(a) => {
-                crate::ui::window_base::effective_anchor_edge(
-                    a,
-                    monitors,
-                    self.state.settings.edge,
-                ) == crate::config::DockEdge::Top
+                crate::ui::window_base::effective_anchor_edge(a, monitors, self.state.settings.edge)
+                    == crate::config::DockEdge::Top
             }
             None => self.state.settings.flyout_position.is_top(),
         };

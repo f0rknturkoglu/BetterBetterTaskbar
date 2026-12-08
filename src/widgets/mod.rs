@@ -545,8 +545,7 @@ impl DayProgressSnapshot {
         };
 
         let week_day = now.weekday().num_days_from_monday() + 1;
-        let week_frac =
-            (((week_day - 1) as f32 + day_frac) / 7.0).clamp(0.0, 1.0);
+        let week_frac = (((week_day - 1) as f32 + day_frac) / 7.0).clamp(0.0, 1.0);
 
         let month_day = now.day();
         let first_month = NaiveDate::from_ymd_opt(now.year(), now.month(), 1).unwrap_or_default();
@@ -557,16 +556,14 @@ impl DayProgressSnapshot {
         }
         .unwrap_or_default();
         let month_days = (next_month - first_month).num_days().max(28) as u32;
-        let month_frac =
-            (((month_day - 1) as f32 + day_frac) / month_days as f32).clamp(0.0, 1.0);
+        let month_frac = (((month_day - 1) as f32 + day_frac) / month_days as f32).clamp(0.0, 1.0);
 
         let year = now.year();
         let year_day = now.ordinal();
         let first_year = NaiveDate::from_ymd_opt(year, 1, 1).unwrap_or_default();
         let next_year = NaiveDate::from_ymd_opt(year + 1, 1, 1).unwrap_or_default();
         let year_days = (next_year - first_year).num_days().max(365) as u32;
-        let year_frac =
-            (((year_day - 1) as f32 + day_frac) / year_days as f32).clamp(0.0, 1.0);
+        let year_frac = (((year_day - 1) as f32 + day_frac) / year_days as f32).clamp(0.0, 1.0);
 
         Self {
             now_hhmm: now.format("%H:%M").to_string(),
@@ -768,7 +765,9 @@ pub fn window_title_without_app(title: &str) -> String {
     for sep in SEPS {
         if let Some((head, tail)) = t.rsplit_once(sep) {
             let tail = tail.trim();
-            if APPS.iter().any(|a| tail.eq_ignore_ascii_case(a) || tail.ends_with(a))
+            if APPS
+                .iter()
+                .any(|a| tail.eq_ignore_ascii_case(a) || tail.ends_with(a))
                 && !head.trim().is_empty()
             {
                 return head.trim().to_string();
@@ -793,7 +792,11 @@ pub fn city_abbr(city: &str) -> String {
             .collect::<String>()
             .to_uppercase()
     } else {
-        city.trim().chars().take(3).collect::<String>().to_uppercase()
+        city.trim()
+            .chars()
+            .take(3)
+            .collect::<String>()
+            .to_uppercase()
     }
 }
 
@@ -911,8 +914,7 @@ pub fn format_widget_tile(id: &str, ctx: &WidgetDataContext<'_>) -> WidgetRender
             let local_h = Local::now().offset().local_minus_utc() / 3600;
             // Cities in your own time zone say nothing the Clock does not; the
             // short tile leads with the ones that differ.
-            let mut cities: Vec<&(String, i32)> =
-                ctx.settings.world_clock_cities.iter().collect();
+            let mut cities: Vec<&(String, i32)> = ctx.settings.world_clock_cities.iter().collect();
             cities.sort_by_key(|(_, off)| *off == local_h);
             let parts: Vec<String> = cities
                 .iter()
@@ -954,7 +956,11 @@ pub fn format_widget_tile(id: &str, ctx: &WidgetDataContext<'_>) -> WidgetRender
                 polar_sub.into()
             } else {
                 // "Set in 4h 00m · 9h 30m" left the second number unexplained.
-                let ev = if snap.next_is_sunset { "Sunset" } else { "Sunrise" };
+                let ev = if snap.next_is_sunset {
+                    "Sunset"
+                } else {
+                    "Sunrise"
+                };
                 format!("{ev} in {}", format_duration_hm(snap.minutes_until_next))
             };
             WidgetRenderText {
@@ -1057,10 +1063,15 @@ pub fn format_widget_tile(id: &str, ctx: &WidgetDataContext<'_>) -> WidgetRender
                 "Finished!".into()
             } else if ctx.countdown.running {
                 // When it rings is what you plan around; "Left · 10m" was the total.
-                let end = Local::now() + chrono::Duration::seconds(ctx.countdown.remaining_sec as i64);
+                let end =
+                    Local::now() + chrono::Duration::seconds(ctx.countdown.remaining_sec as i64);
                 format!(
                     "Ends {}",
-                    end.format(if ctx.settings.clock_24_hour { "%H:%M" } else { "%-I:%M %p" })
+                    end.format(if ctx.settings.clock_24_hour {
+                        "%H:%M"
+                    } else {
+                        "%-I:%M %p"
+                    })
                 )
             } else if ctx.countdown.remaining_sec < ctx.countdown.total_sec {
                 format!("Paused · {}", ctx.countdown.total_label())
@@ -1113,7 +1124,12 @@ pub fn format_widget_tile(id: &str, ctx: &WidgetDataContext<'_>) -> WidgetRender
             primary: if ctx.top_procs.top_cpu_name.is_empty() {
                 "CPU idle".into()
             } else {
-                trunc_chars(&crate::productivity::screentime::friendly_app_name(&ctx.top_procs.top_cpu_name), 16)
+                trunc_chars(
+                    &crate::productivity::screentime::friendly_app_name(
+                        &ctx.top_procs.top_cpu_name,
+                    ),
+                    16,
+                )
             },
             secondary: if compact {
                 String::new()
@@ -1139,7 +1155,12 @@ pub fn format_widget_tile(id: &str, ctx: &WidgetDataContext<'_>) -> WidgetRender
                 primary: if ctx.top_procs.top_ram_name.is_empty() {
                     "Memory".into()
                 } else {
-                    trunc_chars(&crate::productivity::screentime::friendly_app_name(&ctx.top_procs.top_ram_name), 16)
+                    trunc_chars(
+                        &crate::productivity::screentime::friendly_app_name(
+                            &ctx.top_procs.top_ram_name,
+                        ),
+                        16,
+                    )
                 },
                 secondary: if compact {
                     String::new()
@@ -1233,7 +1254,13 @@ pub fn format_widget_tile(id: &str, ctx: &WidgetDataContext<'_>) -> WidgetRender
             let first = ctx.hw.drives.first();
             // "C 184 GB" did not say free or used.
             let primary = first
-                .map(|d| format!("{}: {:.0} GB free", d.letter.trim_end_matches(':'), d.free_gb))
+                .map(|d| {
+                    format!(
+                        "{}: {:.0} GB free",
+                        d.letter.trim_end_matches(':'),
+                        d.free_gb
+                    )
+                })
                 .unwrap_or_else(|| "Disk".into());
             let secondary = if compact {
                 String::new()
@@ -1241,7 +1268,11 @@ pub fn format_widget_tile(id: &str, ctx: &WidgetDataContext<'_>) -> WidgetRender
                 if d.used_percent >= 90.0 {
                     format!("Almost full · {:.0}% used", d.used_percent)
                 } else if ctx.hw.drives.len() > 1 {
-                    format!("{:.0}% used · {} drives", d.used_percent, ctx.hw.drives.len())
+                    format!(
+                        "{:.0}% used · {} drives",
+                        d.used_percent,
+                        ctx.hw.drives.len()
+                    )
                 } else {
                     format!("{:.0}% used of {:.0} GB", d.used_percent, d.total_gb)
                 }
@@ -1524,21 +1555,18 @@ pub fn format_widget_tile(id: &str, ctx: &WidgetDataContext<'_>) -> WidgetRender
             let count = ctx.notes.len();
             // The latest note is the content; "Notes (2)" was only a label.
             let (primary, secondary) = match ctx.notes.first() {
-                Some(n) => (
-                    trunc_chars(n.text.lines().next().unwrap_or(""), 24),
-                    {
-                        let what = if count == 1 {
-                            "1 note".to_string()
-                        } else {
-                            format!("{count} notes")
-                        };
-                        if n.updated_at.trim().is_empty() {
-                            what
-                        } else {
-                            format!("{what} · {}", n.updated_at.trim())
-                        }
-                    },
-                ),
+                Some(n) => (trunc_chars(n.text.lines().next().unwrap_or(""), 24), {
+                    let what = if count == 1 {
+                        "1 note".to_string()
+                    } else {
+                        format!("{count} notes")
+                    };
+                    if n.updated_at.trim().is_empty() {
+                        what
+                    } else {
+                        format!("{what} · {}", n.updated_at.trim())
+                    }
+                }),
                 None => ("Notes".into(), "Add a note".into()),
             };
             WidgetRenderText {
@@ -1674,7 +1702,10 @@ pub fn format_widget_tile(id: &str, ctx: &WidgetDataContext<'_>) -> WidgetRender
                     .map(|r| {
                         format!(
                             "{} {}",
-                            crate::hardware::market::group_thousands(ctx.settings.currency_amount * r, 2),
+                            crate::hardware::market::group_thousands(
+                                ctx.settings.currency_amount * r,
+                                2
+                            ),
                             ctx.settings.currency_to
                         )
                     })
@@ -1707,7 +1738,8 @@ pub fn format_widget_tile(id: &str, ctx: &WidgetDataContext<'_>) -> WidgetRender
             }
         }
         "ActiveWindow" => {
-            let app_name = crate::productivity::screentime::friendly_app_name(ctx.active_window_app);
+            let app_name =
+                crate::productivity::screentime::friendly_app_name(ctx.active_window_app);
             let app = if ctx.active_window_app.is_empty() {
                 "Desktop".to_string()
             } else {

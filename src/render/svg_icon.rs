@@ -13,8 +13,8 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 use windows::Win32::Graphics::Direct2D::{
     ID2D1Factory1, ID2D1GeometrySink, ID2D1RenderTarget, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE,
-    D2D1_ARC_SIZE_SMALL, D2D1_QUADRATIC_BEZIER_SEGMENT,
-    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+    D2D1_ARC_SIZE_SMALL, D2D1_QUADRATIC_BEZIER_SEGMENT, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+    D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -265,8 +265,14 @@ pub fn parse_path(d: &str) -> Vec<Seg> {
                 last_q = None;
             }
             b'C' => {
-                let (x1, y1, x2, y2, x, y) =
-                    (n!() + ox, n!() + oy, n!() + ox, n!() + oy, n!() + ox, n!() + oy);
+                let (x1, y1, x2, y2, x, y) = (
+                    n!() + ox,
+                    n!() + oy,
+                    n!() + ox,
+                    n!() + oy,
+                    n!() + ox,
+                    n!() + oy,
+                );
                 out.push(Seg::Cubic(x1, y1, x2, y2, x, y));
                 last_c = Some((x2, y2));
                 last_q = None;

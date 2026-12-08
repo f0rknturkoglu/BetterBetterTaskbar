@@ -1363,7 +1363,12 @@ pub unsafe fn draw_glyph(
             pen.arc(12.0, 15.0, 8.5, 180.0, 360.0);
             for deg in [200.0f32, 240.0, 300.0, 340.0] {
                 let (sn, c) = deg.to_radians().sin_cos();
-                pen.line(12.0 + c * 6.0, 15.0 + sn * 6.0, 12.0 + c * 7.4, 15.0 + sn * 7.4);
+                pen.line(
+                    12.0 + c * 6.0,
+                    15.0 + sn * 6.0,
+                    12.0 + c * 7.4,
+                    15.0 + sn * 7.4,
+                );
             }
             pen.line(12.0, 15.0, 15.6, 10.2);
             pen.fill_circle(12.0, 15.0, 1.7);
@@ -1834,8 +1839,7 @@ pub unsafe fn draw_solar_arc(
     let stroke = round_stroke_style(factory);
     let stroke_w = (rect.height * 0.06).clamp(1.6, 2.6);
 
-    let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(horizon_color.with_alpha(0.38)), None)
-    else {
+    let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(horizon_color.with_alpha(0.38)), None) else {
         return;
     };
 
@@ -1843,10 +1847,7 @@ pub unsafe fn draw_solar_arc(
     if show_fill {
         if let Ok(geo) = factory.CreatePathGeometry() {
             if let Ok(sink) = geo.Open() {
-                sink.BeginFigure(
-                    D2D_POINT_2F { x: cx - rx, y: hy },
-                    D2D1_FIGURE_BEGIN_FILLED,
-                );
+                sink.BeginFigure(D2D_POINT_2F { x: cx - rx, y: hy }, D2D1_FIGURE_BEGIN_FILLED);
                 sink.AddArc(&D2D1_ARC_SEGMENT {
                     point: D2D_POINT_2F { x: cx + rx, y: hy },
                     size: D2D_SIZE_F {
@@ -1886,10 +1887,7 @@ pub unsafe fn draw_solar_arc(
     // Full background arch track.
     if let Ok(geo) = factory.CreatePathGeometry() {
         if let Ok(sink) = geo.Open() {
-            sink.BeginFigure(
-                D2D_POINT_2F { x: cx - rx, y: hy },
-                D2D1_FIGURE_BEGIN_HOLLOW,
-            );
+            sink.BeginFigure(D2D_POINT_2F { x: cx - rx, y: hy }, D2D1_FIGURE_BEGIN_HOLLOW);
             sink.AddArc(&D2D1_ARC_SEGMENT {
                 point: D2D_POINT_2F { x: cx + rx, y: hy },
                 size: D2D_SIZE_F {
@@ -1915,10 +1913,7 @@ pub unsafe fn draw_solar_arc(
     if p > 0.01 {
         if let Ok(geo) = factory.CreatePathGeometry() {
             if let Ok(sink) = geo.Open() {
-                sink.BeginFigure(
-                    D2D_POINT_2F { x: cx - rx, y: hy },
-                    D2D1_FIGURE_BEGIN_HOLLOW,
-                );
+                sink.BeginFigure(D2D_POINT_2F { x: cx - rx, y: hy }, D2D1_FIGURE_BEGIN_HOLLOW);
                 sink.AddArc(&D2D1_ARC_SEGMENT {
                     point: D2D_POINT_2F { x: sun_x, y: sun_y },
                     size: D2D_SIZE_F {
@@ -2053,10 +2048,12 @@ pub unsafe fn draw_flyout_surface(
     border_thickness: f32,
     sheen: Option<ColorRgba>,
 ) {
-    let radius = windows::core::Interface::cast::<windows::Win32::Graphics::Direct2D::ID2D1HwndRenderTarget>(rt)
-        .ok()
-        .map(|h| dwm_round_radius(h.GetHwnd()))
-        .unwrap_or(10.0);
+    let radius = windows::core::Interface::cast::<
+        windows::Win32::Graphics::Direct2D::ID2D1HwndRenderTarget,
+    >(rt)
+    .ok()
+    .map(|h| dwm_round_radius(h.GetHwnd()))
+    .unwrap_or(10.0);
     let base = rt;
     let rr = D2D1_ROUNDED_RECT {
         rect: d2d_rect(0.0, 0.0, width, height),

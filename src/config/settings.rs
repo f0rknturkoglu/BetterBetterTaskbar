@@ -1527,8 +1527,8 @@ impl AppSettings {
         // 0.25), so those exact values can only mean "untouched": move them to the
         // macOS-fitted shader's defaults (A = r, no dispersion, a touch of frost).
         let same = |a: f32, b: f32| (a - b).abs() < 1e-6;
-        let untouched_v01 = same(self.liquid_glass_refraction, 0.35)
-            && same(self.liquid_glass_dispersion, 0.25);
+        let untouched_v01 =
+            same(self.liquid_glass_refraction, 0.35) && same(self.liquid_glass_dispersion, 0.25);
         let untouched_pre = same(self.liquid_glass_refraction, 0.6)
             && same(self.liquid_glass_dispersion, 0.5)
             && same(self.liquid_glass_frost, 0.25);

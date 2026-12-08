@@ -651,10 +651,22 @@ pub(super) unsafe fn handle_right_click(hwnd: HWND, st: &mut DockState, px: f32,
                     "mic:toggle",
                     mic_muted,
                 );
-                cmd_item(menu, &mut cmds, "Volume mixer & Bluetooth…", "audio:flyout", false);
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Volume mixer & Bluetooth…",
+                    "audio:flyout",
+                    false,
+                );
                 if let Some(vm) = submenu(menu, "Volume Presets") {
                     for pct in [25, 50, 75, 100] {
-                        cmd_item(vm, &mut cmds, &format!("{pct}%"), &format!("volume_set:{pct}"), false);
+                        cmd_item(
+                            vm,
+                            &mut cmds,
+                            &format!("{pct}%"),
+                            &format!("volume_set:{pct}"),
+                            false,
+                        );
                     }
                 }
                 cmd_item(
@@ -844,30 +856,78 @@ pub(super) unsafe fn handle_right_click(hwnd: HWND, st: &mut DockState, px: f32,
                 }
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             } else if id == "ScreenTime" {
-                cmd_item(menu, &mut cmds, "Reset today's screen time", "st:reset", false);
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Reset today's screen time",
+                    "st:reset",
+                    false,
+                );
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             } else if id == "Todos" {
-                cmd_item(menu, &mut cmds, "Clear completed tasks", "todo_clear_done", false);
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Clear completed tasks",
+                    "todo_clear_done",
+                    false,
+                );
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             } else if id == "Notes" {
-                cmd_item(menu, &mut cmds, "Copy latest note", "note_copy_latest", false);
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Copy latest note",
+                    "note_copy_latest",
+                    false,
+                );
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             } else if id == "Calendar" {
-                cmd_item(menu, &mut cmds, "Refresh calendar feeds", "cal:refresh", false);
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Refresh calendar feeds",
+                    "cal:refresh",
+                    false,
+                );
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             } else if id == "RecentFiles" {
-                cmd_item(menu, &mut cmds, "Open Recent Files folder", "rf:folder", false);
-                cmd_item(menu, &mut cmds, "Open File Explorer", "run:explorer.exe", false);
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Open Recent Files folder",
+                    "rf:folder",
+                    false,
+                );
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Open File Explorer",
+                    "run:explorer.exe",
+                    false,
+                );
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             } else if id == "ActiveWindow" {
                 cmd_item(menu, &mut cmds, "Maximize / Restore", "aw:maximize", false);
                 cmd_item(menu, &mut cmds, "Snap Left", "aw:snap_left", false);
                 cmd_item(menu, &mut cmds, "Snap Right", "aw:snap_right", false);
-                cmd_item(menu, &mut cmds, "Move to Next Monitor", "aw:next_mon", false);
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Move to Next Monitor",
+                    "aw:next_mon",
+                    false,
+                );
                 cmd_item(menu, &mut cmds, "Toggle Always on Top", "aw:topmost", false);
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             } else if id == "ClipboardQuick" {
-                cmd_item(menu, &mut cmds, "Open Clipboard History (Win+V)", "clip:history", false);
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Open Clipboard History (Win+V)",
+                    "clip:history",
+                    false,
+                );
                 cmd_item(menu, &mut cmds, "Clear clipboard", "clip:clear", false);
                 cmd_item(
                     menu,
@@ -878,9 +938,21 @@ pub(super) unsafe fn handle_right_click(hwnd: HWND, st: &mut DockState, px: f32,
                 );
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             } else if id == "Screenshot" {
-                cmd_item(menu, &mut cmds, "Capture region (Win+Shift+S)", "snip:region", false);
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Capture region (Win+Shift+S)",
+                    "snip:region",
+                    false,
+                );
                 cmd_item(menu, &mut cmds, "Open Snipping Tool", "snip:app", false);
-                cmd_item(menu, &mut cmds, "Open Screenshots folder", "snip:folder", false);
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Open Screenshots folder",
+                    "snip:folder",
+                    false,
+                );
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             } else if id == "PowerToys" {
                 cmd_item(menu, &mut cmds, "FancyZones", "pt:fancyzones", false);
@@ -910,10 +982,22 @@ pub(super) unsafe fn handle_right_click(hwnd: HWND, st: &mut DockState, px: f32,
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             } else if id == "Currency" {
                 cmd_item(menu, &mut cmds, "Swap currencies (⇄)", "fx:swap", false);
-                cmd_item(menu, &mut cmds, "Refresh exchange rate", "mkt:refresh", false);
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Refresh exchange rate",
+                    "mkt:refresh",
+                    false,
+                );
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             } else if id == "GitHubActivity" {
-                cmd_item(menu, &mut cmds, "Refresh GitHub activity", "mkt:refresh", false);
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Refresh GitHub activity",
+                    "mkt:refresh",
+                    false,
+                );
                 cmd_item(menu, &mut cmds, "Open GitHub profile", "gh:profile", false);
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             } else if id == "ColorPicker" {
@@ -942,7 +1026,13 @@ pub(super) unsafe fn handle_right_click(hwnd: HWND, st: &mut DockState, px: f32,
             } else if id == "CustomScript" {
                 cmd_item(menu, &mut cmds, "Run script now", "cs:run", false);
                 cmd_item(menu, &mut cmds, "Copy output", "cs:copy_output", false);
-                cmd_item(menu, &mut cmds, "Copy AI widget prompt", "cs:copy_prompt", false);
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    "Copy AI widget prompt",
+                    "cs:copy_prompt",
+                    false,
+                );
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             } else if id == "Stopwatch" {
                 cmd_item(menu, &mut cmds, "Start / Pause", "sw:toggle", false);

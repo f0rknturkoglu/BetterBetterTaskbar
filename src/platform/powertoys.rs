@@ -19,7 +19,8 @@ pub fn set_always_awake(enabled: bool) -> bool {
     ALWAYS_AWAKE_ON.store(enabled, Ordering::Relaxed);
     unsafe {
         if enabled {
-            let _ = SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
+            let _ =
+                SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
         } else {
             let _ = SetThreadExecutionState(ES_CONTINUOUS);
         }

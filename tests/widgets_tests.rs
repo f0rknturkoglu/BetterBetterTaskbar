@@ -1,6 +1,8 @@
 use bettertaskbar::config::{AppSettings, EasingStyle};
 use bettertaskbar::hardware::processes::{format_ram_compact, format_ram_mb};
-use bettertaskbar::hardware::stats::{format_bytes_total, format_net_speed_compact, StorageDriveInfo};
+use bettertaskbar::hardware::stats::{
+    format_bytes_total, format_net_speed_compact, StorageDriveInfo,
+};
 use bettertaskbar::hardware::usb::RemovableDrive;
 use bettertaskbar::hardware::{
     AiProviderId, AiUsageService, HardwareSnapshot, MarketSnapshot, TopProcessStats,
@@ -563,7 +565,10 @@ fn media_and_controls_widgets_format_and_keyboard_helpers_work() {
         ..ctx
     };
     // One app making sound is named rather than counted.
-    assert_eq!(format_widget_tile("Audio", &ctx_mic_on).secondary, "Spotify");
+    assert_eq!(
+        format_widget_tile("Audio", &ctx_mic_on).secondary,
+        "Spotify"
+    );
     let ctx = WidgetDataContext {
         mic_muted: true,
         ..ctx_mic_on
@@ -855,10 +860,19 @@ fn default_everyday_widgets_match_clean_lineup() {
 #[test]
 fn audio_device_names_are_shortened_on_word_boundaries() {
     use bettertaskbar::widgets::short_device_name;
-    assert_eq!(short_device_name("Headphones (soundcore Q30)", 14), "soundcore Q30");
-    assert_eq!(short_device_name("Speakers (Realtek(R) Audio)", 14), "Realtek(R)");
+    assert_eq!(
+        short_device_name("Headphones (soundcore Q30)", 14),
+        "soundcore Q30"
+    );
+    assert_eq!(
+        short_device_name("Speakers (Realtek(R) Audio)", 14),
+        "Realtek(R)"
+    );
     assert_eq!(short_device_name("AirPods Pro", 14), "AirPods Pro");
-    assert_eq!(short_device_name("Sony WH-1000XM5 Wireless Headset", 14), "Sony");
+    assert_eq!(
+        short_device_name("Sony WH-1000XM5 Wireless Headset", 14),
+        "Sony"
+    );
     assert_eq!(short_device_name("Supercalifragilistic", 8), "Superca…");
 }
 
@@ -870,7 +884,9 @@ fn twelve_hour_clock_has_no_leading_zero() {
         clock_show_seconds: false,
         ..Default::default()
     };
-    let t = chrono::Local.with_ymd_and_hms(2026, 11, 30, 13, 5, 0).unwrap();
+    let t = chrono::Local
+        .with_ymd_and_hms(2026, 11, 30, 13, 5, 0)
+        .unwrap();
     let (time, _) = bettertaskbar::widgets::clock::format_clock_parts(&s, t);
     assert_eq!(time, "1:05 PM");
 }
@@ -900,7 +916,11 @@ fn low_wireless_device_is_featured_over_the_first() {
         kind: WirelessDeviceKind::Other,
         is_low,
     };
-    let list = vec![dev("Headset", 86, false), dev("Pad", 18, true), dev("Mouse", 9, true)];
+    let list = vec![
+        dev("Headset", 86, false),
+        dev("Pad", 18, true),
+        dev("Mouse", 9, true),
+    ];
     assert_eq!(featured_wireless(&list).unwrap().name, "Mouse");
     let ok = vec![dev("Headset", 86, false), dev("Mouse", 72, false)];
     assert_eq!(featured_wireless(&ok).unwrap().name, "Headset");
@@ -979,7 +999,10 @@ fn usb_titles_do_not_repeat_the_volume_name() {
         total_gb: 8.0,
     };
     assert_eq!(usb_drive_title(&d("VENTOY (E:)", "VENTOY")), "VENTOY (E:)");
-    assert_eq!(usb_drive_title(&d("Removable (E:)", "BACKUP")), "Removable (E:) BACKUP");
+    assert_eq!(
+        usb_drive_title(&d("Removable (E:)", "BACKUP")),
+        "Removable (E:) BACKUP"
+    );
     assert_eq!(usb_drive_title(&d("", "")), "E: USB drive");
     assert_eq!(
         bettertaskbar::productivity::screentime::friendly_app_name("rust-analyzer.exe"),
@@ -998,7 +1021,10 @@ fn window_titles_drop_the_trailing_app_name() {
         window_title_without_app("Rust docs - Google Chrome"),
         "Rust docs"
     );
-    assert_eq!(window_title_without_app("Untitled - Notes"), "Untitled - Notes");
+    assert_eq!(
+        window_title_without_app("Untitled - Notes"),
+        "Untitled - Notes"
+    );
     assert_eq!(window_title_without_app("Settings"), "Settings");
 }
 
@@ -1039,7 +1065,10 @@ fn brand_icon_paths_all_parse() {
     for b in all {
         let segs = parse_path(b.path_data());
         assert!(segs.len() > 3, "{b:?} parsed to {} segments", segs.len());
-        assert!(matches!(segs[0], Seg::Move(..)), "{b:?} must start with a moveto");
+        assert!(
+            matches!(segs[0], Seg::Move(..)),
+            "{b:?} must start with a moveto"
+        );
         if matches!(b, BrandIcon::Antigravity) {
             assert_eq!(BrandIcon::for_ai_badge("AG"), Some(BrandIcon::Antigravity));
         }
@@ -1053,13 +1082,23 @@ fn brand_icon_paths_all_parse() {
                 Seg::Close => None,
             };
             if let Some((x, y)) = end {
-                assert!((-0.5..=24.5).contains(&x) && (-0.5..=24.5).contains(&y), "{b:?} {x},{y}");
+                assert!(
+                    (-0.5..=24.5).contains(&x) && (-0.5..=24.5).contains(&y),
+                    "{b:?} {x},{y}"
+                );
             }
         }
     }
     // Compact arc flags ("a1 1 0 011 1") and implicit linetos.
     let arc = parse_path("M0 0a1 1 0 011 1z");
-    assert!(matches!(arc[1], Seg::Arc { large: false, sweep: true, .. }));
+    assert!(matches!(
+        arc[1],
+        Seg::Arc {
+            large: false,
+            sweep: true,
+            ..
+        }
+    ));
     assert_eq!(BrandIcon::for_ai_badge("CL"), Some(BrandIcon::Claude));
     assert_eq!(BrandIcon::for_ai_badge("GK"), None);
     assert_eq!(BrandIcon::for_crypto("BTCUSDT"), Some(BrandIcon::Bitcoin));
@@ -1089,11 +1128,18 @@ fn antigravity_status_groups_models_into_pools() {
     assert!((g.used_pct - 90.0).abs() < 0.01);
     assert_eq!(g.models, 2);
     let c = st.claude.unwrap();
-    assert!(c.used_pct.abs() < 0.01, "missing fraction means a full pool");
+    assert!(
+        c.used_pct.abs() < 0.01,
+        "missing fraction means a full pool"
+    );
     // Earliest reset of the pool.
     assert_eq!(
         c.reset_epoch,
-        Some(chrono::DateTime::parse_from_rfc3339("2026-11-30T16:00:00Z").unwrap().timestamp())
+        Some(
+            chrono::DateTime::parse_from_rfc3339("2026-11-30T16:00:00Z")
+                .unwrap()
+                .timestamp()
+        )
     );
     assert_eq!(st.plan, "Google AI Pro");
     // Argon switched off: only Neon counts.
@@ -1124,10 +1170,17 @@ fn claude_usage_and_limit_events_parse() {
             r#"{{"type":"assistant","apiErrorParams":{{"rate_limit_info":{{"status":"{status}","resetsAt":{reset},"rateLimitType":"five_hour"}}}}}}"#
         )
     };
-    let lines = [line(now - 100, "rejected"), line(now + 3_000, "rejected"), line(now + 9_000, "allowed")];
+    let lines = [
+        line(now - 100, "rejected"),
+        line(now + 3_000, "rejected"),
+        line(now + 9_000, "allowed"),
+    ];
     let got = parse_claude_limit_events(lines.iter().map(|s| s.as_str()), now).unwrap();
     assert_eq!(got, ("five_hour".to_string(), now + 3_000));
-    assert!(parse_claude_limit_events([line(now - 5, "rejected")].iter().map(|s| s.as_str()), now).is_none());
+    assert!(
+        parse_claude_limit_events([line(now - 5, "rejected")].iter().map(|s| s.as_str()), now)
+            .is_none()
+    );
 
     assert_eq!(until_label(now + 8_820, now), "2h 27m");
     assert_eq!(until_label(now + 120, now), "2m");
@@ -1137,7 +1190,9 @@ fn claude_usage_and_limit_events_parse() {
 fn claude_transcript_tokens_count_each_message_once() {
     use bettertaskbar::hardware::ai_usage::parse_claude_jsonl_usage;
     let now = 1_700_000_000i64;
-    let ts = chrono::DateTime::from_timestamp(now - 60, 0).unwrap().to_rfc3339();
+    let ts = chrono::DateTime::from_timestamp(now - 60, 0)
+        .unwrap()
+        .to_rfc3339();
     let msg = |id: &str| {
         format!(
             r#"{{"timestamp":"{ts}","message":{{"id":"{id}","usage":{{"input_tokens":100,"output_tokens":50,"cache_read_input_tokens":90000}}}}}}"#
@@ -1160,6 +1215,11 @@ fn top_bar_widget_designs_render_in_both_themes() {
     let per_theme = 1 + 4 + bettertaskbar::widgets::WIDGET_CATALOG.len().div_ceil(5);
     assert_eq!(n, per_theme * 2);
     let img = image::open(dir.join("dark").join("00-default.png")).expect("default bar png");
-    assert!(img.width() > 2000 && img.height() > 40, "{}x{}", img.width(), img.height());
+    assert!(
+        img.width() > 2000 && img.height() > 40,
+        "{}x{}",
+        img.width(),
+        img.height()
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -82,11 +82,18 @@ pub(super) enum Body {
         bottom_on: bool,
     },
     /// Micro meters: caption above value (dropped when tight), thin load bar on the left.
-    Meters { meters: Vec<Meter>, labels: bool },
+    Meters {
+        meters: Vec<Meter>,
+        labels: bool,
+    },
     /// Inline caption + value pairs (world clocks).
     Pairs(Vec<Meter>),
     /// Numbered desktop pills, the current one filled (only the current one when tight).
-    Spaces { index: u32, count: u32, all: bool },
+    Spaces {
+        index: u32,
+        count: u32,
+        all: bool,
+    },
     /// Input-source badge ("TR").
     Badge(String),
 }
@@ -145,7 +152,9 @@ pub(super) fn top_form(
     visual: &WidgetVisual,
     tight: bool,
 ) -> TopForm {
-    let form = full_form(tokens, id, primary, secondary, progress, glyph, columns, visual);
+    let form = full_form(
+        tokens, id, primary, secondary, progress, glyph, columns, visual,
+    );
     if tight {
         tighten(id, form)
     } else {
@@ -253,7 +262,11 @@ fn full_form(
         } => TopForm {
             lead: Lead::Glyph(
                 glyph_or(GlyphKind::Sunrise),
-                if *is_daytime { tokens.warning } else { tokens.accent },
+                if *is_daytime {
+                    tokens.warning
+                } else {
+                    tokens.accent
+                },
             ),
             body: digits(if next_time.is_empty() {
                 display_primary(id, primary, true)
@@ -312,12 +325,19 @@ fn full_form(
         } => TopForm {
             lead: Lead::Ring(
                 *progress,
-                if *is_break { tokens.success } else { tokens.danger },
+                if *is_break {
+                    tokens.success
+                } else {
+                    tokens.danger
+                },
             ),
             body: digits(short_time.clone()),
         },
         WidgetVisual::TopCpu { pct: p, .. } => TopForm {
-            lead: Lead::Ring((p / 100.0).clamp(0.0, 1.0), load_color(tokens, p / 100.0, "TopCpu")),
+            lead: Lead::Ring(
+                (p / 100.0).clamp(0.0, 1.0),
+                load_color(tokens, p / 100.0, "TopCpu"),
+            ),
             body: Body::Text {
                 text: primary.to_string(),
                 color: None,
@@ -360,7 +380,11 @@ fn full_form(
             lead: Lead::DeviceBattery {
                 glyph: *kind_glyph,
                 pct: *p,
-                color: if *is_low { tokens.danger } else { tokens.success },
+                color: if *is_low {
+                    tokens.danger
+                } else {
+                    tokens.success
+                },
             },
             body: p.map_or(Body::None, |p| digits(format!("{p}%"))),
         },
@@ -395,14 +419,12 @@ fn full_form(
                 }
             }
         }
-        WidgetVisual::OnScreenKeyboard { open, .. } => icon_only(
-            GlyphKind::Keyboard,
-            if *open { tokens.accent } else { fg },
-        ),
-        WidgetVisual::Notifications { dnd_on, .. } => icon_only(
-            GlyphKind::Bell,
-            if *dnd_on { tokens.warning } else { fg },
-        ),
+        WidgetVisual::OnScreenKeyboard { open, .. } => {
+            icon_only(GlyphKind::Keyboard, if *open { tokens.accent } else { fg })
+        }
+        WidgetVisual::Notifications { dnd_on, .. } => {
+            icon_only(GlyphKind::Bell, if *dnd_on { tokens.warning } else { fg })
+        }
         WidgetVisual::VirtualDesktops { index, count, .. } => TopForm {
             lead: Lead::None,
             body: Body::Spaces {
@@ -464,7 +486,11 @@ fn full_form(
             },
         },
         WidgetVisual::Microphone { muted, .. } => icon_only(
-            if *muted { GlyphKind::MicOff } else { GlyphKind::Mic },
+            if *muted {
+                GlyphKind::MicOff
+            } else {
+                GlyphKind::Mic
+            },
             if *muted { tokens.danger } else { fg },
         ),
         WidgetVisual::QuickSettings { .. } => icon_only(GlyphKind::Settings, fg),
@@ -476,10 +502,9 @@ fn full_form(
             },
             if *enabled { tokens.warning } else { fg },
         ),
-        WidgetVisual::DoNotDisturb { enabled, .. } => icon_only(
-            GlyphKind::Bell,
-            if *enabled { tokens.accent } else { fg2 },
-        ),
+        WidgetVisual::DoNotDisturb { enabled, .. } => {
+            icon_only(GlyphKind::Bell, if *enabled { tokens.accent } else { fg2 })
+        }
         WidgetVisual::KeyboardLayout { code, .. } => TopForm {
             lead: Lead::None,
             body: Body::Badge(code.clone()),
@@ -543,10 +568,9 @@ fn full_form(
                 text(primary)
             },
         },
-        WidgetVisual::ClipboardQuick { has_text, .. } => icon_only(
-            GlyphKind::Clipboard,
-            if *has_text { fg } else { fg2 },
-        ),
+        WidgetVisual::ClipboardQuick { has_text, .. } => {
+            icon_only(GlyphKind::Clipboard, if *has_text { fg } else { fg2 })
+        }
         WidgetVisual::Screenshot { .. } => icon_only(GlyphKind::Camera, fg),
         WidgetVisual::PowerToys { awake_on, .. } => icon_only(
             GlyphKind::Focus,
@@ -568,7 +592,11 @@ fn full_form(
                     text: price_short.clone(),
                     color: None,
                     sub: Some((
-                        format!("{}{:.1}%", if *change_pct >= 0.0 { "▲" } else { "▼" }, change_pct.abs()),
+                        format!(
+                            "{}{:.1}%",
+                            if *change_pct >= 0.0 { "▲" } else { "▼" },
+                            change_pct.abs()
+                        ),
                         Some(if *change_pct >= 0.0 {
                             tokens.success
                         } else {
@@ -638,7 +666,10 @@ fn full_form(
             TopForm {
                 lead: match p {
                     Some(f) => Lead::Ring(*f, col),
-                    None => Lead::Glyph(glyph_or(GlyphKind::Terminal), if *has_error { col } else { fg }),
+                    None => Lead::Glyph(
+                        glyph_or(GlyphKind::Terminal),
+                        if *has_error { col } else { fg },
+                    ),
                 },
                 body: text(display_primary(id, primary, true)),
             }
@@ -735,8 +766,13 @@ fn body_width(st: &mut DockState, body: &Body, tight: bool) -> f32 {
                     w += if *labels { 9.0 } else { 7.0 };
                 }
                 let size = if *labels { MICRO_VALUE } else { SUB };
-                let mut cw = text_w(st, &font, &m.value, size, TextWeight::SemiBold)
-                    .max(text_w(st, &font, &m.template, size, TextWeight::SemiBold));
+                let mut cw = text_w(st, &font, &m.value, size, TextWeight::SemiBold).max(text_w(
+                    st,
+                    &font,
+                    &m.template,
+                    size,
+                    TextWeight::SemiBold,
+                ));
                 if *labels {
                     cw = cw.max(text_w(st, &font, &m.label, MICRO_LABEL, TextWeight::Bold));
                 }
@@ -751,13 +787,22 @@ fn body_width(st: &mut DockState, body: &Body, tight: bool) -> f32 {
                     w += 10.0;
                 }
                 w += text_w(st, &font, &m.label, SUB, TextWeight::Normal) + 4.0;
-                w += text_w(st, &font, &m.value, VALUE, TextWeight::SemiBold)
-                    .max(text_w(st, &font, &m.template, VALUE, TextWeight::SemiBold));
+                w += text_w(st, &font, &m.value, VALUE, TextWeight::SemiBold).max(text_w(
+                    st,
+                    &font,
+                    &m.template,
+                    VALUE,
+                    TextWeight::SemiBold,
+                ));
             }
             w
         }
         Body::Spaces { count, all, .. } => {
-            let n = if *all { (*count).clamp(1, 9) as f32 } else { 1.0 };
+            let n = if *all {
+                (*count).clamp(1, 9) as f32
+            } else {
+                1.0
+            };
             n * SPACE_W + (n - 1.0) * SPACE_GAP
         }
         Body::Badge(code) => text_w(st, &font, code, 9.5, TextWeight::Bold) + 10.0,
@@ -768,10 +813,18 @@ fn body_width(st: &mut DockState, body: &Body, tight: bool) -> f32 {
 pub(super) fn measure_form(st: &mut DockState, form: &TopForm, tight: bool) -> f32 {
     let lead = lead_width(&form.lead);
     let body = body_width(st, &form.body, tight);
-    let gap = if lead > 0.0 && body > 0.0 { LEAD_GAP } else { 0.0 };
+    let gap = if lead > 0.0 && body > 0.0 {
+        LEAD_GAP
+    } else {
+        0.0
+    };
     let pad = form_pad(form);
     // Icon-only items get a square-ish hit target like macOS menu extras.
-    let min_w = if matches!(form.body, Body::Stacked { .. }) { 0.0 } else { 30.0 };
+    let min_w = if matches!(form.body, Body::Stacked { .. }) {
+        0.0
+    } else {
+        30.0
+    };
     (pad * 2.0 + lead + gap + body).ceil().max(min_w)
 }
 
@@ -837,7 +890,11 @@ pub(super) unsafe fn paint_form(
     let lead_w = lead_width(&form.lead);
     let body_w = body_width(st, &form.body, tight);
     let pad = form_pad(form);
-    let gap = if lead_w > 0.0 && body_w > 0.0 { LEAD_GAP } else { 0.0 };
+    let gap = if lead_w > 0.0 && body_w > 0.0 {
+        LEAD_GAP
+    } else {
+        0.0
+    };
     // Content is centred so icon-only items sit in the middle of their hit target.
     let inner = lead_w + gap + body_w;
     let mut x = r.x + ((r.width - inner) * 0.5).max(pad);
@@ -846,20 +903,50 @@ pub(super) unsafe fn paint_form(
     match &form.lead {
         Lead::None => {}
         Lead::Glyph(gk, col) => {
-            draw_glyph(&fac, rt, RectF::new(x, cy - LEAD * 0.5, LEAD, LEAD), *gk, *col);
+            draw_glyph(
+                &fac,
+                rt,
+                RectF::new(x, cy - LEAD * 0.5, LEAD, LEAD),
+                *gk,
+                *col,
+            );
         }
         Lead::Ring(frac, col) => {
-            draw_ring_meter(&fac, rt, x + LEAD * 0.5, cy, LEAD * 0.5 - 1.0, 1.8, *frac, track, *col);
+            draw_ring_meter(
+                &fac,
+                rt,
+                x + LEAD * 0.5,
+                cy,
+                LEAD * 0.5 - 1.0,
+                1.8,
+                *frac,
+                track,
+                *col,
+            );
         }
         Lead::Battery {
             pct,
             charging,
             color,
         } => {
-            draw_battery_gauge(&fac, rt, RectF::new(x, cy - 5.5, 20.0, 11.0), *pct, *charging, fg, *color);
+            draw_battery_gauge(
+                &fac,
+                rt,
+                RectF::new(x, cy - 5.5, 20.0, 11.0),
+                *pct,
+                *charging,
+                fg,
+                *color,
+            );
         }
         Lead::DeviceBattery { glyph, pct, color } => {
-            draw_glyph(&fac, rt, RectF::new(x, cy - LEAD * 0.5, LEAD, LEAD), *glyph, fg);
+            draw_glyph(
+                &fac,
+                rt,
+                RectF::new(x, cy - LEAD * 0.5, LEAD, LEAD),
+                *glyph,
+                fg,
+            );
             draw_battery_gauge(
                 &fac,
                 rt,
@@ -871,7 +958,17 @@ pub(super) unsafe fn paint_form(
             );
         }
         Lead::AiRing { frac, color, code } => {
-            draw_ring_meter(&fac, rt, x + LEAD * 0.5, cy, LEAD * 0.5 - 0.5, 1.8, *frac, track, *color);
+            draw_ring_meter(
+                &fac,
+                rt,
+                x + LEAD * 0.5,
+                cy,
+                LEAD * 0.5 - 0.5,
+                1.8,
+                *frac,
+                track,
+                *color,
+            );
             if let Some(code) = code {
                 let font = st.tokens.interface_font.clone();
                 draw_ai_badge(st, rt, &font, code, x + LEAD * 0.5, cy, 8.0, 6.5, fg);
@@ -882,11 +979,21 @@ pub(super) unsafe fn paint_form(
             draw_ai_badge(st, rt, &font, code, x + LEAD * 0.5, cy, 13.0, 8.5, *color);
         }
         Lead::Brand { glyph, brand } => {
-            draw_glyph_or_brand(st, rt, RectF::new(x, cy - LEAD * 0.5, LEAD, LEAD), *glyph, *brand, fg);
+            draw_glyph_or_brand(
+                st,
+                rt,
+                RectF::new(x, cy - LEAD * 0.5, LEAD, LEAD),
+                *glyph,
+                *brand,
+                fg,
+            );
         }
         Lead::Swatch(col) => {
             let e = D2D1_ELLIPSE {
-                point: D2D_POINT_2F { x: x + LEAD * 0.5, y: cy },
+                point: D2D_POINT_2F {
+                    x: x + LEAD * 0.5,
+                    y: cy,
+                },
                 radiusX: 5.5,
                 radiusY: 5.5,
             };
@@ -902,7 +1009,12 @@ pub(super) unsafe fn paint_form(
             fill_round(rt, cap, 3.0, track);
             let f = frac.clamp(0.0, 1.0);
             if f > 0.0 {
-                fill_round(rt, RectF::new(cap.x, cap.y, (cap.width * f).max(6.0), cap.height), 3.0, *col);
+                fill_round(
+                    rt,
+                    RectF::new(cap.x, cap.y, (cap.width * f).max(6.0), cap.height),
+                    3.0,
+                    *col,
+                );
             }
         }
     }
@@ -919,7 +1031,9 @@ pub(super) unsafe fn paint_form(
             template,
         } => {
             let font = st.tokens.interface_font.clone();
-            let mut tw = st.ctx.measure_text(text, &font, VALUE, TextWeight::SemiBold);
+            let mut tw = st
+                .ctx
+                .measure_text(text, &font, VALUE, TextWeight::SemiBold);
             if let Some(t) = template {
                 tw = tw.max(st.ctx.measure_text(t, &font, VALUE, TextWeight::SemiBold));
             }
@@ -964,7 +1078,11 @@ pub(super) unsafe fn paint_form(
             // Small direction triangles instead of arrow characters.
             let tri = |rt: &ID2D1RenderTarget, cy: f32, up: bool, col: ColorRgba| {
                 let (x0, x1, xm) = (x, x + STACK_ARROW, x + STACK_ARROW * 0.5);
-                let (yb, yt) = if up { (cy + 2.5, cy - 2.5) } else { (cy - 2.5, cy + 2.5) };
+                let (yb, yt) = if up {
+                    (cy + 2.5, cy - 2.5)
+                } else {
+                    (cy - 2.5, cy + 2.5)
+                };
                 if let Ok(geo) = fac.CreatePathGeometry() {
                     if let Ok(sink) = geo.Open() {
                         sink.BeginFigure(
@@ -973,7 +1091,9 @@ pub(super) unsafe fn paint_form(
                         );
                         sink.AddLine(D2D_POINT_2F { x: x1, y: yb });
                         sink.AddLine(D2D_POINT_2F { x: xm, y: yt });
-                        sink.EndFigure(windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_CLOSED);
+                        sink.EndFigure(
+                            windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_CLOSED,
+                        );
                         let _ = sink.Close();
                         if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(col), None) {
                             rt.FillGeometry(&geo, &br, None);
@@ -988,8 +1108,26 @@ pub(super) unsafe fn paint_form(
             let bot_r = RectF::new(tx, bot_r.y, right - tx, line_h);
             let fgc = if *top_on { fg } else { fg2 };
             let fgd = if *bottom_on { fg } else { fg2 };
-            text_at(st, rt, top, top_r, STACK_SIZE, TextWeight::SemiBold, TextAlign::Trailing, fgc);
-            text_at(st, rt, bottom, bot_r, STACK_SIZE, TextWeight::SemiBold, TextAlign::Trailing, fgd);
+            text_at(
+                st,
+                rt,
+                top,
+                top_r,
+                STACK_SIZE,
+                TextWeight::SemiBold,
+                TextAlign::Trailing,
+                fgc,
+            );
+            text_at(
+                st,
+                rt,
+                bottom,
+                bot_r,
+                STACK_SIZE,
+                TextWeight::SemiBold,
+                TextAlign::Trailing,
+                fgd,
+            );
         }
         Body::Meters { meters, labels } => {
             let font = st.tokens.interface_font.clone();
@@ -1001,9 +1139,13 @@ pub(super) unsafe fn paint_form(
                 let vw = st
                     .ctx
                     .measure_text(&m.value, &font, size, TextWeight::SemiBold)
-                    .max(st.ctx.measure_text(&m.template, &font, size, TextWeight::SemiBold));
+                    .max(
+                        st.ctx
+                            .measure_text(&m.template, &font, size, TextWeight::SemiBold),
+                    );
                 let lw = if *labels {
-                    st.ctx.measure_text(&m.label, &font, MICRO_LABEL, TextWeight::Bold)
+                    st.ctx
+                        .measure_text(&m.label, &font, MICRO_LABEL, TextWeight::Bold)
                 } else {
                     0.0
                 };
@@ -1023,16 +1165,16 @@ pub(super) unsafe fn paint_form(
                 }
                 x += 3.0 + 4.0;
                 if *labels {
-                text_at(
-                    st,
-                    rt,
-                    &m.label,
-                    RectF::new(x, cy - 10.5, col_w + 1.0, 10.0),
-                    MICRO_LABEL,
-                    TextWeight::Bold,
-                    TextAlign::Leading,
-                    fg2,
-                );
+                    text_at(
+                        st,
+                        rt,
+                        &m.label,
+                        RectF::new(x, cy - 10.5, col_w + 1.0, 10.0),
+                        MICRO_LABEL,
+                        TextWeight::Bold,
+                        TextAlign::Leading,
+                        fg2,
+                    );
                 }
                 let vcol = m
                     .frac
@@ -1062,7 +1204,9 @@ pub(super) unsafe fn paint_form(
                 if i > 0 {
                     x += 10.0;
                 }
-                let lw = st.ctx.measure_text(&m.label, &font, SUB, TextWeight::Normal);
+                let lw = st
+                    .ctx
+                    .measure_text(&m.label, &font, SUB, TextWeight::Normal);
                 text_at(
                     st,
                     rt,
@@ -1077,7 +1221,10 @@ pub(super) unsafe fn paint_form(
                 let vw = st
                     .ctx
                     .measure_text(&m.value, &font, VALUE, TextWeight::SemiBold)
-                    .max(st.ctx.measure_text(&m.template, &font, VALUE, TextWeight::SemiBold));
+                    .max(
+                        st.ctx
+                            .measure_text(&m.template, &font, VALUE, TextWeight::SemiBold),
+                    );
                 text_at(
                     st,
                     rt,
@@ -1101,7 +1248,13 @@ pub(super) unsafe fn paint_form(
                 if current {
                     fill_round(rt, pr, 4.0, accent);
                 } else {
-                    stroke_round(rt, RectF::new(pr.x + 0.5, pr.y + 0.5, pr.width - 1.0, pr.height - 1.0), 4.0, fg2.with_alpha(0.55), 1.0);
+                    stroke_round(
+                        rt,
+                        RectF::new(pr.x + 0.5, pr.y + 0.5, pr.width - 1.0, pr.height - 1.0),
+                        4.0,
+                        fg2.with_alpha(0.55),
+                        1.0,
+                    );
                 }
                 let tcol = if current {
                     ColorRgba::new(1.0, 1.0, 1.0, 1.0)
@@ -1125,8 +1278,23 @@ pub(super) unsafe fn paint_form(
             let font = st.tokens.interface_font.clone();
             let w = st.ctx.measure_text(code, &font, 9.5, TextWeight::Bold) + 10.0;
             let br = RectF::new(x, cy - 7.5, w, 15.0);
-            stroke_round(rt, RectF::new(br.x + 0.6, br.y + 0.6, br.width - 1.2, br.height - 1.2), 3.5, fg.with_alpha(0.85), 1.2);
-            text_at(st, rt, code, br, 9.5, TextWeight::Bold, TextAlign::Center, fg);
+            stroke_round(
+                rt,
+                RectF::new(br.x + 0.6, br.y + 0.6, br.width - 1.2, br.height - 1.2),
+                3.5,
+                fg.with_alpha(0.85),
+                1.2,
+            );
+            text_at(
+                st,
+                rt,
+                code,
+                br,
+                9.5,
+                TextWeight::Bold,
+                TextAlign::Center,
+                fg,
+            );
         }
     }
 }
