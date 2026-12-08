@@ -8,9 +8,8 @@ use crate::platform::backdrop::{apply_window_backdrop, strip_dwm_frame, Backdrop
 use crate::platform::jumplist::resolve_shortcut;
 use crate::platform::monitors::MonitorInfoData;
 use crate::platform::shell::{
-    copy_file_to_desktop, launch_app_with_arg, open_task_view,
-    open_windows_search, open_windows_start, query_recycle_bin_items, send_file_to_recycle_bin,
-    toggle_show_desktop,
+    copy_file_to_desktop, launch_app_with_arg, open_task_view, open_windows_search,
+    open_windows_start, query_recycle_bin_items, send_file_to_recycle_bin, toggle_show_desktop,
 };
 use crate::platform::windows::{
     activate_or_toggle_window, cycle_app_window, launch_app, RunningAppGroup,
@@ -54,8 +53,8 @@ const DOCK_CLASS: &str = "BBTaskbar_Dock";
 mod menu;
 mod paint;
 
-pub use paint::adaptive_top_bar_alphas;
 use menu::handle_right_click;
+pub use paint::adaptive_top_bar_alphas;
 use paint::{
     ai_refresh_rect, audio_mute_rect, measure_widget_compact, measure_widget_width,
     media_control_rects, paint_dock, sticky_width, timer_control_rects, vertical_widget_len,
@@ -818,6 +817,25 @@ pub fn top_bar_app_title(app: &str) -> String {
     crate::productivity::screentime::friendly_app_name(base)
 }
 
+/// The screen area a bar lays itself out in: the monitor, less the top status bar's
+/// strip for a dock on the left or right edge (so it does not run under the top bar).
+pub(super) fn dock_area(settings: &AppSettings, role: BarRole, monitor: RectF) -> RectF {
+    if role != BarRole::PrimaryDock
+        || !settings.top_bar.enabled
+        || !matches!(settings.edge, DockEdge::Left | DockEdge::Right)
+    {
+        return monitor;
+    }
+    let tb = DockMetrics::compute_geometry(&effective_top_bar_settings(settings), monitor, 500.0);
+    let inset = (tb.bar_rect.bottom() - monitor.y).clamp(0.0, monitor.height * 0.25);
+    RectF::new(
+        monitor.x,
+        monitor.y + inset,
+        monitor.width,
+        monitor.height - inset,
+    )
+}
+
 fn effective_top_bar_settings(settings: &AppSettings) -> AppSettings {
     let mut s = settings.clone();
     s.edge = DockEdge::Top;
@@ -872,7 +890,11 @@ impl DockWindow {
         } else {
             settings
         };
-        let geom = DockMetrics::compute_geometry(init_settings, monitor.dip_bounds(), 500.0);
+        let geom = DockMetrics::compute_geometry(
+            init_settings,
+            dock_area(init_settings, role, monitor.dip_bounds()),
+            500.0,
+        );
         let phys = geom.window_rect.scaled(monitor.scale_factor());
         let matcher = IconMatcher::load(
             init_settings.theme_pack.as_deref(),
@@ -1154,7 +1176,7 @@ impl DockWindow {
         self.state.scale = self.state.monitor.scale_factor();
         self.state.geometry = DockMetrics::compute_geometry(
             settings,
-            self.state.monitor.dip_bounds(),
+            dock_area(settings, self.state.role, self.state.monitor.dip_bounds()),
             self.state.content_length,
         );
         layout_slots(&mut self.state);
@@ -1645,10 +1667,13 @@ pub(super) fn rebuild_slots(
                     } else {
                         sr.clone()
                     };
-                    let ev = if snap.next_is_sunset { "Sunset" } else { "Sunrise" };
-                    let until = crate::productivity::sunrise::format_duration_hm(
-                        snap.minutes_until_next,
-                    );
+                    let ev = if snap.next_is_sunset {
+                        "Sunset"
+                    } else {
+                        "Sunrise"
+                    };
+                    let until =
+                        crate::productivity::sunrise::format_duration_hm(snap.minutes_until_next);
                     let dl = crate::productivity::sunrise::format_duration_hm(
                         (snap.daylight_hours * 60.0).round() as u32,
                     );
@@ -1697,7 +1722,11 @@ pub(super) fn rebuild_slots(
                     let tooltip = if sw.laps.is_empty() {
                         format!("Stopwatch · {} ({state})", sw.formatted())
                     } else {
-                        format!("Stopwatch · {} ({state}, {} laps)", sw.formatted(), sw.laps.len())
+                        format!(
+                            "Stopwatch · {} ({state}, {} laps)",
+                            sw.formatted(),
+                            sw.laps.len()
+                        )
                     };
                     WidgetVisual::Stopwatch {
                         running: sw.running,
@@ -1719,7 +1748,11 @@ pub(super) fn rebuild_slots(
                     } else {
                         "Ready"
                     };
-                    let tooltip = format!("Timer · {} / {} ({state})", cd.formatted(), cd.total_label());
+                    let tooltip = format!(
+                        "Timer · {} / {} ({state})",
+                        cd.formatted(),
+                        cd.total_label()
+                    );
                     WidgetVisual::Countdown {
                         running: cd.running,
                         finished,
@@ -1784,7 +1817,10 @@ pub(super) fn rebuild_slots(
                 }
                 "Brightness" => WidgetVisual::Brightness {
                     pct: data.brightness_pct,
-                    tooltip: format!("Display Brightness · {}% (Scroll to adjust)", data.brightness_pct),
+                    tooltip: format!(
+                        "Display Brightness · {}% (Scroll to adjust)",
+                        data.brightness_pct
+                    ),
                 },
                 "NetSpeed" => {
                     let down_s = crate::hardware::stats::format_net_speed(data.hw.net_down_bps);
@@ -2143,10 +2179,8 @@ pub(super) fn rebuild_slots(
                     }
                 }
                 "Focus" => {
-                    let is_break = matches!(
-                        data.focus.phase,
-                        crate::widgets::focus::FocusPhase::Break
-                    );
+                    let is_break =
+                        matches!(data.focus.phase, crate::widgets::focus::FocusPhase::Break);
                     let state = if data.focus.running {
                         "Running"
                     } else {
@@ -2292,7 +2326,10 @@ pub(super) fn rebuild_slots(
                 "ClipboardQuick" => {
                     let has_text = !data.clipboard_preview.is_empty();
                     let tooltip = if has_text {
-                        format!("Clipboard: {} (Click to inspect · Win+V)", data.clipboard_preview)
+                        format!(
+                            "Clipboard: {} (Click to inspect · Win+V)",
+                            data.clipboard_preview
+                        )
                     } else {
                         "Clipboard: Empty (Click for history · Win+V)".into()
                     };
@@ -2318,8 +2355,7 @@ pub(super) fn rebuild_slots(
                 "Crypto" => {
                     if let Some(first) = data.market.crypto.first() {
                         let sym = first.symbol.trim_end_matches("USDT").to_string();
-                        let price_short =
-                            crate::hardware::market::format_crypto_price(first.price);
+                        let price_short = crate::hardware::market::format_crypto_price(first.price);
                         let lines: Vec<String> = data
                             .market
                             .crypto
@@ -2412,7 +2448,10 @@ pub(super) fn rebuild_slots(
                         None
                     };
                     let tooltip = if swatch.is_some() {
-                        format!("Color Picker · {} on clipboard (Click to pick)", clip.to_ascii_uppercase())
+                        format!(
+                            "Color Picker · {} on clipboard (Click to pick)",
+                            clip.to_ascii_uppercase()
+                        )
                     } else {
                         "Color Picker · Click to sample color (#HEX)".into()
                     };
@@ -2539,9 +2578,8 @@ pub(super) fn rebuild_slots(
             });
         }
         let dnd_on = st.settings.focus_mode_enabled;
-        let status_count = (dnd_on as usize)
-            + (data.night_light_on as usize)
-            + (data.mic_muted as usize);
+        let status_count =
+            (dnd_on as usize) + (data.night_light_on as usize) + (data.mic_muted as usize);
         if st.settings.top_bar.show_status_indicators && status_count > 0 {
             let status_w = (status_count as f32 * 16.0 + 10.0).max(26.0);
             slots.push(DockSlot {
@@ -2765,27 +2803,39 @@ fn group_keys(slots: &[DockSlot], group: DragGroup) -> Vec<String> {
         .collect()
 }
 
-/// Divider between the app strip and the widget strip (single-pill horizontal docks).
+/// Divider between the app strip and the widget strip (single-pill docks), as a
+/// position along the dock's main axis (x when horizontal, y when vertical).
 pub(super) fn divider_pos(st: &DockState) -> Option<f32> {
-    if st.geometry.is_vertical || st.settings.layout == DockLayout::Split {
+    if st.settings.layout == DockLayout::Split || st.role == BarRole::TopStatusBar {
         return None;
     }
     let i = st.slots.iter().position(|s| is_right_pill(&s.kind))?;
     if i == 0 {
         return None;
     }
-    Some((st.slots[i - 1].rect.right() + st.slots[i].rect.x) * 0.5)
+    let (a, b) = (st.slots[i - 1].rect, st.slots[i].rect);
+    Some(if st.geometry.is_vertical {
+        (a.bottom() + b.y) * 0.5
+    } else {
+        (a.right() + b.x) * 0.5
+    })
 }
 
 pub(super) fn over_divider(st: &DockState, px: f32, py: f32) -> bool {
     if st.role == BarRole::TopStatusBar {
         return false;
     }
-    let Some(dx) = divider_pos(st) else {
+    let Some(d) = divider_pos(st) else {
         return false;
     };
-    let bar_ly = st.geometry.bar_rect.y - st.geometry.window_rect.y;
-    (px - dx).abs() <= 5.0 && py >= bar_ly && py <= bar_ly + st.geometry.bar_rect.height
+    let g = &st.geometry;
+    if g.is_vertical {
+        let bar_lx = g.bar_rect.x - g.window_rect.x;
+        (py - d).abs() <= 5.0 && px >= bar_lx && px <= bar_lx + g.bar_rect.width
+    } else {
+        let bar_ly = g.bar_rect.y - g.window_rect.y;
+        (px - d).abs() <= 5.0 && py >= bar_ly && py <= bar_ly + g.bar_rect.height
+    }
 }
 
 pub(super) fn over_resize_edge(st: &DockState, px: f32, py: f32) -> Option<bool> {
@@ -2873,8 +2923,11 @@ fn apply_live_width(st: &mut DockState) {
     st.settings.dock_width_mode = crate::config::DockWidthMode::Pixels;
     st.settings.dock_width_pixels = w;
     let old = st.geometry.window_rect;
-    st.geometry =
-        DockMetrics::compute_geometry(&st.settings, st.monitor.dip_bounds(), st.content_length);
+    st.geometry = DockMetrics::compute_geometry(
+        &st.settings,
+        dock_area(&st.settings, st.role, st.monitor.dip_bounds()),
+        st.content_length,
+    );
     layout_slots(st);
     let wr = st.geometry.window_rect;
     if (wr.width - old.width).abs() > 0.5 || (wr.height - old.height).abs() > 0.5 {
@@ -2967,8 +3020,8 @@ pub fn autohide_slid_rect(g: &DockGeometry, edge: DockEdge, progress: f32) -> Re
     r
 }
 
-pub(super) fn section_gap(settings: &AppSettings, is_vertical: bool, has_both: bool) -> f32 {
-    if is_vertical || !has_both {
+pub(super) fn section_gap(settings: &AppSettings, _is_vertical: bool, has_both: bool) -> f32 {
+    if !has_both {
         0.0
     } else if settings.layout == DockLayout::Split {
         16.0
@@ -3002,9 +3055,8 @@ pub(super) fn layout_slots(st: &mut DockState) {
     let bar_local_x = g.bar_rect.x - g.window_rect.x;
     let bar_local_y = g.bar_rect.y - g.window_rect.y;
     let is_vert = g.is_vertical;
-    let overflow_h = !is_vert
-        && st.role != BarRole::TopStatusBar
-        && st.content_length > (g.bar_rect.width - 20.0);
+    let overflow_h = dock_overflows(st);
+    let g = &st.geometry;
     let pad = if overflow_h { 24.0f32 } else { 10.0f32 };
     let gap = 4.0f32;
 
@@ -3100,6 +3152,17 @@ pub(super) fn layout_slots(st: &mut DockState) {
     }
 }
 
+/// Whether the dock's content is longer than its main axis (width, or height on a
+/// side dock) and has to scroll. The top bar fits itself instead and never scrolls.
+pub(super) fn dock_overflows(st: &DockState) -> bool {
+    let main = if st.geometry.is_vertical {
+        st.geometry.bar_rect.height
+    } else {
+        st.geometry.bar_rect.width
+    };
+    st.role != BarRole::TopStatusBar && st.content_length > main - 20.0
+}
+
 /// Menu-bar layout for the top status bar: Start + app title + menus on the left,
 /// centre-zone widgets in the middle, everything else packed to the right edge.
 ///
@@ -3136,7 +3199,8 @@ fn layout_top_bar_zones(st: &mut DockState, bar_x: f32, bar_y: f32) {
         .collect();
     let mut hidden = vec![false; st.slots.len()];
     let available = g.bar_rect.width - pad * 2.0;
-    let fits = |widths: &[f32], hidden: &[bool]| top_bar_needed(&zones, widths, hidden, gap) <= available;
+    let fits =
+        |widths: &[f32], hidden: &[bool]| top_bar_needed(&zones, widths, hidden, gap) <= available;
 
     let mut tight = std::collections::HashSet::new();
     if !fits(&widths, &hidden) {
@@ -3235,14 +3299,19 @@ fn layout_top_bar_zones(st: &mut DockState, bar_x: f32, bar_y: f32) {
         let total_w: f32 = centre_ids.iter().map(|i| widths[*i]).sum::<f32>()
             + gap * (centre_ids.len().saturating_sub(1) as f32);
         let centre = bar_x + g.bar_rect.width * 0.5;
-        let notch_merged = st.settings.dynamic_island_enabled
-            && st.settings.top_bar.notch_merge_island;
+        let notch_merged =
+            st.settings.dynamic_island_enabled && st.settings.top_bar.notch_merge_island;
         let mut cx = if notch_merged {
             let notch_r = centre + 115.0 + 8.0;
-            notch_r.clamp(left_end + 8.0, (right_start - 8.0 - total_w).max(left_end + 8.0))
+            notch_r.clamp(
+                left_end + 8.0,
+                (right_start - 8.0 - total_w).max(left_end + 8.0),
+            )
         } else {
-            (centre - total_w * 0.5)
-                .clamp(left_end + 8.0, (right_start - 8.0 - total_w).max(left_end + 8.0))
+            (centre - total_w * 0.5).clamp(
+                left_end + 8.0,
+                (right_start - 8.0 - total_w).max(left_end + 8.0),
+            )
         };
         for i in centre_ids {
             let w = widths[i];
@@ -3396,11 +3465,15 @@ unsafe extern "system" fn wnd_proc(
             if let Some((start_y, start_scale)) = st.divider_drag {
                 let mut cur = POINT::default();
                 let _ = GetCursorPos(&mut cur);
-                let dy = (cur.y as f32 - start_y) / st.scale;
-                let toward_center = if st.settings.edge == DockEdge::Top {
-                    dy
+                let now = if st.geometry.is_vertical {
+                    cur.x
                 } else {
-                    -dy
+                    cur.y
+                };
+                let dy = (now as f32 - start_y) / st.scale;
+                let toward_center = match st.settings.edge {
+                    DockEdge::Top | DockEdge::Left => dy,
+                    DockEdge::Bottom | DockEdge::Right => -dy,
                 };
                 let new_scale =
                     (start_scale * (1.0 + toward_center as f64 / 110.0)).clamp(0.75, 1.5);
@@ -3588,7 +3661,12 @@ unsafe extern "system" fn wnd_proc(
             if over_divider(st, px, py) {
                 let mut cur = POINT::default();
                 let _ = GetCursorPos(&mut cur);
-                st.divider_drag = Some((cur.y as f32, st.settings.dock_scale));
+                let start = if st.geometry.is_vertical {
+                    cur.x
+                } else {
+                    cur.y
+                };
+                st.divider_drag = Some((start as f32, st.settings.dock_scale));
                 SetCapture(hwnd);
                 return LRESULT(0);
             }
@@ -3702,26 +3780,35 @@ unsafe extern "system" fn wnd_proc(
             let px = (lparam.0 & 0xFFFF) as i16 as f32 / st.scale;
             let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / st.scale;
 
-            // Overflow edge chevron click handling
-            let bar_lx = st.geometry.bar_rect.x - st.geometry.window_rect.x;
-            let bar_rx = bar_lx + st.geometry.bar_rect.width;
-            let overflow_h = !st.geometry.is_vertical
-                && st.role != BarRole::TopStatusBar
-                && st.content_length > st.geometry.bar_rect.width - 20.0;
-            let container_len = (if st.geometry.is_vertical {
+            // Overflow edge chevron click handling (main axis: x, or y on side docks)
+            let vert = st.geometry.is_vertical;
+            let bar_lx = if vert {
+                st.geometry.bar_rect.y - st.geometry.window_rect.y
+            } else {
+                st.geometry.bar_rect.x - st.geometry.window_rect.x
+            };
+            let bar_rx = bar_lx
+                + if vert {
+                    st.geometry.bar_rect.height
+                } else {
+                    st.geometry.bar_rect.width
+                };
+            let overflow_h = dock_overflows(st);
+            let container_len = (if vert {
                 st.geometry.bar_rect.height
             } else {
                 st.geometry.bar_rect.width
             }) - if overflow_h { 48.0 } else { 20.0 };
+            let pa = if vert { py } else { px };
             if overflow_h && st.content_length > container_len {
-                if px >= bar_lx && px <= bar_lx + 24.0 && st.scroll_offset > 0.5 {
+                if pa >= bar_lx && pa <= bar_lx + 24.0 && st.scroll_offset > 0.5 {
                     st.scroll_offset = (st.scroll_offset - 84.0).max(0.0);
                     layout_slots(st);
                     let _ = InvalidateRect(hwnd, None, false);
                     return LRESULT(0);
                 }
-                if px <= bar_rx
-                    && px >= bar_rx - 24.0
+                if pa <= bar_rx
+                    && pa >= bar_rx - 24.0
                     && st.scroll_offset < st.content_length - container_len - 0.5
                 {
                     st.scroll_offset = DockMetrics::clamp_scroll(
@@ -3853,7 +3940,7 @@ unsafe extern "system" fn wnd_proc(
                 } else {
                     let _ = st.action_tx.send(DockAction::AdjustMasterVolume(delta));
                 }
-            } else if shift || ctrl || st.content_length > st.geometry.bar_rect.width - 20.0 {
+            } else if (shift || ctrl || dock_overflows(st)) && st.role != BarRole::TopStatusBar {
                 let step = if ctrl { 16.0 } else { 42.0 };
                 st.scroll_offset -= delta * step;
                 layout_slots(st);
@@ -3904,7 +3991,11 @@ unsafe extern "system" fn wnd_proc(
         WM_SETCURSOR_MSG => {
             if let Some((px, py)) = st.pointer_pos {
                 let shape = if st.divider_drag.is_some() || over_divider(st, px, py) {
-                    Some(IDC_SIZENS)
+                    Some(if st.geometry.is_vertical {
+                        IDC_SIZEWE
+                    } else {
+                        IDC_SIZENS
+                    })
                 } else if st.resizing_edge.is_some() || over_resize_edge(st, px, py).is_some() {
                     Some(IDC_SIZEWE)
                 } else {
@@ -3956,7 +4047,7 @@ unsafe extern "system" fn wnd_proc(
                 st.monitor.dpi = new_dpi as u32;
                 st.geometry = DockMetrics::compute_geometry(
                     &st.settings,
-                    st.monitor.dip_bounds(),
+                    dock_area(&st.settings, st.role, st.monitor.dip_bounds()),
                     st.content_length,
                 );
                 let wr = st.geometry.window_rect;
@@ -4343,14 +4434,12 @@ fn handle_left_click(st: &mut DockState, px: f32, py: f32) {
                 if st.role == BarRole::TopStatusBar && media_active {
                     let btn = paint::compact_media_play_rect(
                         slot.rect,
-                        st.settings.taskbar_visualizer_enabled
-                            && !st.top_tight.contains(&slot.key),
+                        st.settings.taskbar_visualizer_enabled && !st.top_tight.contains(&slot.key),
                     );
-                    if slot.rect.contains(px, py)
-                        && px >= btn.x - 2.0
-                        && px <= btn.right() + 2.0
-                    {
-                        let _ = st.action_tx.send(DockAction::Media(MediaCommand::PlayPause));
+                    if slot.rect.contains(px, py) && px >= btn.x - 2.0 && px <= btn.right() + 2.0 {
+                        let _ = st
+                            .action_tx
+                            .send(DockAction::Media(MediaCommand::PlayPause));
                         return;
                     }
                 }
@@ -4378,9 +4467,7 @@ fn handle_left_click(st: &mut DockState, px: f32, py: f32) {
                 // The tile opens the media controls; clicking the controls card then
                 // jumps to the player app.
                 let anchor = slot_screen_anchor(st, slot.rect);
-                let _ = st
-                    .action_tx
-                    .send(DockAction::OpenMediaFlyout(Some(anchor)));
+                let _ = st.action_tx.send(DockAction::OpenMediaFlyout(Some(anchor)));
             } else if id == "Audio" {
                 if !is_small && !st.geometry.is_vertical && st.role != BarRole::TopStatusBar {
                     let btn = audio_mute_rect(widget_card_rect(slot.rect));
@@ -4657,12 +4744,24 @@ pub fn render_widget_strip_image(
         work_area: RectF::new(0.0, 0.0, 2400.0 * scale, 1080.0 * scale),
         dpi: (96.0 * scale).round() as u32,
     };
-    let mut st = offscreen_state(ctx, cfg, BarRole::PrimaryDock, monitor.clone(), tokens, data, scale);
+    let mut st = offscreen_state(
+        ctx,
+        cfg,
+        BarRole::PrimaryDock,
+        monitor.clone(),
+        tokens,
+        data,
+        scale,
+    );
     rebuild_slots(&mut st, &[], data);
     // Keep narrow widgets tight while preserving pill corner rounding.
     let raw_content: f32 = st.slots.iter().map(|s| s.base_len + 4.0).sum();
     st.content_length = raw_content.max(44.0);
-    st.geometry = DockMetrics::compute_geometry(&st.settings, monitor.dip_bounds(), st.content_length);
+    st.geometry = DockMetrics::compute_geometry(
+        &st.settings,
+        dock_area(&st.settings, st.role, monitor.dip_bounds()),
+        st.content_length,
+    );
     layout_slots(&mut st);
 
     let win_w = st.geometry.window_rect.width.ceil().max(1.0) as u32;
@@ -4680,8 +4779,10 @@ pub fn render_widget_strip_image(
     let pad_px = (6.0 * scale).round();
     let bx = ((g.bar_rect.x - g.window_rect.x) * scale - pad_px).max(0.0) as u32;
     let by = ((g.bar_rect.y - g.window_rect.y) * scale - pad_px).max(0.0) as u32;
-    let bw = ((g.bar_rect.width * scale + pad_px * 2.0).ceil() as u32).min(full.width().saturating_sub(bx));
-    let bh = ((g.bar_rect.height * scale + pad_px * 2.0).ceil() as u32).min(full.height().saturating_sub(by));
+    let bw = ((g.bar_rect.width * scale + pad_px * 2.0).ceil() as u32)
+        .min(full.width().saturating_sub(bx));
+    let bh = ((g.bar_rect.height * scale + pad_px * 2.0).ceil() as u32)
+        .min(full.height().saturating_sub(by));
     Ok(image::imageops::crop_imm(&full, bx, by, bw.max(1), bh.max(1)).to_image())
 }
 
@@ -4704,7 +4805,15 @@ pub fn render_top_bar_image(
         work_area: RectF::new(0.0, 0.0, width_dip * scale, 400.0 * scale),
         dpi: (96.0 * scale).round() as u32,
     };
-    let mut st = offscreen_state(ctx, cfg, BarRole::TopStatusBar, monitor.clone(), tokens, data, scale);
+    let mut st = offscreen_state(
+        ctx,
+        cfg,
+        BarRole::TopStatusBar,
+        monitor.clone(),
+        tokens,
+        data,
+        scale,
+    );
     st.active_app = Some(TopBarActiveApp {
         hwnd_raw: 0,
         pid: 0,
@@ -4713,7 +4822,59 @@ pub fn render_top_bar_image(
         title: data.active_window_title.to_string(),
     });
     rebuild_slots(&mut st, &[], data);
-    st.geometry = DockMetrics::compute_geometry(&st.settings, monitor.dip_bounds(), st.content_length);
+    st.geometry = DockMetrics::compute_geometry(
+        &st.settings,
+        dock_area(&st.settings, st.role, monitor.dip_bounds()),
+        st.content_length,
+    );
+    layout_slots(&mut st);
+    let win_w = st.geometry.window_rect.width.ceil().max(1.0) as u32;
+    let win_h = st.geometry.window_rect.height.ceil().max(1.0) as u32;
+    st.target = st.ctx.create_wic_target(win_w, win_h, scale);
+    unsafe {
+        paint_dock(&mut st, None);
+    }
+    st.target
+        .as_ref()
+        .ok_or_else(|| "missing WIC target".to_string())?
+        .to_rgba_image()
+}
+
+/// Renders the primary dock with `settings` exactly as configured (any edge, layout,
+/// size, width or theme pack) on a `mon_w` x `mon_h` DIP monitor, for design QA.
+/// Returns the whole dock window image. Touches no system state.
+pub fn render_dock_image(
+    settings: &AppSettings,
+    tokens: &ThemeTokens,
+    data: &WidgetDataContext<'_>,
+    mon_w: f32,
+    mon_h: f32,
+    scale: f32,
+) -> Result<image::RgbaImage, String> {
+    let ctx = RenderContext::new().map_err(|e| format!("RenderContext: {e:?}"))?;
+    let monitor = MonitorInfoData {
+        index: 0,
+        device_name: "EXPORT".into(),
+        is_primary: true,
+        bounds: RectF::new(0.0, 0.0, mon_w * scale, mon_h * scale),
+        work_area: RectF::new(0.0, 0.0, mon_w * scale, mon_h * scale),
+        dpi: (96.0 * scale).round() as u32,
+    };
+    let mut st = offscreen_state(
+        ctx,
+        settings.clone(),
+        BarRole::PrimaryDock,
+        monitor.clone(),
+        tokens,
+        data,
+        scale,
+    );
+    rebuild_slots(&mut st, &[], data);
+    st.geometry = DockMetrics::compute_geometry(
+        &st.settings,
+        dock_area(&st.settings, st.role, monitor.dip_bounds()),
+        st.content_length,
+    );
     layout_slots(&mut st);
     let win_w = st.geometry.window_rect.width.ceil().max(1.0) as u32;
     let win_h = st.geometry.window_rect.height.ceil().max(1.0) as u32;
@@ -4741,7 +4902,8 @@ pub fn render_widget_pair_png(
     let med = render_widget_strip_image(&[widget_id.to_string()], &med_s, tokens, data, scale)?;
 
     let mut sm_s = settings.clone();
-    sm_s.widget_sizes.insert(widget_id.to_string(), "small".into());
+    sm_s.widget_sizes
+        .insert(widget_id.to_string(), "small".into());
     let sm = render_widget_strip_image(&[widget_id.to_string()], &sm_s, tokens, data, scale)?;
 
     let gap = (14.0 * scale).round() as u32;

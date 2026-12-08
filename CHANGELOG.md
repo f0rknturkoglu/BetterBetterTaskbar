@@ -27,9 +27,26 @@ All notable changes to BBTaskbar are documented here. The format follows
   - The top bar adapts to its width: when widgets do not fit, they switch to a tighter form (values without
     captions, the current desktop only), the app title shortens, and only then are widgets left out, starting
     furthest from the right edge. It never scrolls.
+- `--export-dock-qa <dir>` renders the dock in every edge / layout / size (dark and light) for design review.
 - `--export-top-bar <dir>` renders the top bar and every widget's top-bar design to PNGs (dark and light) for design
   review.
 - Antigravity's own logo on its AI quota badge.
+
+### Fixed (dock, website)
+- The website's scripts did not run at all (a stray backtick in the glass shader ended its source early): no scroll
+  steps, parallax, replica or toggles in any browser.
+- The website froze for up to ~30 s on a first visit on Windows (Chrome / Edge compile WebGL through Direct3D): the
+  wallpaper is now drawn by its own small shader into a texture and the glass samples it, and shaders compile in the
+  background with the static wallpaper shown meanwhile. Canvases that are off screen no longer render; fonts and the
+  screenshot preloads no longer hold up the first paint.
+- pure-white: widget cards were nearly invisible on the white bar. Bundled theme packs you never edited are now
+  refreshed on update (edited ones are kept).
+- Full-width bars no longer show a rim or rounded corners along the screen edges.
+- At Large size the widget text grows with the icons.
+- A fixed-width dock that overflows ends on the last whole item instead of cutting a widget in half, and the overflow
+  arrows no longer cover a card; the wheel scrolls an overflowing dock without Shift.
+- Left / right docks: the app/widget divider (drag it to resize), Split as two pieces, up/down overflow arrows,
+  shadows no longer clipped at the ends, and the dock starts below the top bar instead of running under it.
 
 ### Fixed (top bar)
 - Adding or removing a widget from the top bar's right-click menu changed the bottom dock instead; dragging top bar

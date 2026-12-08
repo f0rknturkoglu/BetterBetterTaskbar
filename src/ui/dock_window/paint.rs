@@ -43,8 +43,8 @@ pub fn adaptive_top_bar_alphas(
             0.25,
         ),
         crate::config::DynamicSurfaceState::MaximizedWindow => (
-            base_top_a.max(0.88).min(0.96),
-            base_bot_a.max(0.90).min(0.97),
+            base_top_a.clamp(0.88, 0.96),
+            base_bot_a.clamp(0.90, 0.97),
             0.78,
         ),
         _ => (base_top_a, base_bot_a, 0.55),
@@ -151,40 +151,55 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
         }
     }
     let mut pill_rects: Vec<RectF> = Vec::new();
-    if st.settings.layout == DockLayout::Split && !g.is_vertical {
-        let mut left_min = f32::MAX;
-        let mut left_max = f32::MIN;
-        let mut right_min = f32::MAX;
-        let mut right_max = f32::MIN;
-        for s in &slots {
-            if is_right_pill(&s.kind) {
-                right_min = right_min.min(s.rect.x);
-                right_max = right_max.max(s.rect.right());
+    if st.settings.layout == DockLayout::Split {
+        // Main-axis extents of the app strip and the widget strip; one pill each.
+        let v = g.is_vertical;
+        let span = |r: RectF| {
+            if v {
+                (r.y, r.bottom())
             } else {
-                left_min = left_min.min(s.rect.x);
-                left_max = left_max.max(s.rect.right());
+                (r.x, r.right())
             }
+        };
+        let mut left = (f32::MAX, f32::MIN);
+        let mut right = (f32::MAX, f32::MIN);
+        for s in &slots {
+            let (a, b) = span(s.rect);
+            let e = if is_right_pill(&s.kind) {
+                &mut right
+            } else {
+                &mut left
+            };
+            e.0 = e.0.min(a);
+            e.1 = e.1.max(b);
         }
-        if left_min < left_max {
-            pill_rects.push(RectF::new(
-                (left_min - 8.0).max(local_bar.x),
-                local_bar.y,
-                (left_max - left_min + 16.0).min(local_bar.width),
-                local_bar.height,
-            ));
-        }
-        if right_min < right_max {
-            pill_rects.push(RectF::new(
-                (right_min - 8.0).max(local_bar.x),
-                local_bar.y,
-                (right_max - right_min + 16.0)
-                    .min(local_bar.right() - (right_min - 8.0).max(local_bar.x)),
-                local_bar.height,
-            ));
+        let (bar_lo, bar_hi) = span(local_bar);
+        for (a, b) in [left, right] {
+            if a < b {
+                let s0 = (a - 8.0).max(bar_lo);
+                let s1 = (b + 8.0).min(bar_hi);
+                pill_rects.push(if v {
+                    RectF::new(local_bar.x, s0, local_bar.width, s1 - s0)
+                } else {
+                    RectF::new(s0, local_bar.y, s1 - s0, local_bar.height)
+                });
+            }
         }
     }
     if pill_rects.is_empty() {
         pill_rects.push(local_bar);
+    }
+    // A full-width bar is a taskbar flush with three screen edges: push those sides
+    // just past the window so the rim only shows along the edge facing the desktop.
+    if st.settings.layout == DockLayout::FullWidth && pill_rects.len() == 1 {
+        let o = 3.0;
+        let p = pill_rects[0];
+        pill_rects[0] = match st.settings.edge {
+            DockEdge::Bottom => RectF::new(p.x - o, p.y, p.width + o * 2.0, p.height + o),
+            DockEdge::Top => RectF::new(p.x - o, p.y - o, p.width + o * 2.0, p.height + o),
+            DockEdge::Left => RectF::new(p.x - o, p.y - o, p.width + o, p.height + o * 2.0),
+            DockEdge::Right => RectF::new(p.x, p.y - o, p.width + o, p.height + o * 2.0),
+        };
     }
 
     // GPU liquid glass (HLSL refraction of the wallpaper behind the bar). Rendered per
@@ -277,50 +292,75 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
     };
     let dc: Option<ID2D1DeviceContext> = rt.cast().ok();
     let sz_rt = rt.GetSize();
-    // The top bar fits itself (tight forms, hidden widgets); it never scrolls.
-    let overflow_h = !g.is_vertical
-        && st.role != BarRole::TopStatusBar
-        && st.content_length > g.bar_rect.width - 20.0;
+    // Content longer than the bar scrolls along the main axis (both orientations).
+    // The clip ends at the last item that is fully visible, so no card is cut in half
+    // next to the scroll chevrons.
+    let overflow_h = dock_overflows(st);
     if overflow_h {
-        rt.PushAxisAlignedClip(
-            &d2d_rect(
-                local_bar.x + 24.0,
-                0.0,
-                (local_bar.width - 48.0).max(16.0),
-                sz_rt.height,
-            ),
-            D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-        );
+        let vert = g.is_vertical;
+        let (start, len) = if vert {
+            (local_bar.y + 24.0, (local_bar.height - 48.0).max(16.0))
+        } else {
+            (local_bar.x + 24.0, (local_bar.width - 48.0).max(16.0))
+        };
+        let end = start + len;
+        let (mut vis_start, mut vis_end) = (end, start);
+        for sl in &slots {
+            let (a, b) = if vert {
+                (sl.rect.y, sl.rect.bottom())
+            } else {
+                (sl.rect.x, sl.rect.right())
+            };
+            if a >= start - 0.5 && b <= end + 0.5 {
+                vis_start = vis_start.min(a - 2.0);
+                vis_end = vis_end.max(b + 2.0);
+            }
+        }
+        if vis_end <= vis_start {
+            vis_start = start;
+            vis_end = end;
+        }
+        let vis_start = vis_start.max(start - 2.0);
+        let vis_end = vis_end.min(end + 2.0);
+        let r = if vert {
+            d2d_rect(0.0, vis_start, sz_rt.width, vis_end - vis_start)
+        } else {
+            d2d_rect(vis_start, 0.0, vis_end - vis_start, sz_rt.height)
+        };
+        rt.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     }
 
     // Hairline divider between the app strip and the widget strip (single-pill layouts).
     // (The top status bar lays its items out in zones instead; no app strip there.)
-    if st.settings.layout != DockLayout::Split && !g.is_vertical && st.role != BarRole::TopStatusBar
-    {
+    if st.settings.layout != DockLayout::Split && st.role != BarRole::TopStatusBar {
         if let Some(i) = slots.iter().position(|s| is_right_pill(&s.kind)) {
             if i > 0 {
                 let prev = slots[i - 1].rect;
-                let x = ((prev.right() + slots[i].rect.x) * 0.5).round() + 0.5;
+                let next = slots[i].rect;
                 let active = st.divider_drag.is_some()
                     || st
                         .pointer_pos
                         .is_some_and(|(px, py)| over_divider(st, px, py));
                 if vis || active {
-                    let h = local_bar.height * if active { 0.56 } else { 0.42 };
-                    let y = local_bar.y + (local_bar.height - h) * 0.5;
+                    let frac = if active { 0.56 } else { 0.42 };
+                    let (p0, p1) = if g.is_vertical {
+                        let y = ((prev.bottom() + next.y) * 0.5).round() + 0.5;
+                        let w = local_bar.width * frac;
+                        let x = local_bar.x + (local_bar.width - w) * 0.5;
+                        (D2D_POINT_2F { x, y }, D2D_POINT_2F { x: x + w, y })
+                    } else {
+                        let x = ((prev.right() + next.x) * 0.5).round() + 0.5;
+                        let h = local_bar.height * frac;
+                        let y = local_bar.y + (local_bar.height - h) * 0.5;
+                        (D2D_POINT_2F { x, y }, D2D_POINT_2F { x, y: y + h })
+                    };
                     let (col, w) = if active {
                         (st.tokens.accent, 2.0)
                     } else {
                         (st.tokens.border_rim, 1.0)
                     };
                     if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(col), None) {
-                        rt.DrawLine(
-                            D2D_POINT_2F { x, y },
-                            D2D_POINT_2F { x, y: y + h },
-                            &br,
-                            w,
-                            None,
-                        );
+                        rt.DrawLine(p0, p1, &br, w, None);
                     }
                 }
             }
@@ -441,7 +481,13 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                     14.0,
                     14.0,
                 );
-                draw_glyph(&st.ctx.d2d_factory, &rt, ir, GlyphKind::Search, st.tokens.text_primary);
+                draw_glyph(
+                    &st.ctx.d2d_factory,
+                    &rt,
+                    ir,
+                    GlyphKind::Search,
+                    st.tokens.text_primary,
+                );
             }
             SlotKind::Widget {
                 id,
@@ -604,7 +650,8 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                 };
                 let gs = SYS_GLYPH;
                 if let Some(pct) = *battery_pct {
-                    let bat_col = battery_color(&st.tokens, Some(pct), *battery_charging, *energy_saver);
+                    let bat_col =
+                        battery_color(&st.tokens, Some(pct), *battery_charging, *energy_saver);
                     let pct_text = format!("{pct}%");
                     if g.is_vertical {
                         let start_y = slot.rect.y + (slot.rect.height - 64.0) * 0.5;
@@ -1305,7 +1352,7 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                         .get(slot.key.strip_prefix("widget:").unwrap_or(id.as_str()))
                         .is_some_and(|v| v == "small");
                 if small {
-                    let fs = widget_font_scale(st.settings.size);
+                    let fs = widget_font_scale(&st.settings);
                     match visual {
                         WidgetVisual::SunriseSunset {
                             arc_progress,
@@ -1487,7 +1534,9 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                             let pad_x = 6.0;
                             let rw = (card.width - pad_x * 2.0).max(16.0);
                             let mid_y = card.y + card.height * 0.5;
-                            for (row_idx, (lbl, pct)) in [("C", *cpu_pct), ("R", *ram_pct)].iter().enumerate() {
+                            for (row_idx, (lbl, pct)) in
+                                [("C", *cpu_pct), ("R", *ram_pct)].iter().enumerate()
+                            {
                                 let ry = if row_idx == 0 {
                                     card.y + 5.0
                                 } else {
@@ -1630,7 +1679,12 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                                 &mut st.ctx,
                                 &rt,
                                 &format!("↓{down_compact}"),
-                                RectF::new(card.x + 2.0, card.y + 4.0, card.width - 4.0, (mid - card.y - 3.0).max(12.0)),
+                                RectF::new(
+                                    card.x + 2.0,
+                                    card.y + 4.0,
+                                    card.width - 4.0,
+                                    (mid - card.y - 3.0).max(12.0),
+                                ),
                                 &font,
                                 9.5 * fs,
                                 TextWeight::SemiBold,
@@ -1645,7 +1699,12 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                                 &mut st.ctx,
                                 &rt,
                                 &format!("↑{up_compact}"),
-                                RectF::new(card.x + 2.0, mid - 1.0, card.width - 4.0, (card.bottom() - mid - 3.0).max(12.0)),
+                                RectF::new(
+                                    card.x + 2.0,
+                                    mid - 1.0,
+                                    card.width - 4.0,
+                                    (card.bottom() - mid - 3.0).max(12.0),
+                                ),
                                 &font,
                                 9.0 * fs,
                                 TextWeight::Normal,
@@ -1714,7 +1773,12 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                                     &mut st.ctx,
                                     &rt,
                                     "AC",
-                                    RectF::new(card.x + 2.0, card.y + card.height * 0.56, card.width - 4.0, card.height * 0.36),
+                                    RectF::new(
+                                        card.x + 2.0,
+                                        card.y + card.height * 0.56,
+                                        card.width - 4.0,
+                                        card.height * 0.36,
+                                    ),
                                     &font,
                                     9.5 * fs,
                                     TextWeight::SemiBold,
@@ -1734,7 +1798,8 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                             if let Some(p) = pct {
                                 let cy = card.y + card.height * 0.5;
                                 let ring_r = (card.width.min(card.height) * 0.37).clamp(13.0, 22.0);
-                                let col = crate::widgets::wireless_ring_color(&st.tokens, *p, *is_low);
+                                let col =
+                                    crate::widgets::wireless_ring_color(&st.tokens, *p, *is_low);
                                 draw_ring_meter(
                                     &st.ctx.d2d_factory,
                                     &rt,
@@ -1777,7 +1842,12 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                                 draw_glyph(
                                     &st.ctx.d2d_factory,
                                     &rt,
-                                    RectF::new(cx - sz * 0.5, card.y + (card.height - sz) * 0.5, sz, sz),
+                                    RectF::new(
+                                        cx - sz * 0.5,
+                                        card.y + (card.height - sz) * 0.5,
+                                        sz,
+                                        sz,
+                                    ),
                                     GlyphKind::Bluetooth,
                                     st.tokens.text_secondary,
                                 );
@@ -1845,7 +1915,12 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                                     &mut st.ctx,
                                     &rt,
                                     &tag,
-                                    RectF::new(card.x + 2.0, card.y + card.height * 0.55, card.width - 4.0, card.height * 0.38),
+                                    RectF::new(
+                                        card.x + 2.0,
+                                        card.y + card.height * 0.55,
+                                        card.width - 4.0,
+                                        card.height * 0.38,
+                                    ),
                                     &font,
                                     9.5 * fs,
                                     TextWeight::SemiBold,
@@ -1858,7 +1933,12 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                                 draw_glyph(
                                     &st.ctx.d2d_factory,
                                     &rt,
-                                    RectF::new(cx - sz * 0.5, card.y + (card.height - sz) * 0.5, sz, sz),
+                                    RectF::new(
+                                        cx - sz * 0.5,
+                                        card.y + (card.height - sz) * 0.5,
+                                        sz,
+                                        sz,
+                                    ),
                                     GlyphKind::Eject,
                                     col,
                                 );
@@ -2123,10 +2203,16 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                             if *active {
                                 if let Some((tw, th, ref rgba)) = st.media_thumb_rgba {
                                     if let Some(ref mut t) = st.target {
-                                        let bmp = t.get_cached_bitmap("dock_media_art").or_else(|| {
-                                            let bgra = rgba_to_premul_bgra(rgba);
-                                            t.upload_bgra_bitmap("dock_media_art", tw, th, &bgra)
-                                        });
+                                        let bmp =
+                                            t.get_cached_bitmap("dock_media_art").or_else(|| {
+                                                let bgra = rgba_to_premul_bgra(rgba);
+                                                t.upload_bgra_bitmap(
+                                                    "dock_media_art",
+                                                    tw,
+                                                    th,
+                                                    &bgra,
+                                                )
+                                            });
                                         if let Some(bmp) = bmp {
                                             let props = D2D1_BITMAP_BRUSH_PROPERTIES {
                                                 extendModeX: D2D1_EXTEND_MODE_CLAMP,
@@ -2134,7 +2220,9 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                                                 interpolationMode:
                                                     windows::Win32::Graphics::Direct2D::D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                                             };
-                                            if let Ok(bb) = rt.CreateBitmapBrush(&bmp, Some(&props), None) {
+                                            if let Ok(bb) =
+                                                rt.CreateBitmapBrush(&bmp, Some(&props), None)
+                                            {
                                                 let sc = (art.width / tw.max(1) as f32)
                                                     .max(art.height / th.max(1) as f32);
                                                 bb.SetTransform(&Matrix3x2 {
@@ -2143,7 +2231,8 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                                                     M21: 0.0,
                                                     M22: sc,
                                                     M31: art.x + (art.width - tw as f32 * sc) * 0.5,
-                                                    M32: art.y + (art.height - th as f32 * sc) * 0.5,
+                                                    M32: art.y
+                                                        + (art.height - th as f32 * sc) * 0.5,
                                                 });
                                                 rt.FillRoundedRectangle(&rr, &bb);
                                                 art_drawn = true;
@@ -2724,7 +2813,12 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                                 draw_glyph(
                                     &st.ctx.d2d_factory,
                                     &rt,
-                                    RectF::new(kx + (kw - 13.0) * 0.5, ky + (kh - 13.0) * 0.5, 13.0, 13.0),
+                                    RectF::new(
+                                        kx + (kw - 13.0) * 0.5,
+                                        ky + (kh - 13.0) * 0.5,
+                                        13.0,
+                                        13.0,
+                                    ),
                                     GlyphKind::ShowDesktop,
                                     st.tokens.text_secondary,
                                 );
@@ -2867,7 +2961,12 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                                 &mut st.ctx,
                                 &rt,
                                 sym,
-                                RectF::new(card.x + 2.0, card.y + 4.0, card.width - 4.0, (mid - card.y - 3.0).max(12.0)),
+                                RectF::new(
+                                    card.x + 2.0,
+                                    card.y + 4.0,
+                                    card.width - 4.0,
+                                    (mid - card.y - 3.0).max(12.0),
+                                ),
                                 &font,
                                 9.0 * fs,
                                 TextWeight::Bold,
@@ -2883,7 +2982,12 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                                 &mut st.ctx,
                                 &rt,
                                 &sub,
-                                RectF::new(card.x + 2.0, mid - 1.0, card.width - 4.0, (card.bottom() - mid - 3.0).max(12.0)),
+                                RectF::new(
+                                    card.x + 2.0,
+                                    mid - 1.0,
+                                    card.width - 4.0,
+                                    (card.bottom() - mid - 3.0).max(12.0),
+                                ),
                                 &font,
                                 8.5 * fs,
                                 TextWeight::SemiBold,
@@ -2905,7 +3009,12 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                                 &mut st.ctx,
                                 &rt,
                                 from,
-                                RectF::new(card.x + 2.0, card.y + 4.0, card.width - 4.0, (mid - card.y - 3.0).max(12.0)),
+                                RectF::new(
+                                    card.x + 2.0,
+                                    card.y + 4.0,
+                                    card.width - 4.0,
+                                    (mid - card.y - 3.0).max(12.0),
+                                ),
                                 &font,
                                 9.0 * fs,
                                 TextWeight::Bold,
@@ -2916,7 +3025,12 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                                 &mut st.ctx,
                                 &rt,
                                 converted_short,
-                                RectF::new(card.x + 2.0, mid - 1.0, card.width - 4.0, (card.bottom() - mid - 3.0).max(12.0)),
+                                RectF::new(
+                                    card.x + 2.0,
+                                    mid - 1.0,
+                                    card.width - 4.0,
+                                    (card.bottom() - mid - 3.0).max(12.0),
+                                ),
                                 &font,
                                 9.0 * fs,
                                 TextWeight::SemiBold,
@@ -3029,8 +3143,7 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                                 accent.unwrap_or(st.tokens.accent)
                             };
                             if let Some(f) = cprog {
-                                let ring_r =
-                                    (card.width.min(card.height) * 0.37).clamp(13.0, 22.0);
+                                let ring_r = (card.width.min(card.height) * 0.37).clamp(13.0, 22.0);
                                 draw_ring_meter(
                                     &st.ctx.d2d_factory,
                                     &rt,
@@ -3250,7 +3363,7 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                         primary,
                         secondary,
                         TextAlign::Center,
-                        CLOCK_SIZE * widget_font_scale(st.settings.size),
+                        CLOCK_SIZE * widget_font_scale(&st.settings),
                     );
                 } else if !columns.is_empty() {
                     paint_columns(st, &rt, &font, card, *glyph, columns);
@@ -3826,7 +3939,7 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                     }
                     let text_left = left + LEAD_SIZE + LEAD_GAP;
                     let tw = (btns[0].x - 6.0 - text_left).max(16.0);
-                    let fs = widget_font_scale(st.settings.size);
+                    let fs = widget_font_scale(&st.settings);
                     let p_sz = PRIMARY_SIZE * fs;
                     let p_h = p_sz + 4.0;
                     let top = card.y + ((card.height - p_h - 10.0) * 0.5).round();
@@ -3906,12 +4019,8 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                     let left = card.x + W_PAD;
                     let cy = card.y + card.height * 0.5;
                     let cx = left + LEAD_SIZE * 0.5;
-                    let ring_col = ai_ring_color(
-                        &st.tokens,
-                        st.tokens.accent,
-                        *active_count > 0,
-                        *peak_pct,
-                    );
+                    let ring_col =
+                        ai_ring_color(&st.tokens, st.tokens.accent, *active_count > 0, *peak_pct);
                     draw_ring_meter(
                         &st.ctx.d2d_factory,
                         &rt,
@@ -3943,7 +4052,7 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                     let btn = draw_ai_refresh_btn(st, &rt, card);
                     let text_left = left + LEAD_SIZE + LEAD_GAP;
                     let tw = (btn.x - 6.0 - text_left).max(16.0);
-                    let fs = widget_font_scale(st.settings.size);
+                    let fs = widget_font_scale(&st.settings);
                     let p_sz = PRIMARY_SIZE * fs;
                     let s_sz = SECONDARY_SIZE * fs;
                     let p_h = p_sz + 4.0;
@@ -3976,7 +4085,8 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                     let by = top + p_h + s_h + 1.0;
                     let segs = top_bars.len().clamp(1, 4);
                     let gap = 3.0;
-                    let seg_w = ((tw - gap * (segs.saturating_sub(1) as f32)) / segs as f32).max(4.0);
+                    let seg_w =
+                        ((tw - gap * (segs.saturating_sub(1) as f32)) / segs as f32).max(4.0);
                     if let Ok(br) = rt.CreateSolidColorBrush(
                         &d2d_color(st.tokens.text_secondary.with_alpha(0.20)),
                         None,
@@ -4034,7 +4144,7 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                         st.tokens.text_secondary.with_alpha(0.22),
                         ring_col,
                     );
-                    let fs = widget_font_scale(st.settings.size);
+                    let fs = widget_font_scale(&st.settings);
                     let badge_col = if *configured {
                         *brand
                     } else {
@@ -4101,11 +4211,7 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                             br.SetColor(&d2d_color(st.tokens.text_secondary.with_alpha(0.20)));
                             rt.FillRoundedRectangle(&rr, &br);
                             if *configured && frac > 0.005 {
-                                let bar_col = if idx == 0 {
-                                    ring_col
-                                } else {
-                                    st.tokens.accent
-                                };
+                                let bar_col = if idx == 0 { ring_col } else { st.tokens.accent };
                                 br.SetColor(&d2d_color(bar_col));
                                 let frr = D2D1_ROUNDED_RECT {
                                     rect: d2d_rect(bx, by, (half_w * frac).max(bar_h), bar_h),
@@ -4204,7 +4310,7 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
 
                     let text_left = left + LEAD_SIZE + LEAD_GAP;
                     let tw = (btn.x - 6.0 - text_left).max(16.0);
-                    let fs = widget_font_scale(st.settings.size);
+                    let fs = widget_font_scale(&st.settings);
                     let p_sz = PRIMARY_SIZE * fs;
                     let s_sz = SECONDARY_SIZE * fs;
                     let p_h = p_sz + 4.0;
@@ -4385,7 +4491,10 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                             if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(col), None) {
                                 rt.FillEllipse(
                                     &D2D1_ELLIPSE {
-                                        point: D2D_POINT_2F { x: dx, y: card.y + 6.5 },
+                                        point: D2D_POINT_2F {
+                                            x: dx,
+                                            y: card.y + 6.5,
+                                        },
                                         radiusX: 2.3,
                                         radiusY: 2.3,
                                     },
@@ -4505,10 +4614,9 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                     let kw = 32.0;
                     let kh = 21.0;
                     let kr = RectF::new(left, cy - kh * 0.5, kw, kh);
-                    if let Ok(br) = rt.CreateSolidColorBrush(
-                        &d2d_color(st.tokens.accent.with_alpha(0.18)),
-                        None,
-                    ) {
+                    if let Ok(br) = rt
+                        .CreateSolidColorBrush(&d2d_color(st.tokens.accent.with_alpha(0.18)), None)
+                    {
                         let rr = D2D1_ROUNDED_RECT {
                             rect: d2d_rect(kr.x, kr.y, kr.width, kr.height),
                             radiusX: 5.0,
@@ -4518,7 +4626,7 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                         br.SetColor(&d2d_color(st.tokens.accent.with_alpha(0.70)));
                         rt.DrawRoundedRectangle(&rr, &br, 1.1, None);
                     }
-                    let fs = widget_font_scale(st.settings.size);
+                    let fs = widget_font_scale(&st.settings);
                     draw_text(
                         &mut st.ctx,
                         &rt,
@@ -4592,7 +4700,7 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                     );
                     let text_left = left + LEAD_SIZE + LEAD_GAP;
                     let tw = (btns[0].x - 6.0 - text_left).max(16.0);
-                    let fs = widget_font_scale(st.settings.size);
+                    let fs = widget_font_scale(&st.settings);
                     let p_sz = PRIMARY_SIZE * fs;
                     let s_sz = SECONDARY_SIZE * fs;
                     let p_h = p_sz + 4.0;
@@ -4702,10 +4810,9 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                     let left = card.x + W_PAD;
                     let cy = card.y + card.height * 0.5;
                     let cx = left + LEAD_SIZE * 0.5;
-                    if let Ok(br) = rt.CreateSolidColorBrush(
-                        &d2d_color(st.tokens.warning.with_alpha(0.18)),
-                        None,
-                    ) {
+                    if let Ok(br) = rt
+                        .CreateSolidColorBrush(&d2d_color(st.tokens.warning.with_alpha(0.18)), None)
+                    {
                         let rr = D2D1_ROUNDED_RECT {
                             rect: d2d_rect(left, cy - 11.5, LEAD_SIZE, 23.0),
                             radiusX: 6.5,
@@ -4791,10 +4898,9 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                     let left = card.x + W_PAD;
                     let cy = card.y + card.height * 0.5;
                     let cx = left + LEAD_SIZE * 0.5;
-                    if let Ok(br) = rt.CreateSolidColorBrush(
-                        &d2d_color(st.tokens.accent.with_alpha(0.16)),
-                        None,
-                    ) {
+                    if let Ok(br) = rt
+                        .CreateSolidColorBrush(&d2d_color(st.tokens.accent.with_alpha(0.16)), None)
+                    {
                         let rr = D2D1_ROUNDED_RECT {
                             rect: d2d_rect(left, cy - 11.5, LEAD_SIZE, 23.0),
                             radiusX: 6.5,
@@ -4861,7 +4967,7 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                             st.tokens.text_secondary,
                         );
                     } else {
-                        let fs = widget_font_scale(st.settings.size);
+                        let fs = widget_font_scale(&st.settings);
                         draw_text(
                             &mut st.ctx,
                             &rt,
@@ -5284,14 +5390,15 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                     let btn = draw_ai_refresh_btn(st, &rt, card);
                     let text_left = left + LEAD_SIZE + LEAD_GAP;
                     let tw = (btn.x - 6.0 - text_left).max(16.0);
-                    let fs = widget_font_scale(st.settings.size);
+                    let fs = widget_font_scale(&st.settings);
                     let p_sz = PRIMARY_SIZE * fs;
                     let s_sz = SECONDARY_SIZE * fs;
                     if let Some(f) = cprog {
                         let p_h = p_sz + 4.0;
                         let s_h = s_sz + 3.0;
                         let bar_h = 2.4;
-                        let top = card.y + ((card.height - (p_h + s_h + 3.0 + bar_h)) * 0.5).round();
+                        let top =
+                            card.y + ((card.height - (p_h + s_h + 3.0 + bar_h)) * 0.5).round();
                         draw_text(
                             &mut st.ctx,
                             &rt,
@@ -5449,44 +5556,67 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
 
     if overflow_h {
         rt.PopAxisAlignedClip();
-        let container_len = g.bar_rect.width - 48.0;
+        let vert = g.is_vertical;
+        let container_len = if vert {
+            g.bar_rect.height
+        } else {
+            g.bar_rect.width
+        } - 48.0;
         let cs = 14.0;
-        let cy = local_bar.y + (local_bar.height - cs) * 0.5;
-        let pill_h = (local_bar.height - 10.0).max(20.0);
-        let pill_y = local_bar.y + (local_bar.height - pill_h) * 0.5;
-        if st.scroll_offset > 0.5 {
-            if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(st.tokens.widget_card), None) {
+        let fill = st.tokens.widget_card;
+        let accent = st.tokens.accent;
+        let fac = st.ctx.d2d_factory.clone();
+        // (pill rect, chevron rect, glyph) for the "back" and "forward" ends.
+        let ends = if vert {
+            let pill_w = (local_bar.width - 10.0).max(20.0);
+            let pill_x = local_bar.x + (local_bar.width - pill_w) * 0.5;
+            let cx = local_bar.x + (local_bar.width - cs) * 0.5;
+            [
+                (
+                    RectF::new(pill_x, local_bar.y + 2.0, pill_w, 20.0),
+                    RectF::new(cx, local_bar.y + 5.0, cs, cs),
+                    GlyphKind::ChevronUp,
+                ),
+                (
+                    RectF::new(pill_x, local_bar.bottom() - 22.0, pill_w, 20.0),
+                    RectF::new(cx, local_bar.bottom() - 19.0, cs, cs),
+                    GlyphKind::ChevronDown,
+                ),
+            ]
+        } else {
+            let pill_h = (local_bar.height - 10.0).max(20.0);
+            let pill_y = local_bar.y + (local_bar.height - pill_h) * 0.5;
+            let cy = local_bar.y + (local_bar.height - cs) * 0.5;
+            [
+                (
+                    RectF::new(local_bar.x + 2.0, pill_y, 20.0, pill_h),
+                    RectF::new(local_bar.x + 5.0, cy, cs, cs),
+                    GlyphKind::ChevronLeft,
+                ),
+                (
+                    RectF::new(local_bar.right() - 22.0, pill_y, 20.0, pill_h),
+                    RectF::new(local_bar.right() - 19.0, cy, cs, cs),
+                    GlyphKind::ChevronRight,
+                ),
+            ]
+        };
+        let show = [
+            st.scroll_offset > 0.5,
+            st.scroll_offset < st.content_length - container_len - 0.5,
+        ];
+        for (i, (pill, chev, gk)) in ends.iter().enumerate() {
+            if !show[i] {
+                continue;
+            }
+            if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(fill), None) {
                 let rr = D2D1_ROUNDED_RECT {
-                    rect: d2d_rect(local_bar.x + 2.0, pill_y, 20.0, pill_h),
+                    rect: d2d_rect(pill.x, pill.y, pill.width, pill.height),
                     radiusX: 7.0,
                     radiusY: 7.0,
                 };
                 rt.FillRoundedRectangle(&rr, &br);
             }
-            draw_glyph(
-                &st.ctx.d2d_factory,
-                &rt,
-                RectF::new(local_bar.x + 5.0, cy, cs, cs),
-                GlyphKind::ChevronLeft,
-                st.tokens.accent,
-            );
-        }
-        if st.scroll_offset < st.content_length - container_len - 0.5 {
-            if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(st.tokens.widget_card), None) {
-                let rr = D2D1_ROUNDED_RECT {
-                    rect: d2d_rect(local_bar.right() - 22.0, pill_y, 20.0, pill_h),
-                    radiusX: 7.0,
-                    radiusY: 7.0,
-                };
-                rt.FillRoundedRectangle(&rr, &br);
-            }
-            draw_glyph(
-                &st.ctx.d2d_factory,
-                &rt,
-                RectF::new(local_bar.right() - 19.0, cy, cs, cs),
-                GlyphKind::ChevronRight,
-                st.tokens.accent,
-            );
+            draw_glyph(&fac, &rt, *chev, *gk, accent);
         }
     }
 
@@ -5588,7 +5718,9 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                     }
                     SlotKind::AppTitle { .. } | SlotKind::TopBarMenu { .. } => None,
                     SlotKind::TopTrayToggle { expanded } => Some(if *expanded {
-                        st.loc.get_or("TopBar_TrayCollapse", "Hide tray icons").into()
+                        st.loc
+                            .get_or("TopBar_TrayCollapse", "Hide tray icons")
+                            .into()
                     } else {
                         st.loc
                             .get_or("TopBar_TrayExpand", "Show pinned tray icons")
@@ -5611,9 +5743,7 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                             parts.push(st.loc.get_or("TopMenu_NightLight", "Night Light").into());
                         }
                         if *mic_muted {
-                            parts.push(
-                                st.loc.get_or("TopBar_MicMuted", "Microphone Muted").into(),
-                            );
+                            parts.push(st.loc.get_or("TopBar_MicMuted", "Microphone Muted").into());
                         }
                         if parts.is_empty() {
                             None
@@ -5669,7 +5799,9 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                                 | WidgetVisual::Currency { tooltip, .. }
                                 | WidgetVisual::GitHubActivity { tooltip, .. }
                                 | WidgetVisual::ColorPicker { tooltip, .. }
-                                | WidgetVisual::CustomScript { tooltip, .. } => Some(tooltip.clone()),
+                                | WidgetVisual::CustomScript { tooltip, .. } => {
+                                    Some(tooltip.clone())
+                                }
                                 WidgetVisual::None => None,
                             };
                             Some(rich.unwrap_or_else(|| id.clone()))
@@ -5934,11 +6066,7 @@ unsafe fn draw_status_pill(
     bg: ColorRgba,
     fg: ColorRgba,
 ) -> f32 {
-    let pw = (st
-        .ctx
-        .measure_text(label, font, 8.5, TextWeight::Bold)
-        + 10.0)
-        .max(26.0);
+    let pw = (st.ctx.measure_text(label, font, 8.5, TextWeight::Bold) + 10.0).max(26.0);
     let ph = 15.0;
     let r = RectF::new(right_x - pw, cy - ph * 0.5, pw, ph);
     if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(bg), None) {
@@ -5990,12 +6118,7 @@ unsafe fn draw_dnd_glyph(
     }
 }
 
-fn ai_ring_color(
-    tokens: &ThemeTokens,
-    base: ColorRgba,
-    configured: bool,
-    pct: f32,
-) -> ColorRgba {
+fn ai_ring_color(tokens: &ThemeTokens, base: ColorRgba, configured: bool, pct: f32) -> ColorRgba {
     if !configured {
         tokens.text_secondary.with_alpha(0.32)
     } else if pct >= 85.0 {
@@ -6450,7 +6573,7 @@ unsafe fn paint_ring_bar_tile(
     );
     left += LEAD_SIZE + LEAD_GAP;
     let tw = (card.right() - W_PAD - left).max(20.0);
-    let fs = widget_font_scale(st.settings.size);
+    let fs = widget_font_scale(&st.settings);
     let p_sz = PRIMARY_SIZE * fs;
     let s_sz = SECONDARY_SIZE * fs;
     if secondary.is_empty() {
@@ -6494,10 +6617,9 @@ unsafe fn paint_ring_bar_tile(
             st.tokens.text_secondary,
         );
         let by = top + p_h + s_h + 1.0;
-        if let Ok(tb) = rt.CreateSolidColorBrush(
-            &d2d_color(st.tokens.text_secondary.with_alpha(0.22)),
-            None,
-        ) {
+        if let Ok(tb) =
+            rt.CreateSolidColorBrush(&d2d_color(st.tokens.text_secondary.with_alpha(0.22)), None)
+        {
             let rr = D2D1_ROUNDED_RECT {
                 rect: d2d_rect(left, by, tw, bar_h),
                 radiusX: bar_h * 0.5,
@@ -6700,12 +6822,15 @@ pub(super) fn sticky_width(
     }
 }
 
-fn widget_font_scale(size: DockSize) -> f32 {
-    match size {
+/// Widget text grows with the dock: Medium and Large cards are taller, so their
+/// text follows (it used to stay almost Compact-sized), and so does the dock scale.
+fn widget_font_scale(settings: &crate::config::AppSettings) -> f32 {
+    let by_size = match settings.size {
         DockSize::Compact => 1.0,
-        DockSize::Medium => 1.05,
-        DockSize::Large => 1.12,
-    }
+        DockSize::Medium => 1.1,
+        DockSize::Large => 1.22,
+    };
+    by_size * (settings.dock_scale as f32).clamp(0.75, 1.6)
 }
 
 // ---------------------------------------------------------------- top status bar (compact)
@@ -6790,9 +6915,12 @@ pub(super) fn top_widget_tight_len(st: &mut DockState, kind: &SlotKind) -> Optio
     let font = st.tokens.interface_font.clone();
     match id.as_str() {
         "Clock" => Some(
-            (st.ctx
-                .measure_text(&digit_template(primary), &font, C_PRIMARY, TextWeight::SemiBold)
-                + C_PAD * 2.0
+            (st.ctx.measure_text(
+                &digit_template(primary),
+                &font,
+                C_PRIMARY,
+                TextWeight::SemiBold,
+            ) + C_PAD * 2.0
                 + 6.0)
                 .ceil(),
         ),
@@ -6906,8 +7034,7 @@ unsafe fn paint_widget_compact(
                             windows::Win32::Graphics::Direct2D::D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                     };
                     if let Ok(bb) = rt.CreateBitmapBrush(&bmp, Some(&props), None) {
-                        let scale =
-                            (art_sz / tw.max(1) as f32).max(art_sz / th.max(1) as f32);
+                        let scale = (art_sz / tw.max(1) as f32).max(art_sz / th.max(1) as f32);
                         let dx = art_rect.x + (art_sz - tw as f32 * scale) * 0.5;
                         let dy = art_rect.y + (art_sz - th as f32 * scale) * 0.5;
                         bb.SetTransform(&Matrix3x2 {
@@ -6931,7 +7058,12 @@ unsafe fn paint_widget_compact(
             draw_glyph(
                 &st.ctx.d2d_factory,
                 rt,
-                RectF::new(art_rect.x + 3.5, art_rect.y + 3.5, art_sz - 7.0, art_sz - 7.0),
+                RectF::new(
+                    art_rect.x + 3.5,
+                    art_rect.y + 3.5,
+                    art_sz - 7.0,
+                    art_sz - 7.0,
+                ),
                 GlyphKind::Music,
                 tint,
             );
@@ -6961,7 +7093,12 @@ unsafe fn paint_widget_compact(
                 let n = st.visualizer_bars.len();
                 for bi in 0..5 {
                     let src_idx = (bi * n) / 5;
-                    let val = st.visualizer_bars.get(src_idx).copied().unwrap_or(0.0).clamp(0.12, 1.0);
+                    let val = st
+                        .visualizer_bars
+                        .get(src_idx)
+                        .copied()
+                        .unwrap_or(0.0)
+                        .clamp(0.12, 1.0);
                     let bh = (val * 12.0).max(2.5);
                     let bx = viz_x + bi as f32 * 4.5;
                     if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(tint), None) {
@@ -7012,7 +7149,6 @@ unsafe fn paint_widget_compact(
     }
 }
 
-
 /// Measures the width a widget slot needs so that no text gets cut.
 pub(super) fn measure_widget_width(
     st: &mut DockState,
@@ -7023,7 +7159,7 @@ pub(super) fn measure_widget_width(
     card_h: f32,
 ) -> f32 {
     let font = st.tokens.interface_font.clone();
-    let fs = widget_font_scale(st.settings.size);
+    let fs = widget_font_scale(&st.settings);
     let p_sz = PRIMARY_SIZE * fs;
     let s_sz = SECONDARY_SIZE * fs;
     let c_sz = CLOCK_SIZE * fs;
@@ -7085,50 +7221,135 @@ pub(super) fn measure_widget_width(
         };
         W_PAD * 2.0 + 4.0 + lead + total
     } else if tile.id == "SunriseSunset" {
-        let pw = ctx.measure_text(&digit_template(&tile.primary), &font, p_sz, TextWeight::SemiBold);
-        let sw = ctx.measure_text(&digit_template(&tile.secondary), &font, s_sz, TextWeight::Normal);
+        let pw = ctx.measure_text(
+            &digit_template(&tile.primary),
+            &font,
+            p_sz,
+            TextWeight::SemiBold,
+        );
+        let sw = ctx.measure_text(
+            &digit_template(&tile.secondary),
+            &font,
+            s_sz,
+            TextWeight::Normal,
+        );
         W_PAD * 2.0 + SOLAR_LEAD_W + LEAD_GAP + pw.max(sw).min(200.0)
     } else if tile.id == "Stopwatch"
         || tile.id == "Countdown"
         || tile.id == "VirtualDesktops"
         || tile.id == "Focus"
     {
-        let pw = ctx.measure_text(&digit_template(&tile.primary), &font, p_sz, TextWeight::SemiBold);
-        let sw = ctx.measure_text(&digit_template(&tile.secondary), &font, s_sz, TextWeight::Normal);
+        let pw = ctx.measure_text(
+            &digit_template(&tile.primary),
+            &font,
+            p_sz,
+            TextWeight::SemiBold,
+        );
+        let sw = ctx.measure_text(
+            &digit_template(&tile.secondary),
+            &font,
+            s_sz,
+            TextWeight::Normal,
+        );
         let body = pw.max(sw).clamp(66.0, 150.0);
         W_PAD + LEAD_SIZE + LEAD_GAP + body + 8.0 + TIMER_BTN * 2.0 + TIMER_BTN_GAP + 6.0
     } else if tile.id == "Todos" {
-        let pw = ctx.measure_text(&digit_template(&tile.primary), &font, p_sz, TextWeight::SemiBold);
-        let sw = ctx.measure_text(&digit_template(&tile.secondary), &font, s_sz, TextWeight::Normal);
+        let pw = ctx.measure_text(
+            &digit_template(&tile.primary),
+            &font,
+            p_sz,
+            TextWeight::SemiBold,
+        );
+        let sw = ctx.measure_text(
+            &digit_template(&tile.secondary),
+            &font,
+            s_sz,
+            TextWeight::Normal,
+        );
         let body = pw.max(sw).clamp(64.0, 168.0);
         W_PAD * 2.0 + LEAD_SIZE + LEAD_GAP + body
     } else if tile.id == "Crypto" {
-        let pw = ctx.measure_text(&digit_template(&tile.primary), &font, p_sz, TextWeight::SemiBold);
-        let sw = ctx.measure_text(&digit_template(&tile.secondary), &font, s_sz, TextWeight::Normal);
+        let pw = ctx.measure_text(
+            &digit_template(&tile.primary),
+            &font,
+            p_sz,
+            TextWeight::SemiBold,
+        );
+        let sw = ctx.measure_text(
+            &digit_template(&tile.secondary),
+            &font,
+            s_sz,
+            TextWeight::Normal,
+        );
         let body = pw.max(sw).clamp(68.0, 152.0);
         W_PAD + LEAD_SIZE + LEAD_GAP + body + 48.0
     } else if tile.id == "GitHubActivity" {
-        let pw = ctx.measure_text(&digit_template(&tile.primary), &font, p_sz, TextWeight::SemiBold);
-        let sw = ctx.measure_text(&digit_template(&tile.secondary), &font, s_sz, TextWeight::Normal);
+        let pw = ctx.measure_text(
+            &digit_template(&tile.primary),
+            &font,
+            p_sz,
+            TextWeight::SemiBold,
+        );
+        let sw = ctx.measure_text(
+            &digit_template(&tile.secondary),
+            &font,
+            s_sz,
+            TextWeight::Normal,
+        );
         let body = pw.max(sw).clamp(64.0, 148.0);
         W_PAD + LEAD_SIZE + LEAD_GAP + body + 34.0
     } else if tile.id == "CustomScript" {
-        let pw = ctx.measure_text(&digit_template(&tile.primary), &font, p_sz, TextWeight::SemiBold);
-        let sw = ctx.measure_text(&digit_template(&tile.secondary), &font, s_sz, TextWeight::Normal);
+        let pw = ctx.measure_text(
+            &digit_template(&tile.primary),
+            &font,
+            p_sz,
+            TextWeight::SemiBold,
+        );
+        let sw = ctx.measure_text(
+            &digit_template(&tile.secondary),
+            &font,
+            s_sz,
+            TextWeight::Normal,
+        );
         let body = pw.max(sw).clamp(68.0, 156.0);
         W_PAD + LEAD_SIZE + LEAD_GAP + body + 6.0 + AI_BTN + 6.0
     } else if tile.id == "Battery" {
-        let pw = ctx.measure_text(&digit_template(&tile.primary), &font, p_sz, TextWeight::SemiBold);
-        let sw = ctx.measure_text(&digit_template(&tile.secondary), &font, s_sz, TextWeight::Normal);
+        let pw = ctx.measure_text(
+            &digit_template(&tile.primary),
+            &font,
+            p_sz,
+            TextWeight::SemiBold,
+        );
+        let sw = ctx.measure_text(
+            &digit_template(&tile.secondary),
+            &font,
+            s_sz,
+            TextWeight::Normal,
+        );
         W_PAD * 2.0 + 28.0 + LEAD_GAP + pw.max(sw).min(196.0)
     } else if tile.id == "AiLimits" || tile.id.starts_with("AiUsage") {
-        let pw = ctx.measure_text(&digit_template(&tile.primary), &font, p_sz, TextWeight::SemiBold);
-        let sw = ctx.measure_text(&digit_template(&tile.secondary), &font, s_sz, TextWeight::Normal);
+        let pw = ctx.measure_text(
+            &digit_template(&tile.primary),
+            &font,
+            p_sz,
+            TextWeight::SemiBold,
+        );
+        let sw = ctx.measure_text(
+            &digit_template(&tile.secondary),
+            &font,
+            s_sz,
+            TextWeight::Normal,
+        );
         let body = pw.max(sw).clamp(68.0, 152.0);
         W_PAD + LEAD_SIZE + LEAD_GAP + body + 6.0 + AI_BTN + 6.0
     } else if tile.id == "Audio" {
         let pw = ctx.measure_text("100%", &font, p_sz, TextWeight::SemiBold);
-        let sw = ctx.measure_text(&digit_template(&tile.secondary), &font, s_sz, TextWeight::Normal);
+        let sw = ctx.measure_text(
+            &digit_template(&tile.secondary),
+            &font,
+            s_sz,
+            TextWeight::Normal,
+        );
         let body = pw.max(sw).clamp(48.0, 120.0);
         W_PAD + LEAD_SIZE + LEAD_GAP + body + 6.0 + AI_BTN + 6.0
     } else if tile.id == "Microphone" {
@@ -7136,8 +7357,18 @@ pub(super) fn measure_widget_width(
         let sw = ctx.measure_text(&tile.secondary, &font, s_sz, TextWeight::Normal);
         W_PAD * 2.0 + LEAD_SIZE + LEAD_GAP + pw.max(sw).clamp(56.0, 130.0)
     } else if tile.id == "NightLight" || tile.id == "DoNotDisturb" {
-        let pw = ctx.measure_text(&digit_template(&tile.primary), &font, p_sz, TextWeight::SemiBold);
-        let sw = ctx.measure_text(&digit_template(&tile.secondary), &font, s_sz, TextWeight::Normal);
+        let pw = ctx.measure_text(
+            &digit_template(&tile.primary),
+            &font,
+            p_sz,
+            TextWeight::SemiBold,
+        );
+        let sw = ctx.measure_text(
+            &digit_template(&tile.secondary),
+            &font,
+            s_sz,
+            TextWeight::Normal,
+        );
         let body = pw.max(sw).clamp(56.0, 150.0);
         W_PAD * 2.0 + LEAD_SIZE + LEAD_GAP + body
     } else if tile.id == "KeyboardLayout" {
@@ -7151,7 +7382,12 @@ pub(super) fn measure_widget_width(
         if p.ends_with('%') {
             pw = pw.max(ctx.measure_text("100%", &font, p_sz, TextWeight::SemiBold));
         }
-        let mut sw = ctx.measure_text(&digit_template(&tile.secondary), &font, s_sz, TextWeight::Normal);
+        let mut sw = ctx.measure_text(
+            &digit_template(&tile.secondary),
+            &font,
+            s_sz,
+            TextWeight::Normal,
+        );
         if tile.id == "NetSpeed" {
             // Values hop between "7 KB/s", "978 B/s" and "12.4 MB/s" every second.
             pw = pw.max(ctx.measure_text("↓ 000.0 MB/s", &font, p_sz, TextWeight::SemiBold));
@@ -7254,7 +7490,7 @@ unsafe fn draw_two_lines(
     secondary: &str,
     align: TextAlign,
 ) {
-    let fs = widget_font_scale(st.settings.size);
+    let fs = widget_font_scale(&st.settings);
     draw_two_lines_sized(
         st,
         rt,
@@ -7282,7 +7518,7 @@ unsafe fn draw_two_lines_tinted(
     fg: ColorRgba,
     fg2: ColorRgba,
 ) {
-    let fs = widget_font_scale(st.settings.size);
+    let fs = widget_font_scale(&st.settings);
     draw_two_lines_sized_colors(
         st,
         rt,
@@ -7343,7 +7579,7 @@ unsafe fn draw_two_lines_sized_colors(
     fg: ColorRgba,
     fg2: ColorRgba,
 ) {
-    let sec_size = SECONDARY_SIZE * widget_font_scale(st.settings.size);
+    let sec_size = SECONDARY_SIZE * widget_font_scale(&st.settings);
     if secondary.is_empty() {
         draw_text(
             &mut st.ctx,
@@ -7394,7 +7630,7 @@ unsafe fn paint_columns(
     glyph: Option<GlyphKind>,
     columns: &[WidgetColumn],
 ) {
-    let fs = widget_font_scale(st.settings.size);
+    let fs = widget_font_scale(&st.settings);
     let p_sz = PRIMARY_SIZE * fs;
     let l_sz = LABEL_SIZE * fs;
     let mut x = card.x + W_PAD;
@@ -7649,7 +7885,13 @@ unsafe fn paint_media_tile(
             card.height * 0.44,
         );
         if playing && st.viz_live && !st.visualizer_bars.is_empty() {
-            draw_visualizer_bars(rt, viz_rect, &st.visualizer_bars, tint.with_alpha(0.9), false);
+            draw_visualizer_bars(
+                rt,
+                viz_rect,
+                &st.visualizer_bars,
+                tint.with_alpha(0.9),
+                false,
+            );
         } else if !playing {
             // Paused: a calm row of resting bars instead of a hole in the tile.
             let n = st.visualizer_bars.len().clamp(4, 32);
@@ -7711,10 +7953,9 @@ unsafe fn paint_media_tile(
             let fv = f.clamp(0.0, 1.0);
             let bar_w = (text_right - text_left).max(20.0);
             let by = card.bottom() - 4.0;
-            if let Ok(br) = rt.CreateSolidColorBrush(
-                &d2d_color(st.tokens.text_secondary.with_alpha(0.18)),
-                None,
-            ) {
+            if let Ok(br) = rt
+                .CreateSolidColorBrush(&d2d_color(st.tokens.text_secondary.with_alpha(0.18)), None)
+            {
                 let tr = D2D1_ROUNDED_RECT {
                     rect: d2d_rect(text_left, by, bar_w, 2.0),
                     radiusX: 1.0,
@@ -7975,10 +8216,9 @@ unsafe fn paint_widget_vertical(
                 let bx = art.x + 3.0;
                 let bw = (art.width - 6.0).max(8.0);
                 let by = art.bottom() - 4.0;
-                if let Ok(br) = rt.CreateSolidColorBrush(
-                    &d2d_color(ColorRgba::new(0.0, 0.0, 0.0, 0.35)),
-                    None,
-                ) {
+                if let Ok(br) =
+                    rt.CreateSolidColorBrush(&d2d_color(ColorRgba::new(0.0, 0.0, 0.0, 0.35)), None)
+                {
                     let tr = D2D1_ROUNDED_RECT {
                         rect: d2d_rect(bx, by, bw, 2.5),
                         radiusX: 1.25,
@@ -8097,7 +8337,12 @@ unsafe fn paint_widget_vertical(
             draw_solar_arc(
                 &st.ctx.d2d_factory,
                 rt,
-                RectF::new(card.x + 4.0, card.y + 4.0, (card.width - 8.0).max(12.0), 22.0),
+                RectF::new(
+                    card.x + 4.0,
+                    card.y + 4.0,
+                    (card.width - 8.0).max(12.0),
+                    22.0,
+                ),
                 *arc_progress,
                 *is_daytime,
                 fg2,
@@ -8576,15 +8821,7 @@ unsafe fn paint_widget_vertical(
                 TextAlign::Center,
                 fg,
             );
-            draw_desktop_dots(
-                rt,
-                cx,
-                card.y + 40.0,
-                *index,
-                *count,
-                st.tokens.accent,
-                fg2,
-            );
+            draw_desktop_dots(rt, cx, card.y + 40.0, *index, *count, st.tokens.accent, fg2);
             return;
         }
         WidgetVisual::PowerMenu { .. } => {
@@ -8616,12 +8853,7 @@ unsafe fn paint_widget_vertical(
             let lead = 22.0;
             let top = card.y + 5.0;
             let cy = top + lead * 0.5;
-            let col = ai_ring_color(
-                &st.tokens,
-                st.tokens.accent,
-                *active_count > 0,
-                *peak_pct,
-            );
+            let col = ai_ring_color(&st.tokens, st.tokens.accent, *active_count > 0, *peak_pct);
             draw_ring_meter(
                 &st.ctx.d2d_factory,
                 rt,
@@ -8997,7 +9229,9 @@ unsafe fn paint_widget_vertical(
             );
             return;
         }
-        WidgetVisual::Todos { open, total, frac, .. } => {
+        WidgetVisual::Todos {
+            open, total, frac, ..
+        } => {
             let lead = 22.0;
             let top = card.y + 5.0;
             let cy = top + lead * 0.5;
@@ -9398,7 +9632,10 @@ unsafe fn paint_widget_vertical(
             );
             return;
         }
-        WidgetVisual::Media { .. } | WidgetVisual::SystemStats { .. } | WidgetVisual::BluetoothBattery { .. } | WidgetVisual::None => {}
+        WidgetVisual::Media { .. }
+        | WidgetVisual::SystemStats { .. }
+        | WidgetVisual::BluetoothBattery { .. }
+        | WidgetVisual::None => {}
     }
 
     let p = display_primary(id, primary, glyph.is_some());

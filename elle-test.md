@@ -96,6 +96,29 @@ Hızlı komutlar:
 - [ ] **Yüzey malzemeleri:** Menü, widget ve ayarlar yüzeyleri için Glass / Solid / None, opaklık kaydırıcısı, `Theme Application Icons` ve `fallback_plate`.
 - [ ] **Büyütme hızı:** Slow ve Fast hızları pürüzsüz; imleç çekilince animasyon durur (boşta GPU %0).
 - [ ] **Taşma kaydırma:** Sığmayan öğelerde `<` `>` okları, `Shift+Tekerlek`, `Ctrl+Tekerlek` ve orta tuşla kaydırma.
+- [ ] **pure-white kontrastı:** pure-white temasını seç → widget kartları beyaz zeminde net seçilir. Temayı daha önce elle
+  düzenlemediysen güncelleme kendiliğinden gelir; düzenlediysen senin rengin kalır.
+- [ ] **FullWidth kenarları:** Layout → FullWidth → çerçeve sadece masaüstüne bakan kenarda görünür; ekran kenarlarında
+  yuvarlak köşe veya çizgi yok.
+- [ ] **Large yazı:** Size → Large → widget yazıları da ikonlarla birlikte büyür (Medium'da biraz, Large'da belirgin).
+- [ ] **Dar dock taşması:** Width → Pixels → 640 → sığmayan widget yarım kesik görünmez, son tam öğede biter; `>` oku
+  kartın üstüne binmez. Tekerlek (Shift'siz) de kaydırır.
+
+### Sağ / sol dock
+Edge → Left, sonra Right ile tekrarla.
+- [ ] **Floating:** Dock dikey ortalanır; uygulamalar ile widget'lar arasında ince yatay ayraç var; gölge üst/alt uçta
+  kesilmez.
+- [ ] **Ayraç sürükleme:** Ayracın üstüne gel → imleç ↔ olur; yatay sürükle → dock büyür/küçülür (ekran ortasına doğru
+  büyür).
+- [ ] **Split:** Layout → Split → uygulamalar ve widget'lar iki ayrı cam parçada, aralarında boşluk.
+- [ ] **FullWidth:** Ekranın tüm yüksekliğini kaplar; pencereler dock'un altına girmez (çalışma alanı daralır).
+- [ ] **Üst bar ile:** Top Bar açıkken sol/sağ dock üst barın altından başlar, üstüne binmez.
+- [ ] **Taşma:** Çok widget ekle → altta `˅` oku çıkar; tekerlekle yukarı/aşağı kayar; yarım kesik öğe yok.
+- [ ] **Flyout ve menüler:** Widget'a tıkla / sağ tıkla → flyout ve menü dock'un yanında (solda sağa, sağda sola) açılır,
+  ekrandan taşmaz. Önizleme küçük resimleri de yanda çıkar.
+- [ ] **Büyütme:** Magnification açıkken ikonlar dikey eksende büyür, komşular yukarı/aşağı itilir.
+- [ ] **Otomatik gizleme:** Auto-hide → dock kenara kayar; fareyi ekranın sol/sağ kenarına götürünce geri gelir.
+- [ ] **Sürükle-bırak:** Pinned bir uygulamayı dikeyde sürükle → sıra değişir.
 
 ---
 
@@ -176,7 +199,4 @@ Tek tek widget kontrolü **[`widgets.md`](widgets.md)** dosyasında. Burada yaln
 
 ## Bilinen sorunlar (henüz düzeltilmedi)
 
-- 🎨 pure-white temasında widget kartları beyaz zeminde neredeyse görünmüyor.
-- 🎨 FullWidth modunda köşeler hâlâ yuvarlak; ekran kenarında garip duruyor.
-- 🎨 Large boyutta widget yazıları büyümüyor; sadece ikonlar büyüyor.
-- ⚠️ Dock sabit "Pixels" genişlikteyken içerik sığmazsa sağdaki widget kesiliyor ve taşma okları kartın üstüne biniyor.
+- Şu an bilinen açık sorun yok. Bulduğun sorunu buraya ekle.

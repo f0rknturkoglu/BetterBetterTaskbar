@@ -277,15 +277,15 @@ impl DockMetrics {
             ),
             DockEdge::Left => RectF::new(
                 monitor_rect.x,
-                bar_rect.y,
+                bar_rect.y - shadow_pad,
                 bar_rect.width + headroom + top_gap + bottom_gap,
-                bar_rect.height,
+                bar_rect.height + shadow_pad * 2.0,
             ),
             DockEdge::Right => RectF::new(
                 (bar_rect.x - headroom - top_gap).max(monitor_rect.x),
-                bar_rect.y,
+                bar_rect.y - shadow_pad,
                 bar_rect.width + headroom + top_gap + bottom_gap,
-                bar_rect.height,
+                bar_rect.height + shadow_pad * 2.0,
             ),
         };
 

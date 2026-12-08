@@ -24,9 +24,7 @@ use crate::ui::dock_window::{render_widget_pair_png, render_widget_showcase_png}
 use crate::ui::volume_flyout::render_volume_flyout_png;
 use crate::ui::widget_popover::{render_popover_png, PopoverContent};
 use crate::widgets::focus::{CountdownState, FocusPhase, FocusTimerState, StopwatchState};
-use crate::widgets::{
-    CustomScriptOutput, DayProgressSnapshot, WidgetDataContext, WIDGET_CATALOG,
-};
+use crate::widgets::{CustomScriptOutput, DayProgressSnapshot, WidgetDataContext, WIDGET_CATALOG};
 use chrono::{Duration as ChronoDuration, Local};
 use std::collections::HashMap;
 use std::path::Path;
@@ -255,39 +253,118 @@ fn build_sample_data() -> SampleData {
     // Mirrors what the app shows: real figures for providers that report them,
     // activity for the ones that do not.
     let quotas_raw = [
-        (AiProviderId::Claude, true, 42.0, 68.0, "Resets in 2h 14m", "5h 42% (resets 16:20) · 7d 68% (resets in 3d 4h)"),
-        (AiProviderId::Gemini, true, 51.0, 51.0, "Resets in 3h 40m", "51% used · resets 17:46 · 20 models"),
-        (AiProviderId::ChatGpt, true, 0.0, 0.0, "312k tok · 5h", "Activity: 312k tokens in 5h · 2.1M in 7d"),
-        (AiProviderId::Antigravity, true, 51.0, 22.0, "Resets in 3h 40m", "Gemini 51% used · resets 17:46"),
-        (AiProviderId::Copilot, true, 0.0, 0.0, "Signed in", "Copilot does not report a quota locally"),
-        (AiProviderId::Cursor, true, 0.0, 0.0, "Signed in", "Cursor does not report a quota locally"),
-        (AiProviderId::DeepSeek, true, 0.0, 0.0, "$12.40 left", "Balance remaining"),
-        (AiProviderId::OpenRouter, true, 35.0, 35.0, "$8.75 / $25.00", "OpenRouter key spending limit"),
-        (AiProviderId::Codex, true, 0.0, 0.0, "540k tok · 5h", "Activity: 540k tokens in 5h · 3.8M in 7d"),
-        (AiProviderId::Grok, false, 0.0, 0.0, "—", "Add API key in Settings"),
+        (
+            AiProviderId::Claude,
+            true,
+            42.0,
+            68.0,
+            "Resets in 2h 14m",
+            "5h 42% (resets 16:20) · 7d 68% (resets in 3d 4h)",
+        ),
+        (
+            AiProviderId::Gemini,
+            true,
+            51.0,
+            51.0,
+            "Resets in 3h 40m",
+            "51% used · resets 17:46 · 20 models",
+        ),
+        (
+            AiProviderId::ChatGpt,
+            true,
+            0.0,
+            0.0,
+            "312k tok · 5h",
+            "Activity: 312k tokens in 5h · 2.1M in 7d",
+        ),
+        (
+            AiProviderId::Antigravity,
+            true,
+            51.0,
+            22.0,
+            "Resets in 3h 40m",
+            "Gemini 51% used · resets 17:46",
+        ),
+        (
+            AiProviderId::Copilot,
+            true,
+            0.0,
+            0.0,
+            "Signed in",
+            "Copilot does not report a quota locally",
+        ),
+        (
+            AiProviderId::Cursor,
+            true,
+            0.0,
+            0.0,
+            "Signed in",
+            "Cursor does not report a quota locally",
+        ),
+        (
+            AiProviderId::DeepSeek,
+            true,
+            0.0,
+            0.0,
+            "$12.40 left",
+            "Balance remaining",
+        ),
+        (
+            AiProviderId::OpenRouter,
+            true,
+            35.0,
+            35.0,
+            "$8.75 / $25.00",
+            "OpenRouter key spending limit",
+        ),
+        (
+            AiProviderId::Codex,
+            true,
+            0.0,
+            0.0,
+            "540k tok · 5h",
+            "Activity: 540k tokens in 5h · 3.8M in 7d",
+        ),
+        (
+            AiProviderId::Grok,
+            false,
+            0.0,
+            0.0,
+            "—",
+            "Add API key in Settings",
+        ),
         (AiProviderId::Glm, false, 0.0, 0.0, "—", "Coding Plan idle"),
-        (AiProviderId::OpenCode, true, 0.0, 0.0, "120k tok · 5h", "Activity: 120k tokens in 5h · 900k in 7d"),
+        (
+            AiProviderId::OpenCode,
+            true,
+            0.0,
+            0.0,
+            "120k tok · 5h",
+            "Activity: 120k tokens in 5h · 900k in 7d",
+        ),
     ];
     let ai_quotas = quotas_raw
         .into_iter()
-        .map(|(provider, configured, sess, week, reset, detail)| AiQuotaInfo {
-            provider,
-            // Only providers that report a real figure show a percentage in the app;
-            // the gallery shows the others the same way (name + activity).
-            exact: configured
-                && matches!(
-                    provider,
-                    AiProviderId::Claude
-                        | AiProviderId::Gemini
-                        | AiProviderId::Antigravity
-                        | AiProviderId::OpenRouter
-                ),
-            configured,
-            session_used_pct: sess,
-            weekly_used_pct: week,
-            reset_countdown: reset.into(),
-            detail_lines: vec![detail.into()],
-        })
+        .map(
+            |(provider, configured, sess, week, reset, detail)| AiQuotaInfo {
+                provider,
+                // Only providers that report a real figure show a percentage in the app;
+                // the gallery shows the others the same way (name + activity).
+                exact: configured
+                    && matches!(
+                        provider,
+                        AiProviderId::Claude
+                            | AiProviderId::Gemini
+                            | AiProviderId::Antigravity
+                            | AiProviderId::OpenRouter
+                    ),
+                configured,
+                session_used_pct: sess,
+                weekly_used_pct: week,
+                reset_countdown: reset.into(),
+                detail_lines: vec![detail.into()],
+            },
+        )
         .collect();
 
     let market = MarketSnapshot {
@@ -551,7 +628,8 @@ fn build_sample_data() -> SampleData {
     }
 }
 
-pub fn marketplace_samples() -> Vec<(&'static str, &'static str, &'static str, CustomScriptOutput)> {
+pub fn marketplace_samples() -> Vec<(&'static str, &'static str, &'static str, CustomScriptOutput)>
+{
     vec![
         (
             "docker-count",
@@ -696,10 +774,7 @@ pub fn marketplace_samples() -> Vec<(&'static str, &'static str, &'static str, C
     ]
 }
 
-fn build_popover_list(
-    d: &SampleData,
-    s: &AppSettings,
-) -> Vec<(&'static str, PopoverContent)> {
+fn build_popover_list(d: &SampleData, s: &AppSettings) -> Vec<(&'static str, PopoverContent)> {
     let solar = today_solar_snapshot(s.sunrise_lat, s.sunrise_lon);
     let dp = DayProgressSnapshot::from_local(Local::now());
     let sc_formatted = d.screen_time.formatted_total();
@@ -859,8 +934,18 @@ fn build_popover_list(
                 top_apps: sc_top,
             },
         ),
-        ("Todos", PopoverContent::Todos { items: d.todos.clone() }),
-        ("Notes", PopoverContent::Notes { items: d.notes.clone() }),
+        (
+            "Todos",
+            PopoverContent::Todos {
+                items: d.todos.clone(),
+            },
+        ),
+        (
+            "Notes",
+            PopoverContent::Notes {
+                items: d.notes.clone(),
+            },
+        ),
         (
             "Calendar",
             PopoverContent::Calendar {
@@ -1190,7 +1275,14 @@ pub fn export_everyday_widget_states(out_dir: &Path) -> Result<usize, String> {
 
         // Battery
         let hw0 = data.hw.clone();
-        shot("battery-discharging", &one("Battery"), &data, &s, 0.68, false)?;
+        shot(
+            "battery-discharging",
+            &one("Battery"),
+            &data,
+            &s,
+            0.68,
+            false,
+        )?;
         data.hw.battery_charging = true;
         data.hw.battery_ac_online = true;
         data.hw.battery_percent = Some(46);
@@ -1198,7 +1290,14 @@ pub fn export_everyday_widget_states(out_dir: &Path) -> Result<usize, String> {
         shot("battery-charging", &one("Battery"), &data, &s, 0.68, false)?;
         data.hw.battery_charging = false;
         data.hw.battery_percent = Some(100);
-        shot("battery-full-plugged", &one("Battery"), &data, &s, 0.68, false)?;
+        shot(
+            "battery-full-plugged",
+            &one("Battery"),
+            &data,
+            &s,
+            0.68,
+            false,
+        )?;
         data.hw = hw0.clone();
         data.hw.battery_percent = Some(34);
         data.hw.energy_saver_active = true;
@@ -1281,13 +1380,43 @@ fn render_state(
 /// Widget ids reviewed in each design phase (see the phased widget revamp).
 pub fn phase_widgets(phase: u32) -> &'static [&'static str] {
     match phase {
-        1 => &["Microphone", "Weather", "NetSpeed", "SystemStats", "BluetoothBattery"],
-        2 => &["WorldClocks", "Calendar", "DayProgress", "SunriseSunset", "Focus"],
+        1 => &[
+            "Microphone",
+            "Weather",
+            "NetSpeed",
+            "SystemStats",
+            "BluetoothBattery",
+        ],
+        2 => &[
+            "WorldClocks",
+            "Calendar",
+            "DayProgress",
+            "SunriseSunset",
+            "Focus",
+        ],
         3 => &["Stopwatch", "Countdown", "Todos", "Notes", "ScreenTime"],
-        4 => &["QuickSettings", "NightLight", "DoNotDisturb", "Brightness", "KeyboardLayout"],
+        4 => &[
+            "QuickSettings",
+            "NightLight",
+            "DoNotDisturb",
+            "Brightness",
+            "KeyboardLayout",
+        ],
         5 => &["TopCpu", "TopRam", "Storage", "UsbEject", "PowerMenu"],
-        6 => &["VirtualDesktops", "ActiveWindow", "RecentFiles", "ClipboardQuick", "Notifications"],
-        7 => &["Screenshot", "ColorPicker", "PowerToys", "OnScreenKeyboard", "CustomScript"],
+        6 => &[
+            "VirtualDesktops",
+            "ActiveWindow",
+            "RecentFiles",
+            "ClipboardQuick",
+            "Notifications",
+        ],
+        7 => &[
+            "Screenshot",
+            "ColorPicker",
+            "PowerToys",
+            "OnScreenKeyboard",
+            "CustomScript",
+        ],
         8 => &["Crypto", "Currency", "GitHubActivity", "AiLimits"],
         9 => &[
             "AiUsageClaude",
@@ -1340,7 +1469,9 @@ pub fn export_widget_phase(out_dir: &Path, phase: u32) -> Result<usize, String> 
         shot("00-strip", ids, &data, &s, &none)?;
         if phase == 1 {
             shot("mic-live", &["Microphone"], &data, &s, &none)?;
-            shot("mic-muted", &["Microphone"], &data, &s, &|c| c.mic_muted = true)?;
+            shot("mic-muted", &["Microphone"], &data, &s, &|c| {
+                c.mic_muted = true
+            })?;
 
             shot("weather-cloudy", &["Weather"], &data, &s, &none)?;
             let w0 = data.weather.clone();
@@ -1355,7 +1486,9 @@ pub fn export_widget_phase(out_dir: &Path, phase: u32) -> Result<usize, String> 
             data.weather.precip_chance_now = Some(0);
             shot("weather-clear-cold", &["Weather"], &data, &s, &none)?;
             data.weather = w0;
-            shot("weather-nodata", &["Weather"], &data, &s, &|c| c.weather = None)?;
+            shot("weather-nodata", &["Weather"], &data, &s, &|c| {
+                c.weather = None
+            })?;
 
             shot("net-busy", &["NetSpeed"], &data, &s, &none)?;
             let hw0 = data.hw.clone();
@@ -1499,7 +1632,10 @@ pub fn export_widget_phase(out_dir: &Path, phase: u32) -> Result<usize, String> 
             shot("screen-day", &["ScreenTime"], &data, &s, &none)?;
             let tmp = std::env::temp_dir().join("bt_phase3_empty_st.json");
             let _ = std::fs::remove_file(&tmp);
-            let st0 = std::mem::replace(&mut data.screen_time, ScreenTimeTracker::load_from(tmp.clone()));
+            let st0 = std::mem::replace(
+                &mut data.screen_time,
+                ScreenTimeTracker::load_from(tmp.clone()),
+            );
             let _ = std::fs::remove_file(&tmp);
             shot("screen-empty", &["ScreenTime"], &data, &s, &none)?;
             data.screen_time = st0;
@@ -1508,18 +1644,28 @@ pub fn export_widget_phase(out_dir: &Path, phase: u32) -> Result<usize, String> 
             let mut son = s.clone();
             son.focus_mode_enabled = true;
             shot("qs-default", &["QuickSettings"], &data, &s, &none)?;
-            shot("qs-night-dnd", &["QuickSettings"], &data, &son, &|c| c.night_light_on = true)?;
-            shot("qs-muted", &["QuickSettings"], &data, &s, &|c| c.master_muted = true)?;
+            shot("qs-night-dnd", &["QuickSettings"], &data, &son, &|c| {
+                c.night_light_on = true
+            })?;
+            shot("qs-muted", &["QuickSettings"], &data, &s, &|c| {
+                c.master_muted = true
+            })?;
 
             shot("night-off", &["NightLight"], &data, &s, &none)?;
-            shot("night-on", &["NightLight"], &data, &s, &|c| c.night_light_on = true)?;
+            shot("night-on", &["NightLight"], &data, &s, &|c| {
+                c.night_light_on = true
+            })?;
 
             shot("dnd-off", &["DoNotDisturb"], &data, &s, &none)?;
             shot("dnd-on", &["DoNotDisturb"], &data, &son, &none)?;
 
             shot("bright-78", &["Brightness"], &data, &s, &none)?;
-            shot("bright-15", &["Brightness"], &data, &s, &|c| c.brightness_pct = 15)?;
-            shot("bright-100", &["Brightness"], &data, &s, &|c| c.brightness_pct = 100)?;
+            shot("bright-15", &["Brightness"], &data, &s, &|c| {
+                c.brightness_pct = 15
+            })?;
+            shot("bright-100", &["Brightness"], &data, &s, &|c| {
+                c.brightness_pct = 100
+            })?;
 
             shot("kbd-tur", &["KeyboardLayout"], &data, &s, &none)?;
             let hw0 = data.hw.clone();
@@ -1589,7 +1735,8 @@ pub fn export_widget_phase(out_dir: &Path, phase: u32) -> Result<usize, String> 
 
             shot("aw-code", &["ActiveWindow"], &data, &s, &|c| {
                 c.active_window_app = "Code";
-                c.active_window_title = "widget_gallery_export.rs — bettertaskbar — Visual Studio Code";
+                c.active_window_title =
+                    "widget_gallery_export.rs — bettertaskbar — Visual Studio Code";
             })?;
             shot("aw-desktop", &["ActiveWindow"], &data, &s, &|c| {
                 c.active_window_app = "";
@@ -1601,7 +1748,9 @@ pub fn export_widget_phase(out_dir: &Path, phase: u32) -> Result<usize, String> 
             shot("clip-text", &["ClipboardQuick"], &data, &s, &|c| {
                 c.clipboard_preview = "cargo test --test widgets_tests";
             })?;
-            shot("clip-empty", &["ClipboardQuick"], &data, &s, &|c| c.clipboard_preview = "")?;
+            shot("clip-empty", &["ClipboardQuick"], &data, &s, &|c| {
+                c.clipboard_preview = ""
+            })?;
 
             shot("notif", &["Notifications"], &data, &s, &none)?;
             let mut son = s.clone();
@@ -1610,8 +1759,12 @@ pub fn export_widget_phase(out_dir: &Path, phase: u32) -> Result<usize, String> 
         }
         if phase == 7 {
             shot("snip", &["Screenshot"], &data, &s, &none)?;
-            shot("color-copied", &["ColorPicker"], &data, &s, &|c| c.clipboard_preview = "#1D6B57")?;
-            shot("color-none", &["ColorPicker"], &data, &s, &|c| c.clipboard_preview = "hello")?;
+            shot("color-copied", &["ColorPicker"], &data, &s, &|c| {
+                c.clipboard_preview = "#1D6B57"
+            })?;
+            shot("color-none", &["ColorPicker"], &data, &s, &|c| {
+                c.clipboard_preview = "hello"
+            })?;
             shot("powertoys", &["PowerToys"], &data, &s, &none)?;
             shot("osk", &["OnScreenKeyboard"], &data, &s, &none)?;
 
@@ -1749,7 +1902,11 @@ pub fn export_top_bar_widgets(out_dir: &Path) -> Result<usize, String> {
     let mut n = 0usize;
     for (theme_name, app_theme, bg) in [
         ("dark", AppTheme::Dark, image::Rgba([38u8, 46, 58, 255])),
-        ("light", AppTheme::Light, image::Rgba([200u8, 210, 222, 255])),
+        (
+            "light",
+            AppTheme::Light,
+            image::Rgba([200u8, 210, 222, 255]),
+        ),
     ] {
         let tokens = ThemeManager::load_tokens(app_theme, None);
         let mut s = AppSettings {
@@ -1762,28 +1919,50 @@ pub fn export_top_bar_widgets(out_dir: &Path) -> Result<usize, String> {
         ctx.active_window_app = "Code";
         ctx.active_window_title = "paint.rs — BBTaskbar";
         let dir = out_dir.join(theme_name);
-        let save = |img: image::RgbaImage, name: &str, crop_from: Option<f32>| -> Result<(), String> {
-            let x0 = crop_from.map_or(0, |f| (f * scale) as u32).min(img.width().saturating_sub(1));
-            let img = image::imageops::crop_imm(&img, x0, 0, img.width() - x0, img.height()).to_image();
-            let mut canvas = image::RgbaImage::from_pixel(img.width(), img.height(), bg);
-            image::imageops::overlay(&mut canvas, &img, 0, 0);
-            let _ = std::fs::create_dir_all(&dir);
-            canvas
-                .save(dir.join(format!("{name}.png")))
-                .map_err(|e| format!("PNG save: {e}"))
-        };
-        save(render_top_bar_image(&s, &tokens, &ctx, width, scale)?, "00-default", None)?;
+        let save =
+            |img: image::RgbaImage, name: &str, crop_from: Option<f32>| -> Result<(), String> {
+                let x0 = crop_from
+                    .map_or(0, |f| (f * scale) as u32)
+                    .min(img.width().saturating_sub(1));
+                let img = image::imageops::crop_imm(&img, x0, 0, img.width() - x0, img.height())
+                    .to_image();
+                let mut canvas = image::RgbaImage::from_pixel(img.width(), img.height(), bg);
+                image::imageops::overlay(&mut canvas, &img, 0, 0);
+                let _ = std::fs::create_dir_all(&dir);
+                canvas
+                    .save(dir.join(format!("{name}.png")))
+                    .map_err(|e| format!("PNG save: {e}"))
+            };
+        save(
+            render_top_bar_image(&s, &tokens, &ctx, width, scale)?,
+            "00-default",
+            None,
+        )?;
         n += 1;
         // Responsive: a crowded bar at shrinking widths (tight forms, then hidden widgets).
         let mut busy = s.clone();
         busy.top_bar.widgets = [
-            "Weather", "WorldClocks", "Media", "NetSpeed", "SystemStats", "TopCpu", "Battery",
-            "AiLimits", "AiUsageClaude", "VirtualDesktops", "KeyboardLayout", "Calendar", "Clock",
+            "Weather",
+            "WorldClocks",
+            "Media",
+            "NetSpeed",
+            "SystemStats",
+            "TopCpu",
+            "Battery",
+            "AiLimits",
+            "AiUsageClaude",
+            "VirtualDesktops",
+            "KeyboardLayout",
+            "Calendar",
+            "Clock",
         ]
         .iter()
         .map(|w| w.to_string())
         .collect();
-        let busy_ctx = WidgetDataContext { settings: &busy, ..ctx };
+        let busy_ctx = WidgetDataContext {
+            settings: &busy,
+            ..ctx
+        };
         for w in [1920.0f32, 1440.0, 1100.0, 820.0] {
             let img = render_top_bar_image(&busy, &tokens, &busy_ctx, w, scale)?;
             save(img, &format!("r-{}", w as u32), None)?;
@@ -1796,9 +1975,126 @@ pub fn export_top_bar_widgets(out_dir: &Path) -> Result<usize, String> {
             sc.top_bar.show_tray = false;
             sc.top_bar.show_quick_settings = false;
             sc.top_bar.show_search = false;
-            let ctx2 = WidgetDataContext { settings: &sc, ..ctx };
+            let ctx2 = WidgetDataContext {
+                settings: &sc,
+                ..ctx
+            };
             let img = render_top_bar_image(&sc, &tokens, &ctx2, width, scale)?;
-            save(img, &format!("{:02}-{}", i + 1, chunk.join("-")), Some(width * 0.4))?;
+            save(
+                img,
+                &format!("{:02}-{}", i + 1, chunk.join("-")),
+                Some(width * 0.4),
+            )?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// Design QA sheet for the dock itself: every edge, layout and size, the pure-white
+/// pack, a fixed narrow width that overflows, and the vertical docks, each composed
+/// over a backdrop. Read-only: touches no system state.
+pub fn export_dock_qa(out_dir: &Path) -> Result<usize, String> {
+    use crate::config::{DockEdge, DockLayout, DockSize, DockWidthMode};
+    use crate::ui::dock_window::render_dock_image;
+    let data = build_sample_data();
+    let outputs: HashMap<String, CustomScriptOutput> = HashMap::new();
+    let scale = 1.5f32;
+    let pins: Vec<String> = [
+        r"C:\Windows\explorer.exe",
+        r"C:\Windows\System32\notepad.exe",
+        r"C:\Windows\System32\cmd.exe",
+        r"C:\Windows\System32\mspaint.exe",
+        r"C:\Windows\regedit.exe",
+    ]
+    .iter()
+    .map(|p| p.to_string())
+    .collect();
+    let widgets: Vec<String> = [
+        "Media",
+        "Weather",
+        "SystemStats",
+        "NetSpeed",
+        "Battery",
+        "Audio",
+        "Clock",
+    ]
+    .iter()
+    .map(|w| w.to_string())
+    .collect();
+    let mut n = 0usize;
+    type Tweak = fn(&mut AppSettings);
+    let cases: Vec<(&str, Tweak)> = vec![
+        ("bottom-floating", |_| {}),
+        ("bottom-fullwidth", |s| s.layout = DockLayout::FullWidth),
+        ("bottom-split", |s| s.layout = DockLayout::Split),
+        ("bottom-large", |s| s.size = DockSize::Large),
+        ("bottom-medium", |s| s.size = DockSize::Medium),
+        ("bottom-narrow-pixels", |s| {
+            s.dock_width_mode = DockWidthMode::Pixels;
+            s.dock_width_pixels = 640;
+        }),
+        ("pure-white", |s| s.theme_pack = Some("pure-white".into())),
+        ("pure-white-fullwidth", |s| {
+            s.theme_pack = Some("pure-white".into());
+            s.layout = DockLayout::FullWidth;
+        }),
+        ("left-floating", |s| s.edge = DockEdge::Left),
+        ("left-fullwidth", |s| {
+            s.edge = DockEdge::Left;
+            s.layout = DockLayout::FullWidth;
+        }),
+        ("left-split", |s| {
+            s.edge = DockEdge::Left;
+            s.layout = DockLayout::Split;
+        }),
+        ("left-large", |s| {
+            s.edge = DockEdge::Left;
+            s.size = DockSize::Large;
+        }),
+        ("right-floating", |s| s.edge = DockEdge::Right),
+        ("right-fullwidth", |s| {
+            s.edge = DockEdge::Right;
+            s.layout = DockLayout::FullWidth;
+        }),
+        ("right-split", |s| {
+            s.edge = DockEdge::Right;
+            s.layout = DockLayout::Split;
+        }),
+        ("top-floating", |s| s.edge = DockEdge::Top),
+        ("left-fullwidth-topbar", |s| {
+            s.edge = DockEdge::Left;
+            s.layout = DockLayout::FullWidth;
+            s.top_bar.enabled = true;
+        }),
+    ];
+    for (theme_name, app_theme, bg) in [
+        ("dark", AppTheme::Dark, image::Rgba([52u8, 70, 92, 255])),
+        (
+            "light",
+            AppTheme::Light,
+            image::Rgba([170u8, 190, 210, 255]),
+        ),
+    ] {
+        for (name, tweak) in &cases {
+            let mut s = AppSettings {
+                language: "en-US".into(),
+                ..Default::default()
+            };
+            s.theme = app_theme;
+            s.pin_order = pins.clone();
+            s.widgets = widgets.clone();
+            tweak(&mut s);
+            let tokens = ThemeManager::load_tokens(app_theme, s.theme_pack.as_deref());
+            let ctx = sample_ctx(&data, &s, &outputs, 0.68, false);
+            let img = render_dock_image(&s, &tokens, &ctx, 1600.0, 900.0, scale)?;
+            let mut canvas = image::RgbaImage::from_pixel(img.width(), img.height(), bg);
+            image::imageops::overlay(&mut canvas, &img, 0, 0);
+            let dir = out_dir.join(theme_name);
+            let _ = std::fs::create_dir_all(&dir);
+            canvas
+                .save(dir.join(format!("{name}.png")))
+                .map_err(|e| format!("PNG save: {e}"))?;
             n += 1;
         }
     }

@@ -276,3 +276,35 @@ fn dock_overflow_clamping_and_dynamic_island_constant() {
     assert_eq!(DockMetrics::clamp_scroll(999.0, 1200.0, 600.0), 600.0);
     assert_eq!(DockMetrics::clamp_scroll(100.0, 400.0, 600.0), 0.0);
 }
+
+/// Fixes to built-in theme packs reach existing installs, but a pack the user
+/// edited is left alone.
+#[test]
+fn bundled_theme_packs_refresh_unless_edited() {
+    use bettertaskbar::theme::ThemeManager;
+    let root = std::env::temp_dir().join(format!("bbt-themes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    ThemeManager::install_bundled_themes_into(&root);
+    let pack = root.join("pure-white").join("widgets").join("pack.json");
+    let current = std::fs::read_to_string(&pack).unwrap();
+    assert!(current.contains("#1C0F172A"));
+
+    // An install from before the marker existed, holding the old bundled pack.
+    std::fs::remove_file(root.join("pure-white").join(".bundled")).unwrap();
+    std::fs::write(
+        &pack,
+        current
+            .replace("#1C0F172A", "#120F172A")
+            .replace("#2E0F172A", "#220F172A"),
+    )
+    .unwrap();
+    ThemeManager::install_bundled_themes_into(&root);
+    assert_eq!(std::fs::read_to_string(&pack).unwrap(), current);
+
+    // A user edit survives the next start.
+    let edited = current.replace("#1C0F172A", "#40FF0000");
+    std::fs::write(&pack, &edited).unwrap();
+    ThemeManager::install_bundled_themes_into(&root);
+    assert_eq!(std::fs::read_to_string(&pack).unwrap(), edited);
+    let _ = std::fs::remove_dir_all(&root);
+}

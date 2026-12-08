@@ -10,7 +10,12 @@ attribute vec2 a_pos;
 void main() { gl_Position = vec4(a_pos, 0.0, 1.0); }
 `;
 
-const FRAG = `
+// The wallpaper is drawn by its own small shader into a texture whenever it changes;
+// the glass pass then samples that texture. Inlining the procedural scene into every
+// glass tap made the D3D shader compiler (ANGLE, Chrome / Edge on Windows) take tens of
+// seconds on a first visit, freezing the page.
+// Keep backticks out of the shader sources: they live in template literals.
+const SCENE_FRAG = `
 precision highp float;
 
 uniform vec2  u_res;        // canvas size in device px
@@ -18,19 +23,6 @@ uniform float u_dpr;
 uniform float u_sunY;       // sun height (0 = top)
 uniform vec4  u_ridgeOff;   // per-ridge parallax offsets (height units)
 uniform float u_lakeOff;
-
-uniform float u_glassOn;
-uniform vec4  u_glass;      // x, y, w, h  (device px, origin top-left)
-uniform float u_radius;
-uniform float u_thick;
-uniform float u_refraction;
-uniform float u_dispersion;
-uniform float u_frost;
-uniform float u_specular;
-uniform float u_saturation;
-uniform vec4  u_tint;
-uniform float u_adapt;      // 0 off, 1 dark UI, 2 light UI
-uniform float u_adaptTarget;
 
 uniform float u_mode;       // 0 = procedural lake, 1 = pixel-art atlas
 uniform sampler2D u_atlas;  // 320 x (180 * 6) layer atlas
@@ -140,6 +132,39 @@ vec3 sceneLake(vec2 px) {
   return clamp(col, 0.0, 1.0);
 }
 
+
+void main() {
+  gl_FragColor = vec4(scene(vec2(gl_FragCoord.x, u_res.y - gl_FragCoord.y)), 1.0);
+}
+`;
+
+const GLASS_FRAG = `
+precision highp float;
+
+uniform vec2  u_res;        // canvas size in device px
+uniform float u_dpr;
+uniform sampler2D u_scene;  // the wallpaper, drawn once per change by SCENE_FRAG
+
+uniform float u_glassOn;
+uniform vec4  u_glass;      // x, y, w, h  (device px, origin top-left)
+uniform float u_radius;
+uniform float u_thick;
+uniform float u_refraction;
+uniform float u_dispersion;
+uniform float u_frost;
+uniform float u_specular;
+uniform float u_saturation;
+uniform vec4  u_tint;
+uniform float u_adapt;      // 0 off, 1 dark UI, 2 light UI
+uniform float u_adaptTarget;
+
+// The wallpaper at a device px (origin top-left), from the pre-rendered scene texture.
+vec3 scene(vec2 px) {
+  return texture2D(u_scene, vec2(px.x, u_res.y - px.y) / u_res).rgb;
+}
+
+const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+
 // 9-tap disc blur of the scene (the app pre-blurs the wallpaper band on the CPU).
 vec3 frostSample(vec2 px) {
   float r = 9.0 * u_dpr;
@@ -160,8 +185,6 @@ float sdRoundedBox(vec2 p, vec2 b, float r) {
   vec2 q = abs(p) - b + r;
   return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
 }
-
-const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 
 // Highlight every 0.5 device px from the edge (fitted to Apple Music's frames).
 float highlightAt(float d) {
@@ -184,7 +207,7 @@ float toneOf(float l, float mode) {
   return (80.0 + 168.0 * pow(l, 0.80)) / 255.0;
 }
 
-// Full tone only where the page would fight the glyphs; `target` elsewhere.
+// Full tone only where the page would fight the glyphs; "target" elsewhere.
 float toneStrength(float l, float mode, float target) {
   float risk = mode < 1.5 ? clamp(l, 0.0, 1.0) : 1.0 - clamp(l, 0.0, 1.0);
   return mix(clamp(target, 0.0, 1.0), 1.0, risk);
@@ -270,6 +293,7 @@ void main() {
 }
 `;
 
+
 export const PRESETS = {
   default: { refraction: 0.6, dispersion: 0.0, frost: 0.06, specular: 1.0 },
   clear: { refraction: 0.6, dispersion: 0.0, frost: 0.0, specular: 1.0 },
@@ -295,47 +319,85 @@ export class GlassScene {
     this.mode = 0;
     this.layerOff = [0, 0, 0, 0, 0, 0];
     this.textures = {};
+    this.atlas = null;
     this.dirty = true;
+    /** True once the shaders are compiled and linked; until then render() is a no-op. */
+    this.ready = false;
+    /** Called once when the shaders are ready (or with `false` if they failed). */
+    this.onready = null;
     this.ok = this.#init();
   }
 
+  // Compiles and links without waiting: with KHR_parallel_shader_compile the driver
+  // works in the background and #poll() picks the programs up when they are done.
   #init() {
     const gl = this.canvas.getContext("webgl", { antialias: false, alpha: false, premultipliedAlpha: false, powerPreference: "high-performance" });
     if (!gl) return false;
-    const sh = (type, src) => {
-      const s = gl.createShader(type);
-      gl.shaderSource(s, src);
-      gl.compileShader(s);
-      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
-        console.warn("glass shader:", gl.getShaderInfoLog(s));
-        return null;
+    this.gl = gl;
+    this.par = gl.getExtension("KHR_parallel_shader_compile");
+    const program = (frag) => {
+      const p = gl.createProgram();
+      for (const [type, src] of [[gl.VERTEX_SHADER, VERT], [gl.FRAGMENT_SHADER, frag]]) {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, src);
+        gl.compileShader(s);
+        gl.attachShader(p, s);
       }
-      return s;
+      gl.bindAttribLocation(p, 0, "a_pos");
+      gl.linkProgram(p);
+      return p;
     };
-    const vs = sh(gl.VERTEX_SHADER, VERT);
-    const fs = sh(gl.FRAGMENT_SHADER, FRAG);
-    if (!vs || !fs) return false;
-    const prog = gl.createProgram();
-    gl.attachShader(prog, vs);
-    gl.attachShader(prog, fs);
-    gl.linkProgram(prog);
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return false;
-    gl.useProgram(prog);
+    this.progScene = program(SCENE_FRAG);
+    this.progGlass = program(GLASS_FRAG);
+    this.canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); this.ok = false; this.ready = false; });
+    setTimeout(() => this.#poll(), 16);
+    return true;
+  }
+
+  #poll() {
+    const gl = this.gl;
+    if (!this.ok) return;
+    const progs = [this.progScene, this.progGlass];
+    if (this.par && !progs.every((p) => gl.getProgramParameter(p, this.par.COMPLETION_STATUS_KHR))) {
+      setTimeout(() => this.#poll(), 16);
+      return;
+    }
+    const linked = progs.every((p) => {
+      if (gl.getProgramParameter(p, gl.LINK_STATUS)) return true;
+      for (const s of gl.getAttachedShaders(p) || []) {
+        const log = gl.getShaderInfoLog(s);
+        if (log) console.warn("glass shader:", log);
+      }
+      return false;
+    });
+    if (!linked) {
+      this.ok = false;
+      this.onready?.(false);
+      return;
+    }
+    const uniforms = (p) => {
+      const u = {};
+      const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+      for (let i = 0; i < n; i++) {
+        const info = gl.getActiveUniform(p, i);
+        u[info.name] = gl.getUniformLocation(p, info.name);
+      }
+      return u;
+    };
+    this.uScene = uniforms(this.progScene);
+    this.uGlass = uniforms(this.progGlass);
     const buf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
-    const loc = gl.getAttribLocation(prog, "a_pos");
-    gl.enableVertexAttribArray(loc);
-    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-    this.gl = gl;
-    this.u = {};
-    const n = gl.getProgramParameter(prog, gl.ACTIVE_UNIFORMS);
-    for (let i = 0; i < n; i++) {
-      const info = gl.getActiveUniform(prog, i);
-      this.u[info.name] = gl.getUniformLocation(prog, info.name);
-    }
-    this.canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); this.ok = false; });
-    return true;
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    this.fbo = gl.createFramebuffer();
+    this.sceneTex = gl.createTexture();
+    this.sceneSize = "";
+    this.sceneKey = "";
+    this.ready = true;
+    this.dirty = true;
+    this.onready?.(true);
   }
 
   /** "lake" (procedural) or the URL of a 320x1080 pixel-art layer atlas. */
@@ -347,10 +409,8 @@ export class GlassScene {
       return Promise.resolve();
     }
     const use = (tex) => {
-      const gl = this.gl;
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.uniform1i(this.u.u_atlas, 0);
+      this.atlas = tex;
+      this.atlasUrl = url;
       this.mode = 1;
       this.dirty = true;
     };
@@ -359,7 +419,9 @@ export class GlassScene {
       const img = new Image();
       img.onload = () => {
         const gl = this.gl;
+        if (!this.ok || gl.isContextLost()) { resolve(); return; }
         const tex = gl.createTexture();
+        gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, tex);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
@@ -394,27 +456,74 @@ export class GlassScene {
     this.dpr = w / Math.max(r.width, 1);
   }
 
-  render() {
-    if (!this.ok || !this.dirty) return;
-    this.dirty = false;
-    const { gl, u, params: p } = this;
-    const dpr = this.dpr || 1;
-    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-    gl.uniform2f(u.u_res, this.canvas.width, this.canvas.height);
-    gl.uniform1f(u.u_dpr, dpr);
+  // Pass 1: the wallpaper into sceneTex (only when it changed).
+  #drawScene(W, H, dpr) {
+    const gl = this.gl;
+    const size = W + "x" + H;
+    if (size !== this.sceneSize) {
+      // Unit 1 only: unit 0 is the atlas sampler of the scene pass, and a program that
+      // can sample its own render target is a feedback loop (the draw is rejected).
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, this.sceneTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, W, H, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.sceneTex, 0);
+      this.sceneSize = size;
+      this.sceneKey = "";
+    }
+    const key = [size, this.mode, this.mode ? this.atlasUrl : "", this.sunY, this.lakeOff, ...this.ridgeOff,
+      ...this.layerOff, this.pan[0], this.pan[1], dpr].join(",");
+    if (key === this.sceneKey) return;
+    this.sceneKey = key;
+    const u = this.uScene;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
+    gl.useProgram(this.progScene);
+    gl.uniform2f(u.u_res, W, H);
     gl.uniform1f(u.u_sunY, this.sunY);
     gl.uniform4f(u.u_ridgeOff, ...this.ridgeOff);
     gl.uniform1f(u.u_lakeOff, this.lakeOff);
     gl.uniform1f(u.u_mode, this.mode);
     gl.uniform2f(u.u_pan, this.pan[0] * dpr, this.pan[1] * dpr);
-    if (this.mode > 0.5) {
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.atlas);
+    gl.uniform1i(u.u_atlas, 0);
+    if (this.mode > 0.5 && this.atlas) {
       // Integer pixel scale, bottom-aligned and centred: the meadow sits under the dock.
-      const W = this.canvas.width, H = this.canvas.height;
       const s = Math.max(1, Math.ceil(Math.max(W / 320, H / 180)));
       gl.uniform1f(u.u_artScale, s);
       gl.uniform2f(u.u_artOrigin, Math.round((W - 320 * s) / 2), H - 180 * s);
       gl.uniform1fv(u["u_layerOff[0]"], new Float32Array(this.layerOff));
     }
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  render() {
+    if (!this.ok || !this.ready || !this.dirty) return;
+    this.dirty = false;
+    const { gl, params: p } = this;
+    const dpr = this.dpr || 1;
+    const W = this.canvas.width, H = this.canvas.height;
+    gl.viewport(0, 0, W, H);
+    this.#drawScene(W, H, dpr);
+
+    // Pass 2: glass over the scene texture, onto the canvas.
+    const u = this.uGlass;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.useProgram(this.progGlass);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.sceneTex);
+    // Pixel art stays crisp through the lens (the scene was sampled per art pixel);
+    // the procedural lake is smooth, so it is filtered.
+    const filter = this.mode > 0.5 ? gl.NEAREST : gl.LINEAR;
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+    gl.uniform1i(u.u_scene, 1);
+    gl.uniform2f(u.u_res, W, H);
+    gl.uniform1f(u.u_dpr, dpr);
     const g = this.glass;
     gl.uniform1f(u.u_glassOn, g ? 1 : 0);
     if (g) {

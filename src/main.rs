@@ -128,6 +128,21 @@ fn main() {
         return;
     }
 
+    if let Some(idx) = args.iter().position(|a| a == "--export-dock-qa") {
+        attach_parent_console();
+        let out = args
+            .get(idx + 1)
+            .cloned()
+            .unwrap_or_else(|| "target/dock-qa".to_string());
+        match bettertaskbar::ui::widget_gallery_export::export_dock_qa(std::path::Path::new(&out)) {
+            Ok(n) => println!("EXPORT_DOCK_QA: ok -> {n} PNGs written to {out}"),
+            Err(e) => {
+                println!("EXPORT_DOCK_QA_ERROR: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if let Some(idx) = args.iter().position(|a| a == "--export-top-bar") {
         attach_parent_console();
         let out = args

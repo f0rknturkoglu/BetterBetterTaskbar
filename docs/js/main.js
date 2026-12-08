@@ -1,4 +1,4 @@
-import { GlassScene, PRESETS } from "./glass.js?v=22";
+import { GlassScene, PRESETS } from "./glass.js?v=27";
 import { ReplicaDock, THEMES, RADIUS, dockModel } from "./dock.js?v=13";
 import { Flyouts, HINTS } from "./flyouts.js?v=22";
 
@@ -51,7 +51,10 @@ const dockWrap = $("#dock-wrap");
 const dockEl = $("#dock-replica");
 const annot = $("#annot");
 const scene = new GlassScene(canvas, { maxDpr: 1.5 });
-if (!scene.ok) stage.classList.add("no-gl");
+// The static wallpaper shows until the shaders are compiled (in the background where
+// the browser supports it), so the page is usable at once even on a slow GPU driver.
+stage.classList.add("no-gl");
+scene.onready = (ok) => { if (ok) { stage.classList.remove("no-gl"); requestRender(); } };
 let theme = "light";
 let glassOn = true;
 let fit = 1;
@@ -173,8 +176,16 @@ function syncGlass() {
   if (step === STEPS.length - 1) drawAnnotations();
 }
 
+// Off-screen canvases skip their frames; they render once when scrolled back in.
+const onScreen = { stage: true, lab: false };
+const visIO = new IntersectionObserver((entries) => entries.forEach((en) => {
+  const key = en.target === canvas ? "stage" : "lab";
+  onScreen[key] = en.isIntersecting;
+  if (en.isIntersecting) (key === "stage" ? requestRender : requestLab)();
+}), { rootMargin: "200px 0px" });
+
 function requestRender() {
-  if (rafPending) return;
+  if (rafPending || !onScreen.stage) return;
   rafPending = true;
   requestAnimationFrame(() => { rafPending = false; scene.render(); });
 }
@@ -450,7 +461,11 @@ const VIEWS = {
   top: (t) => [`assets/screens/topbar-${t}.png`, `Top status bar · ${t} — app name on the left, the date centred, compact widgets on the right`],
 };
 const viewer = { view: "matrix", theme: "light", glass: "on" };
-for (const t of ["light", "dark"]) for (const f of Object.values(VIEWS)) for (const g of ["on", "off"]) preload(f(t, g)[0]);
+// The other captures are fetched once the page is idle, so they never compete with
+// the first paint but are ready before anyone clicks a toggle.
+(window.requestIdleCallback || ((f) => setTimeout(f, 1200)))(() => {
+  for (const t of ["light", "dark"]) for (const f of Object.values(VIEWS)) for (const g of ["on", "off"]) preload(f(t, g)[0]);
+});
 const viewerImg = $("#viewer-img");
 const viewerShot = $("#viewer-shot");
 function showView() {
@@ -488,7 +503,10 @@ showView();
 const labWrap = $("#lab-wrap");
 const labCanvas = $("#lab-canvas");
 const lab = new GlassScene(labCanvas, { maxDpr: 2 });
-if (!lab.ok) labWrap.classList.add("no-gl");
+labWrap.classList.add("no-gl");
+lab.onready = (ok) => { if (ok) { labWrap.classList.remove("no-gl"); requestLab(); } };
+visIO.observe(canvas);
+visIO.observe(labCanvas);
 lab.sunY = 0.47;
 lab.set({ ...PRESETS.default, adapt: 1, adaptTarget: 0.55, saturation: 1.12, tint: [1, 1, 1, 0.014] });
 const cap = { cx: 0.5, cy: 0.66 };
@@ -496,7 +514,7 @@ const labHandle = $("#lab-handle");
 let labGlassOn = true;
 let labPending = false;
 function requestLab() {
-  if (labPending) return;
+  if (labPending || !onScreen.lab) return;
   labPending = true;
   requestAnimationFrame(() => { labPending = false; lab.render(); });
 }

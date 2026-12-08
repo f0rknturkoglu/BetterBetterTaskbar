@@ -120,12 +120,33 @@ impl ThemeManager {
         let _ = fs::create_dir_all(themes_root);
         for theme in BUNDLED_THEMES {
             let dir = themes_root.join(theme.id);
+            let pack = dir.join("widgets/pack.json");
+            let marker = dir.join(BUNDLED_MARKER);
             if dir.join("theme.json").exists() {
+                // Refresh a bundled pack the user never edited, so fixes to the
+                // built-in themes reach existing installs. An edited pack is kept.
+                let on_disk = fs::read_to_string(&pack).unwrap_or_default();
+                let unedited = match fs::read_to_string(&marker) {
+                    Ok(h) => h.trim() == fnv1a_hex(&on_disk),
+                    Err(_) => {
+                        on_disk == theme.widget_pack_json
+                            || LEGACY_BUNDLED_PACKS.iter().any(|(id, old)| {
+                                *id == theme.id && normalize_eol(old) == normalize_eol(&on_disk)
+                            })
+                    }
+                };
+                if unedited && on_disk != theme.widget_pack_json {
+                    let _ = fs::write(&pack, theme.widget_pack_json);
+                }
+                if unedited {
+                    let _ = fs::write(&marker, fnv1a_hex(theme.widget_pack_json));
+                }
                 continue;
             }
             let _ = fs::create_dir_all(dir.join("widgets"));
             let _ = fs::write(dir.join("theme.json"), theme.theme_json);
-            let _ = fs::write(dir.join("widgets/pack.json"), theme.widget_pack_json);
+            let _ = fs::write(&pack, theme.widget_pack_json);
+            let _ = fs::write(&marker, fnv1a_hex(theme.widget_pack_json));
             if let Some(icon_json) = theme.icon_pack_json {
                 let _ = fs::create_dir_all(dir.join("icons"));
                 let _ = fs::write(dir.join("icons/pack.json"), icon_json);
@@ -475,4 +496,42 @@ pub fn strip_json_comments(input: &str) -> String {
         j += 1;
     }
     clean
+}
+
+/// Marker beside a bundled pack: hash of the `widgets/pack.json` we last wrote.
+const BUNDLED_MARKER: &str = ".bundled";
+
+/// Bundled `widgets/pack.json` contents from earlier releases, written before the
+/// marker existed; an install still holding one of these was never edited.
+const LEGACY_BUNDLED_PACKS: &[(&str, &str)] = &[(
+    "pure-white",
+    r##"{
+  "tokens": {
+    "WidgetAccent": "#FF2563EB",
+    "WidgetAccentSecondary": "#FF4F46E5",
+    "WidgetRadius": 10,
+    "DockRadius": 16,
+    "DockMaterial": { "stops": ["#FCFFFFFF", "#FFF4F5F7"], "direction": "vertical" },
+    "MenuMaterial": { "stops": ["#FCFFFFFF", "#FFF8FAFC"], "direction": "vertical" },
+    "WidgetCard": "#120F172A",
+    "WidgetCardHover": "#220F172A",
+    "BorderRim": "#300F172A",
+    "TextPrimary": "#FF0F172A",
+    "TextSecondary": "#FF475569"
+  }
+}"##,
+)];
+
+fn normalize_eol(s: &str) -> String {
+    s.replace("\r\n", "\n").trim().to_string()
+}
+
+/// Small stable hash (FNV-1a, 64-bit) of a pack file, line endings ignored.
+pub(crate) fn fnv1a_hex(s: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in normalize_eol(s).bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
 }

@@ -30,3 +30,15 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Test
         run: cargo test
+
+  site:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # A syntax error in one module (e.g. a backtick inside a shader's template
+      # literal) silently kills every script on the site, so parse them all.
+      - name: Site scripts parse
+        run: |
+          for f in docs/js/*.js; do
+            node --input-type=module --check < "$f" || { echo "::error file=$f::does not parse"; exit 1; }
+          done
