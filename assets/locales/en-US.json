@@ -581,5 +581,12 @@
   "SetTitle_top_bar_dbl_max": "Double-click empty space to maximize",
   "SetSub_top_bar_dbl_max": "Double-clicking empty top bar area maximizes or restores active window",
   "SetTitle_top_bar_wheel_action": "Top bar scroll wheel",
-  "SetSub_top_bar_wheel_action": "Scrolling on empty top bar adjusts volume, desktops or brightness"
+  "SetSub_top_bar_wheel_action": "Scrolling on empty top bar adjusts volume, desktops or brightness",
+  "AlignCenter": "Center",
+  "SetTitle_lg_refraction": "Liquid Glass Refraction",
+  "SetSub_lg_refraction": "How strongly the rim bends the wallpaper behind the bar",
+  "SetTitle_lg_dispersion": "Liquid Glass Dispersion",
+  "SetSub_lg_dispersion": "Prismatic colour fringes on the refracting rim",
+  "SetTitle_lg_frost": "Liquid Glass Frost",
+  "SetSub_lg_frost": "Crystal clear (0%) to frosted (100%)"
 }

@@ -5,7 +5,30 @@ All notable changes to BBTaskbar are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **macOS-style top bar.** A second bar along the top edge with its own **Top Bar** settings page:
+  - A system menu on the left (About This PC, System Settings, BetterTaskbar Settings, Force Quit); it can open the
+    Windows Start menu instead.
+  - The active app's icon and name, followed by **Window** (Minimize, Maximize/Restore, Center, Close) and **View**
+    (Task View, previous / next / new desktop, Always Awake) menus.
+  - Widgets go on the left, in the centre or on the right; clicking a widget in settings cycles Right → Center → Left →
+    Off. Clock position, Search, system tray and Quick Settings can each be turned off.
+  - Adaptive surface: light glass over the desktop, a crisp bar under a maximized window. Glass / Solid / Clear /
+    Liquid Glass material and its own opacity.
+  - Hides in fullscreen apps and slides in when the pointer rests at the top edge.
+  - The Dynamic Island can merge into the bar's centre like a MacBook notch.
+  - Pinned tray icons fold away behind a chevron; clickable pills show when Focus, Night Light or mic mute is on.
+  - Double-clicking empty space maximizes or restores the active window; the scroll wheel sets volume, switches
+    desktop or changes brightness.
+- Antigravity's own logo on its AI quota badge.
+
 ### Changed
+- Liquid Glass is clearer: frost 15 % → 6 %, the tint never darkens, and the tone is applied only where the wallpaper
+  would fight the text, so the refraction shows through. Settings you never touched move to the new tuning once.
+- Media, volume and tray flyouts open below the top bar when they are opened from it.
+- Turning on the top bar no longer removes the widgets and tray from the bottom dock unless you ask for it
+  (**Move bottom dock widgets to top bar**).
+- The settings sidebar is a little tighter so the new Top Bar page fits.
 - Every built-in widget had a design pass: clearer wording (no more "Snip", "#HEX", "6P", "DND"), full names
   instead of truncated ones, no duplicated status pills, and popover headers in one style.
 - The first-run lineup is Media, Audio, Battery and Clock.
@@ -20,6 +43,7 @@ All notable changes to BBTaskbar are documented here. The format follows
 - A paused Media widget waits 15 s (was 6 s) before it hides, so a short pause no longer resizes the dock.
 - The Light theme's charging bolt was invisible; "−4°" lost its minus sign; 12-hour clocks showed "01:17 PM".
 - A failing script widget kept its old progress bar.
+- The Liquid Glass sliders and the "Center" alignment were the last settings rows without a Turkish translation.
 
 ### Removed
 - The liquid glass no longer brightens where the mouse pointer is; moving the mouse over the bar no longer

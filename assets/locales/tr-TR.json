@@ -581,5 +581,12 @@
   "SetTitle_top_bar_dbl_max": "Boş alana çift tıklayınca büyüt",
   "SetSub_top_bar_dbl_max": "Üst barın boş alanına çift tıklamak etkin pencereyi büyütür veya geri alır",
   "SetTitle_top_bar_wheel_action": "Üst bar fare tekerleği",
-  "SetSub_top_bar_wheel_action": "Üst bar üzerinde kaydırma ile ses, sanal masaüstü veya parlaklık kontrolü"
+  "SetSub_top_bar_wheel_action": "Üst bar üzerinde kaydırma ile ses, sanal masaüstü veya parlaklık kontrolü",
+  "AlignCenter": "Orta",
+  "SetTitle_lg_refraction": "Sıvı Cam Kırılması",
+  "SetSub_lg_refraction": "Kenarın bar arkasındaki duvar kâğıdını ne kadar büktüğü",
+  "SetTitle_lg_dispersion": "Sıvı Cam Renk Dağılımı",
+  "SetSub_lg_dispersion": "Kıran kenarda prizmatik renk saçakları",
+  "SetTitle_lg_frost": "Sıvı Cam Buzlanma",
+  "SetSub_lg_frost": "Kristal berrak (%0) ile buzlu (%100) arası"
 }

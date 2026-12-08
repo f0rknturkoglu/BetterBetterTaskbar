@@ -115,8 +115,11 @@ The website's Liquid Glass lab runs a line-for-line WebGL port of the same shade
   saver, plus per-app `exe|*title glob*` rules with `#RRGGBBAA` tints or `:hide`.
 - **Real tray & jump lists** — bridges Explorer's notification area so app tray menus (Steam, Discord, VPN clients) just work;
   right-click any app for Pinned / Recent / Tasks jump lists read from Windows' own OLE stores.
-- **Dual bars & multi-monitor** — optional menu-bar style top status bar (foreground app name, centred date and
-  time, compact one-line widgets, quick settings, tray) with its own work-area reservation; dock on every monitor.
+- **Dual bars & multi-monitor** — an optional macOS-style top bar with its own work-area reservation; dock on every
+  monitor. The top bar has a system menu, the active app's icon and name with **Window** / **View** menus, widgets placed
+  left, centre or right, Search, Quick Settings and a foldable tray. It adapts its surface to what is behind it, hides in
+  fullscreen apps until you rest the pointer at the top edge, can merge the Dynamic Island as a notch, and turns
+  double-click and the scroll wheel into maximize, volume, desktop or brightness controls.
 - **Script widgets** — any PowerShell / CLI that prints JSON (or streams JSONL) becomes a widget, sandboxed in a Job Object.
   Templates in [`examples/widgets/`](examples/widgets/).
 - **Themes** — 12 built-in packs, icon packs, wallpaper-sampled accent colour, Solid / Glass / Clear / Liquid Glass surfaces.
@@ -130,7 +133,8 @@ The website's Liquid Glass lab runs a line-for-line WebGL port of the same shade
 - **Bottom dock / taskbar** is where nearly all the design work went. That is what the screenshots show.
 - **Left, right and top dock positions** work (AppBar reservation, auto-hide, magnification) but have had far less
   testing and design attention: expect rough edges in vertical layouts, flyout placement and widget sizing.
-- **The top status bar** is new; its menu-bar layout is designed, but it has seen much less daily use than the dock.
+- **The top bar** is new: menus, widget zones and fullscreen reveal are in, but it has seen much less daily use than the dock,
+  and the screenshot above still shows its earlier layout.
 
 ### Widgets are experimental
 
