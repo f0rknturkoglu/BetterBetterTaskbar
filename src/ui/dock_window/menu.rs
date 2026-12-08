@@ -239,12 +239,22 @@ unsafe fn append_dock_items(
                         cm,
                         cmds,
                         st.loc.get(d.label_key),
-                        &format!("widget_toggle:{}", d.id),
+                        &format!("{}:{}", widget_toggle_cmd(st), d.id),
                         on,
                     );
                 }
             }
         }
+    }
+}
+
+/// The top bar keeps its own widget list: its menus must add to and remove from
+/// that list, not the bottom dock's.
+fn widget_toggle_cmd(st: &DockState) -> &'static str {
+    if st.role == BarRole::TopStatusBar {
+        "tb_widget_toggle"
+    } else {
+        "widget_toggle"
     }
 }
 
@@ -1113,7 +1123,7 @@ pub(super) unsafe fn handle_right_click(hwnd: HWND, st: &mut DockState, px: f32,
                 menu,
                 &mut cmds,
                 "Remove widget",
-                &format!("widget_toggle:{wid}"),
+                &format!("{}:{wid}", widget_toggle_cmd(st)),
                 false,
             );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);

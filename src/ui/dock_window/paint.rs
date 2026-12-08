@@ -23,6 +23,8 @@ use windows::Win32::Graphics::Direct2D::{
 
 use super::*;
 
+mod top_widgets;
+
 /// Adaptive background/border alphas for the Top Status Bar: airy translucent on desktop,
 /// crisp high-contrast separation when a window is maximized behind it.
 pub fn adaptive_top_bar_alphas(
@@ -275,7 +277,10 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
     };
     let dc: Option<ID2D1DeviceContext> = rt.cast().ok();
     let sz_rt = rt.GetSize();
-    let overflow_h = !g.is_vertical && st.content_length > g.bar_rect.width - 20.0;
+    // The top bar fits itself (tight forms, hidden widgets); it never scrolls.
+    let overflow_h = !g.is_vertical
+        && st.role != BarRole::TopStatusBar
+        && st.content_length > g.bar_rect.width - 20.0;
     if overflow_h {
         rt.PushAxisAlignedClip(
             &d2d_rect(
@@ -334,6 +339,9 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
             {
                 continue;
             }
+        }
+        if st.top_hidden.contains(&slot.key) {
+            continue;
         }
         let bounce = st.bounce_y.get(&slot.key).copied().unwrap_or(0.0);
         let lift = if slot.scale > 1.01 {
@@ -6703,15 +6711,7 @@ fn widget_font_scale(size: DockSize) -> f32 {
 // ---------------------------------------------------------------- top status bar (compact)
 
 const C_PAD: f32 = 8.0;
-const C_LEAD: f32 = 14.0;
-const C_LEAD_GAP: f32 = 6.0;
 const C_PRIMARY: f32 = 12.0;
-const C_SECONDARY: f32 = 11.0;
-const C_COL_GAP: f32 = 10.0;
-
-fn compact_secondary(id: &str, secondary: &str) -> bool {
-    !secondary.is_empty() && secondary.chars().count() <= 22 && id != "Clock"
-}
 
 pub(super) fn compact_media_play_rect(r: RectF, viz_space: bool) -> RectF {
     let right_reserved = if viz_space { 26.0 } else { 0.0 };
@@ -6747,11 +6747,6 @@ pub(super) fn measure_widget_compact(
             + 6.0)
             .ceil();
     }
-    if tile.id == "NetSpeed" {
-        let pw = ctx.measure_text("↓ 000.0 MB/s", &font, C_PRIMARY, TextWeight::SemiBold);
-        let sw = ctx.measure_text("↑ 000.0 MB/s", &font, C_SECONDARY, TextWeight::Normal);
-        return (C_PAD * 2.0 + C_LEAD + C_LEAD_GAP + pw + 6.0 + sw).ceil();
-    }
     if tile.id == "Media" {
         let title_w = ctx
             .measure_text(&tile.primary, &font, C_PRIMARY, TextWeight::SemiBold)
@@ -6761,55 +6756,54 @@ pub(super) fn measure_widget_compact(
         let viz_w = if viz_active { 26.0 } else { 0.0 };
         return (C_PAD * 2.0 + art_w + title_w + ctrl_w + viz_w).ceil();
     }
-    let has_brand_lead = matches!(
+    let form = top_widgets::top_form(
+        &st.tokens,
+        &tile.id,
+        &tile.primary,
+        &tile.secondary,
+        tile.progress_frac,
+        glyph,
+        columns,
         visual,
-        WidgetVisual::AiQuota { .. } | WidgetVisual::Crypto { .. } | WidgetVisual::ColorPicker { .. }
-    ) || tile.id == "GitHubActivity";
-    let lead = if glyph.is_some() || tile.progress_frac.is_some() || has_brand_lead {
-        C_LEAD + C_LEAD_GAP
-    } else {
-        0.0
+        false,
+    );
+    top_widgets::measure_form(st, &form, false)
+}
+
+/// Width of a top-bar widget in its tight form (used when the bar runs out of
+/// room); `None` for slots that have no tighter form.
+pub(super) fn top_widget_tight_len(st: &mut DockState, kind: &SlotKind) -> Option<f32> {
+    let SlotKind::Widget {
+        id,
+        primary,
+        secondary,
+        progress,
+        glyph,
+        columns,
+        media_active,
+        visual,
+        ..
+    } = kind
+    else {
+        return None;
     };
-    let body = if !columns.is_empty() {
-        let mut w = 0.0;
-        for (i, c) in columns.iter().enumerate() {
-            if i > 0 {
-                w += C_COL_GAP;
-            }
-            w += ctx.measure_text(&c.label, &font, C_SECONDARY, TextWeight::SemiBold) + 4.0;
-            w += ctx
-                .measure_text(&c.value, &font, C_PRIMARY, TextWeight::SemiBold)
-                .max(ctx.measure_text(&c.template, &font, C_PRIMARY, TextWeight::SemiBold));
+    let font = st.tokens.interface_font.clone();
+    match id.as_str() {
+        "Clock" => Some(
+            (st.ctx
+                .measure_text(&digit_template(primary), &font, C_PRIMARY, TextWeight::SemiBold)
+                + C_PAD * 2.0
+                + 6.0)
+                .ceil(),
+        ),
+        "Media" => Some(C_PAD * 2.0 + 18.0 + if *media_active { 6.0 + 24.0 } else { 0.0 }),
+        _ => {
+            let form = top_widgets::top_form(
+                &st.tokens, id, primary, secondary, *progress, *glyph, columns, visual, true,
+            );
+            Some(top_widgets::measure_form(st, &form, true))
         }
-        w
-    } else {
-        let p = display_primary(&tile.id, &tile.primary, glyph.is_some() || has_brand_lead);
-        let mut w = ctx.measure_text(&digit_template(&p), &font, C_PRIMARY, TextWeight::SemiBold);
-        if p.ends_with('%') {
-            w = w.max(ctx.measure_text("100%", &font, C_PRIMARY, TextWeight::SemiBold));
-        }
-        if let WidgetVisual::Crypto {
-            has_data: true,
-            change_pct,
-            ..
-        } = visual
-        {
-            let delta = format!("{:+.1}%", change_pct);
-            w += 6.0 + ctx.measure_text(&delta, &font, C_SECONDARY, TextWeight::SemiBold);
-        } else if let WidgetVisual::VirtualDesktops { count, .. } = visual {
-            w += 6.0 + (*count).clamp(1, 6) as f32 * 6.0;
-        } else if compact_secondary(&tile.id, &tile.secondary) {
-            w += 6.0
-                + ctx.measure_text(
-                    &digit_template(&tile.secondary),
-                    &font,
-                    C_SECONDARY,
-                    TextWeight::Normal,
-                );
-        }
-        w
-    };
-    (C_PAD * 2.0 + lead + body.min(260.0)).ceil().max(30.0)
+    }
 }
 
 fn compact_clock_text(time: &str, date: &str) -> String {
@@ -6854,15 +6848,26 @@ unsafe fn paint_widget_compact(
     viz_active: bool,
     visual: &WidgetVisual,
 ) {
+    let tight = st.top_tight.contains(&format!("widget:{id}"));
+    if id != "Clock" && id != "Media" {
+        let form = top_widgets::top_form(
+            &st.tokens, id, primary, secondary, progress, glyph, columns, visual, tight,
+        );
+        top_widgets::paint_form(st, rt, r, hovered, &form, tight);
+        return;
+    }
     if hovered {
         fill_compact_hover(rt, st, r);
     }
     let font = st.tokens.interface_font.clone();
     let fg = st.tokens.text_primary;
-    let fg2 = st.tokens.text_secondary;
     let cy = r.y + r.height * 0.5;
     if id == "Clock" {
-        let text = compact_clock_text(primary, secondary);
+        let text = if tight {
+            primary.to_string()
+        } else {
+            compact_clock_text(primary, secondary)
+        };
         draw_text(
             &mut st.ctx,
             rt,
@@ -6948,6 +6953,7 @@ unsafe fn paint_widget_compact(
         }
         let text_left = art_rect.right() + 6.0;
         let mut text_right = r.right() - C_PAD;
+        let viz_active = viz_active && !tight;
         if viz_active {
             let viz_x = r.right() - C_PAD - 22.0;
             text_right = viz_x - 4.0;
@@ -6990,7 +6996,7 @@ unsafe fn paint_widget_compact(
                 gcol,
             );
         }
-        if text_right > text_left + 8.0 {
+        if !tight && text_right > text_left + 8.0 {
             draw_text(
                 &mut st.ctx,
                 rt,
@@ -7003,359 +7009,9 @@ unsafe fn paint_widget_compact(
                 fg,
             );
         }
-        return;
-    }
-
-    let mut x = r.x + C_PAD;
-    if let (WidgetVisual::SunriseSunset { is_daytime, .. }, Some(gk)) = (visual, glyph) {
-        let col = if *is_daytime {
-            st.tokens.warning
-        } else {
-            st.tokens.accent
-        };
-        draw_glyph(
-            &st.ctx.d2d_factory,
-            rt,
-            RectF::new(x, cy - C_LEAD * 0.5, C_LEAD, C_LEAD),
-            gk,
-            col,
-        );
-        x += C_LEAD + C_LEAD_GAP;
-    } else if let WidgetVisual::Battery {
-        pct,
-        charging,
-        energy_saver,
-        ..
-    } = visual
-    {
-        let col = battery_color(&st.tokens, *pct, *charging, *energy_saver);
-        draw_battery_gauge(
-            &st.ctx.d2d_factory,
-            rt,
-            RectF::new(x, cy - 5.5, 20.0, 11.0),
-            *pct,
-            *charging,
-            fg,
-            col,
-        );
-        x += 20.0 + C_LEAD_GAP;
-    } else if let WidgetVisual::AiLimits {
-        peak_pct, peak_code, ..
-    } = visual
-    {
-        let frac = (*peak_pct / 100.0).clamp(0.0, 1.0);
-        let col = load_color(&st.tokens, frac, id);
-        draw_ring_meter(
-            &st.ctx.d2d_factory,
-            rt,
-            x + C_LEAD * 0.5,
-            cy,
-            C_LEAD * 0.5 - 0.5,
-            1.8,
-            frac,
-            fg2.with_alpha(0.25),
-            col,
-        );
-        if let Some(code) = peak_code {
-            draw_ai_badge(st, rt, &font, code, x + C_LEAD * 0.5, cy, 8.0, 6.5, fg);
-        }
-        x += C_LEAD + C_LEAD_GAP;
-    } else if let WidgetVisual::AiQuota {
-        code,
-        brand,
-        configured,
-        ..
-    } = visual
-    {
-        let col = if *configured { *brand } else { fg2 };
-        draw_ai_badge(st, rt, &font, code, x + C_LEAD * 0.5, cy, 13.0, 8.5, col);
-        x += C_LEAD + C_LEAD_GAP;
-    } else if let WidgetVisual::Crypto { sym, .. } = visual {
-        let brand = crate::render::svg_icon::BrandIcon::for_crypto(sym);
-        draw_glyph_or_brand(
-            st,
-            rt,
-            RectF::new(x, cy - C_LEAD * 0.5, C_LEAD, C_LEAD),
-            glyph.unwrap_or(GlyphKind::Chart),
-            brand,
-            fg,
-        );
-        x += C_LEAD + C_LEAD_GAP;
-    } else if id == "GitHubActivity" {
-        draw_glyph_or_brand(
-            st,
-            rt,
-            RectF::new(x, cy - C_LEAD * 0.5, C_LEAD, C_LEAD),
-            GlyphKind::Globe,
-            Some(crate::render::svg_icon::BrandIcon::GitHub),
-            fg,
-        );
-        x += C_LEAD + C_LEAD_GAP;
-    } else if let WidgetVisual::ColorPicker { swatch, .. } = visual {
-        let dot_col = swatch.unwrap_or(st.tokens.accent);
-        if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(dot_col), None) {
-            rt.FillEllipse(
-                &D2D1_ELLIPSE {
-                    point: D2D_POINT_2F {
-                        x: x + C_LEAD * 0.5,
-                        y: cy,
-                    },
-                    radiusX: 5.5,
-                    radiusY: 5.5,
-                },
-                &br,
-            );
-        }
-        if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(fg2.with_alpha(0.45)), None) {
-            rt.DrawEllipse(
-                &D2D1_ELLIPSE {
-                    point: D2D_POINT_2F {
-                        x: x + C_LEAD * 0.5,
-                        y: cy,
-                    },
-                    radiusX: 5.5,
-                    radiusY: 5.5,
-                },
-                &br,
-                1.0,
-                None,
-            );
-        }
-        x += C_LEAD + C_LEAD_GAP;
-    } else {
-        match (progress, glyph) {
-            (Some(frac), _) => {
-                let col = match visual {
-                    WidgetVisual::Stopwatch {
-                        running,
-                        elapsed_sec,
-                        ..
-                    } => stopwatch_ring_color(&st.tokens, *running, *elapsed_sec),
-                    WidgetVisual::Countdown {
-                        running,
-                        finished,
-                        remaining_sec,
-                        total_sec,
-                        remaining_frac,
-                        ..
-                    } => countdown_ring_color(
-                        &st.tokens,
-                        *running,
-                        *finished,
-                        *remaining_sec,
-                        *total_sec,
-                        *remaining_frac,
-                    ),
-                    WidgetVisual::Brightness { .. } => st.tokens.warning,
-                    _ if id == "BluetoothBattery" => crate::widgets::wireless_ring_color(
-                        &st.tokens,
-                        (frac * 100.0).round() as u8,
-                        false,
-                    ),
-                    _ => load_color(&st.tokens, frac, id),
-                };
-                draw_ring_meter(
-                    &st.ctx.d2d_factory,
-                    rt,
-                    x + C_LEAD * 0.5,
-                    cy,
-                    C_LEAD * 0.5 - 1.0,
-                    1.8,
-                    frac,
-                    fg2.with_alpha(0.25),
-                    col,
-                );
-                x += C_LEAD + C_LEAD_GAP;
-            }
-            (None, Some(gk)) => {
-                let solo = columns.is_empty()
-                    && display_primary(id, primary, true).is_empty()
-                    && secondary.trim().is_empty();
-                let gx = if solo {
-                    r.x + (r.width - C_LEAD) * 0.5
-                } else {
-                    x
-                };
-                let gcol = match visual {
-                    WidgetVisual::UsbEject { count, .. } => {
-                        if *count > 0 {
-                            st.tokens.accent
-                        } else {
-                            fg2
-                        }
-                    }
-                    WidgetVisual::OnScreenKeyboard { open, .. } if *open => st.tokens.accent,
-                    WidgetVisual::Notifications { dnd_on, .. } if *dnd_on => st.tokens.warning,
-                    WidgetVisual::Microphone { muted, .. } => {
-                        if *muted {
-                            st.tokens.danger
-                        } else {
-                            st.tokens.success
-                        }
-                    }
-                    WidgetVisual::NightLight { enabled, .. } if *enabled => st.tokens.warning,
-                    WidgetVisual::DoNotDisturb { enabled, .. } if *enabled => st.tokens.accent,
-                    WidgetVisual::PowerToys { awake_on, .. } if *awake_on => st.tokens.success,
-                    _ if id == "Weather" => weather_tint(&st.tokens, gk),
-                    _ => fg,
-                };
-                draw_glyph(
-                    &st.ctx.d2d_factory,
-                    rt,
-                    RectF::new(gx, cy - C_LEAD * 0.5, C_LEAD, C_LEAD),
-                    gk,
-                    gcol,
-                );
-                x += C_LEAD + C_LEAD_GAP;
-            }
-            (None, None) => {}
-        }
-    }
-    let right = r.right() - C_PAD;
-    if !columns.is_empty() {
-        for (i, c) in columns.iter().enumerate() {
-            if i > 0 {
-                x += C_COL_GAP;
-            }
-            let lw = st
-                .ctx
-                .measure_text(&c.label, &font, C_SECONDARY, TextWeight::SemiBold);
-            draw_text(
-                &mut st.ctx,
-                rt,
-                &c.label,
-                RectF::new(x, r.y, lw + 1.0, r.height),
-                &font,
-                C_SECONDARY,
-                TextWeight::SemiBold,
-                TextAlign::Leading,
-                fg2,
-            );
-            x += lw + 4.0;
-            let vw = st
-                .ctx
-                .measure_text(&c.value, &font, C_PRIMARY, TextWeight::SemiBold)
-                .max(
-                    st.ctx
-                        .measure_text(&c.template, &font, C_PRIMARY, TextWeight::SemiBold),
-                );
-            let col = c
-                .frac
-                .map(|f| load_color(&st.tokens, f, id))
-                .filter(|_| c.frac.is_some_and(|f| f >= 0.85))
-                .unwrap_or(fg);
-            draw_text(
-                &mut st.ctx,
-                rt,
-                &c.value,
-                RectF::new(x, r.y, (vw + 1.0).min(right - x), r.height),
-                &font,
-                C_PRIMARY,
-                TextWeight::SemiBold,
-                TextAlign::Leading,
-                col,
-            );
-            x += vw;
-        }
-        return;
-    }
-
-    let has_brand_lead = matches!(
-        visual,
-        WidgetVisual::AiQuota { .. } | WidgetVisual::Crypto { .. } | WidgetVisual::ColorPicker { .. }
-    ) || id == "GitHubActivity";
-    let p = display_primary(id, primary, glyph.is_some() || has_brand_lead);
-    let mut pw = st
-        .ctx
-        .measure_text(&p, &font, C_PRIMARY, TextWeight::SemiBold);
-    if id == "NetSpeed" {
-        pw = pw.max(
-            st.ctx
-                .measure_text("↓ 000.0 MB/s", &font, C_PRIMARY, TextWeight::SemiBold),
-        );
-    }
-    if p.ends_with('%') {
-        pw = pw.max(
-            st.ctx
-                .measure_text("100%", &font, C_PRIMARY, TextWeight::SemiBold),
-        );
-    }
-    draw_text(
-        &mut st.ctx,
-        rt,
-        &p,
-        RectF::new(x, r.y, (pw + 1.0).min(right - x), r.height),
-        &font,
-        C_PRIMARY,
-        TextWeight::SemiBold,
-        TextAlign::Leading,
-        fg,
-    );
-    x += pw + 6.0;
-    if let WidgetVisual::Crypto {
-        has_data: true,
-        change_pct,
-        ..
-    } = visual
-    {
-        if x < right {
-            let delta = format!("{:+.1}%", change_pct);
-            let dcol = if *change_pct >= 0.0 {
-                st.tokens.success
-            } else {
-                st.tokens.danger
-            };
-            draw_text(
-                &mut st.ctx,
-                rt,
-                &delta,
-                RectF::new(x, r.y, right - x, r.height),
-                &font,
-                C_SECONDARY,
-                TextWeight::SemiBold,
-                TextAlign::Leading,
-                dcol,
-            );
-        }
-    } else if let WidgetVisual::VirtualDesktops { index, count, .. } = visual {
-        let n = (*count).clamp(1, 6);
-        for di in 1..=n {
-            if x + 4.0 > right {
-                break;
-            }
-            let active = di == *index;
-            let rad = if active { 2.4 } else { 1.8 };
-            let dcol = if active {
-                st.tokens.accent
-            } else {
-                fg2.with_alpha(0.45)
-            };
-            if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(dcol), None) {
-                rt.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: D2D_POINT_2F { x: x + 2.5, y: cy },
-                        radiusX: rad,
-                        radiusY: rad,
-                    },
-                    &br,
-                );
-            }
-            x += 6.0;
-        }
-    } else if compact_secondary(id, secondary) && x < right {
-        draw_text(
-            &mut st.ctx,
-            rt,
-            secondary,
-            RectF::new(x, r.y, right - x, r.height),
-            &font,
-            C_SECONDARY,
-            TextWeight::Normal,
-            TextAlign::Leading,
-            fg2,
-        );
     }
 }
+
 
 /// Measures the width a widget slot needs so that no text gets cut.
 pub(super) fn measure_widget_width(

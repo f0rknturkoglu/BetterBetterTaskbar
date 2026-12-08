@@ -1149,3 +1149,17 @@ fn claude_transcript_tokens_count_each_message_once() {
     assert_eq!(t5, 300, "two messages x 150, cache reads excluded");
     assert_eq!(t7, 300);
 }
+
+/// Every built-in widget has a top-bar design that renders offscreen in both
+/// themes (the export draws the default bar plus all widgets, five per bar).
+#[test]
+fn top_bar_widget_designs_render_in_both_themes() {
+    let dir = std::env::temp_dir().join(format!("bbt-top-bar-{}", std::process::id()));
+    let n = bettertaskbar::ui::widget_gallery_export::export_top_bar_widgets(&dir)
+        .expect("top bar export");
+    let per_theme = 1 + 4 + bettertaskbar::widgets::WIDGET_CATALOG.len().div_ceil(5);
+    assert_eq!(n, per_theme * 2);
+    let img = image::open(dir.join("dark").join("00-default.png")).expect("default bar png");
+    assert!(img.width() > 2000 && img.height() > 40, "{}x{}", img.width(), img.height());
+    let _ = std::fs::remove_dir_all(&dir);
+}

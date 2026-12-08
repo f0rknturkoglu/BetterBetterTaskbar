@@ -1337,6 +1337,23 @@ impl AppController {
                     let _ = SettingsStore::save(&self.settings);
                     dirty = true;
                 }
+                DockAction::SetTopBarWidgetOrder(order) => {
+                    let list = &mut self.settings.top_bar.widgets;
+                    let mut queue = order.iter().filter(|w| list.contains(w)).cloned();
+                    let new_list: Vec<String> = list
+                        .iter()
+                        .map(|w| {
+                            if order.contains(w) {
+                                queue.next().unwrap_or_else(|| w.clone())
+                            } else {
+                                w.clone()
+                            }
+                        })
+                        .collect();
+                    *list = new_list;
+                    let _ = SettingsStore::save(&self.settings);
+                    dirty = true;
+                }
                 DockAction::SetDockScale { scale, commit } => {
                     self.settings.dock_scale = scale;
                     self.settings.validate();
@@ -2038,6 +2055,14 @@ impl AppController {
                     } else {
                         s.widget_sizes.insert(id.to_string(), size.to_string());
                     }
+                }
+            }
+            "tb_widget_toggle" => {
+                if s.top_bar.widgets.iter().any(|w| w == val) {
+                    s.top_bar.widgets.retain(|w| w != val);
+                    s.top_bar.widget_zones.remove(val);
+                } else if !val.is_empty() {
+                    s.top_bar.widgets.push(val.to_string());
                 }
             }
             "widget_toggle" => {

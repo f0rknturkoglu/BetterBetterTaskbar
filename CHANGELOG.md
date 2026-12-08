@@ -20,7 +20,20 @@ All notable changes to BBTaskbar are documented here. The format follows
   - Pinned tray icons fold away behind a chevron; clickable pills show when Focus, Night Light or mic mute is on.
   - Double-clicking empty space maximizes or restores the active window; the scroll wheel sets volume, switches
     desktop or changes brightness.
+  - Every widget has its own compact top-bar design instead of the dock tile squeezed onto one line: CPU / RAM /
+    GPU as labelled micro meters, upload over download for network speed, numbered desktops, an input-source badge,
+    battery gauges, logos with a percentage for AI quotas, and icon-only buttons for action widgets (no more
+    "Click to mute" hints in the bar).
+  - The top bar adapts to its width: when widgets do not fit, they switch to a tighter form (values without
+    captions, the current desktop only), the app title shortens, and only then are widgets left out, starting
+    furthest from the right edge. It never scrolls.
+- `--export-top-bar <dir>` renders the top bar and every widget's top-bar design to PNGs (dark and light) for design
+  review.
 - Antigravity's own logo on its AI quota badge.
+
+### Fixed (top bar)
+- Adding or removing a widget from the top bar's right-click menu changed the bottom dock instead; dragging top bar
+  widgets reordered the dock's list.
 
 ### Changed
 - Liquid Glass is clearer: frost 15 % → 6 %, the tint never darkens, and the tone is applied only where the wallpaper

@@ -31,6 +31,9 @@ Hızlı komutlar:
 - [ ] **Bölge değiştirme:** Ayarlar → Top Bar → widget listesinde bir widget'a tıkla → sırayla Sağ → Orta → Sol → Kapalı. Üst bar her tıklamada anında güncellenir.
 - [ ] **Kalıcılık:** Yerleşimi değiştir, uygulamayı `--restart` ile yeniden başlat → yerleşim aynı kalır.
 - [ ] **Saat konumu:** "Top bar clock position" → Center → saat ortaya geçer; Right → sağa döner.
+- [ ] **Widget tasarımları:** Üst bara Sistem, Ağ hızı, Sanal masaüstleri, Klavye dili, Pil ve bir AI widget'ı ekle → canlı veride değerler değişirken bar titremez, yazılar kesilmez. Mikrofon, Bildirimler, Ekran görüntüsü gibi düğmeler sadece ikon olarak görünür ve tıklanınca eskisi gibi çalışır.
+- [ ] **Sağ tıkla widget ekleme:** Üst bara sağ tık → Widgets → bir widget seç → üst bara eklenir (alttaki dock değişmez). Widget'a sağ tık → "Remove widget" → üst bardan kalkar.
+- [ ] **Çok widget:** Üst bara 12+ widget ekle → bar kaymaz; sığmayınca widget'lar sadeleşir, en sonda soldakiler gizlenir. Saat hiç kesilmez.
 - [ ] **Aç/kapa ayarları:** Arama, tray, Hızlı Ayarlar ve uygulama ikonu ayarları tek tek kapatılınca o öğe kaybolur, kalanlar boşluk bırakmadan yerleşir.
 
 ### Yüzey ve tam ekran

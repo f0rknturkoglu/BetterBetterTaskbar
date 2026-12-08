@@ -128,6 +128,23 @@ fn main() {
         return;
     }
 
+    if let Some(idx) = args.iter().position(|a| a == "--export-top-bar") {
+        attach_parent_console();
+        let out = args
+            .get(idx + 1)
+            .cloned()
+            .unwrap_or_else(|| "target/top-bar".to_string());
+        match bettertaskbar::ui::widget_gallery_export::export_top_bar_widgets(
+            std::path::Path::new(&out),
+        ) {
+            Ok(n) => println!("EXPORT_TOP_BAR: ok -> {n} PNGs written to {out}"),
+            Err(e) => {
+                println!("EXPORT_TOP_BAR_ERROR: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if let Some(idx) = args.iter().position(|a| a == "--export-widget-phase") {
         attach_parent_console();
         let phase: u32 = args.get(idx + 1).and_then(|v| v.parse().ok()).unwrap_or(1);

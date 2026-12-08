@@ -1736,3 +1736,71 @@ pub fn export_widget_phase(out_dir: &Path, phase: u32) -> Result<usize, String> 
     }
     Ok(n)
 }
+
+/// Design QA sheet for the top bar: the default bar plus every built-in widget in
+/// its compact top-bar form (a few per bar, cropped to the widget area), dark and
+/// light, over a mid-tone backdrop. Read-only: touches no system state.
+pub fn export_top_bar_widgets(out_dir: &Path) -> Result<usize, String> {
+    use crate::ui::dock_window::render_top_bar_image;
+    let data = build_sample_data();
+    let outputs: HashMap<String, CustomScriptOutput> = HashMap::new();
+    let scale = 2.0f32;
+    let width = 1500.0f32;
+    let mut n = 0usize;
+    for (theme_name, app_theme, bg) in [
+        ("dark", AppTheme::Dark, image::Rgba([38u8, 46, 58, 255])),
+        ("light", AppTheme::Light, image::Rgba([200u8, 210, 222, 255])),
+    ] {
+        let tokens = ThemeManager::load_tokens(app_theme, None);
+        let mut s = AppSettings {
+            language: "en-US".into(),
+            ..Default::default()
+        };
+        s.theme = app_theme;
+        s.top_bar.enabled = true;
+        let mut ctx = sample_ctx(&data, &s, &outputs, 0.68, false);
+        ctx.active_window_app = "Code";
+        ctx.active_window_title = "paint.rs — BBTaskbar";
+        let dir = out_dir.join(theme_name);
+        let save = |img: image::RgbaImage, name: &str, crop_from: Option<f32>| -> Result<(), String> {
+            let x0 = crop_from.map_or(0, |f| (f * scale) as u32).min(img.width().saturating_sub(1));
+            let img = image::imageops::crop_imm(&img, x0, 0, img.width() - x0, img.height()).to_image();
+            let mut canvas = image::RgbaImage::from_pixel(img.width(), img.height(), bg);
+            image::imageops::overlay(&mut canvas, &img, 0, 0);
+            let _ = std::fs::create_dir_all(&dir);
+            canvas
+                .save(dir.join(format!("{name}.png")))
+                .map_err(|e| format!("PNG save: {e}"))
+        };
+        save(render_top_bar_image(&s, &tokens, &ctx, width, scale)?, "00-default", None)?;
+        n += 1;
+        // Responsive: a crowded bar at shrinking widths (tight forms, then hidden widgets).
+        let mut busy = s.clone();
+        busy.top_bar.widgets = [
+            "Weather", "WorldClocks", "Media", "NetSpeed", "SystemStats", "TopCpu", "Battery",
+            "AiLimits", "AiUsageClaude", "VirtualDesktops", "KeyboardLayout", "Calendar", "Clock",
+        ]
+        .iter()
+        .map(|w| w.to_string())
+        .collect();
+        let busy_ctx = WidgetDataContext { settings: &busy, ..ctx };
+        for w in [1920.0f32, 1440.0, 1100.0, 820.0] {
+            let img = render_top_bar_image(&busy, &tokens, &busy_ctx, w, scale)?;
+            save(img, &format!("r-{}", w as u32), None)?;
+            n += 1;
+        }
+        let ids: Vec<&str> = WIDGET_CATALOG.iter().map(|d| d.id).collect();
+        for (i, chunk) in ids.chunks(5).enumerate() {
+            let mut sc = s.clone();
+            sc.top_bar.widgets = chunk.iter().map(|w| w.to_string()).collect();
+            sc.top_bar.show_tray = false;
+            sc.top_bar.show_quick_settings = false;
+            sc.top_bar.show_search = false;
+            let ctx2 = WidgetDataContext { settings: &sc, ..ctx };
+            let img = render_top_bar_image(&sc, &tokens, &ctx2, width, scale)?;
+            save(img, &format!("{:02}-{}", i + 1, chunk.join("-")), Some(width * 0.4))?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}

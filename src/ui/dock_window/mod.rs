@@ -199,6 +199,7 @@ pub enum DockAction {
     SetAppOrder(Vec<String>),
     /// New order of the widgets shown on this dock (widget ids).
     SetWidgetOrder(Vec<String>),
+    SetTopBarWidgetOrder(Vec<String>),
     /// Dock size from dragging the app/widget divider; `commit` on mouse release.
     SetDockScale {
         scale: f64,
@@ -641,6 +642,10 @@ pub(super) struct DockState {
     pub(super) active_app: Option<TopBarActiveApp>,
     /// Bartender / Ice style collapsible tray expansion state on TopStatusBar.
     pub(super) top_tray_expanded: bool,
+    /// Top bar slots drawn in their tight form because the bar ran out of room.
+    pub(super) top_tight: std::collections::HashSet<String>,
+    /// Top bar slots left out entirely because even tight forms did not fit.
+    pub(super) top_hidden: std::collections::HashSet<String>,
     /// Optional opt-in D3D11/HLSL Refractive Liquid Glass engine (None unless LiquidGlass is selected).
     pub(super) liquid_glass: Option<crate::render::liquid_glass::LiquidGlassEngine>,
     /// A real window sits behind the bar, so the wallpaper-based refraction would be
@@ -942,6 +947,8 @@ impl DockWindow {
             active_window_title: String::new(),
             active_app: None,
             top_tray_expanded: false,
+            top_tight: Default::default(),
+            top_hidden: Default::default(),
             liquid_glass: None,
             liquid_glass_occluded: false,
             liquid_glass_cache: Vec::new(),
@@ -2925,7 +2932,12 @@ fn commit_drag(st: &mut DockState) {
                 .iter()
                 .filter_map(|s| s.key.strip_prefix("widget:").map(|w| w.to_string()))
                 .collect();
-            let _ = st.action_tx.send(DockAction::SetWidgetOrder(order));
+            let action = if st.role == BarRole::TopStatusBar {
+                DockAction::SetTopBarWidgetOrder(order)
+            } else {
+                DockAction::SetWidgetOrder(order)
+            };
+            let _ = st.action_tx.send(action);
         }
     }
     // Keep showing the new order until the saved settings come back around.
@@ -2990,7 +3002,9 @@ pub(super) fn layout_slots(st: &mut DockState) {
     let bar_local_x = g.bar_rect.x - g.window_rect.x;
     let bar_local_y = g.bar_rect.y - g.window_rect.y;
     let is_vert = g.is_vertical;
-    let overflow_h = !is_vert && st.content_length > (g.bar_rect.width - 20.0);
+    let overflow_h = !is_vert
+        && st.role != BarRole::TopStatusBar
+        && st.content_length > (g.bar_rect.width - 20.0);
     let pad = if overflow_h { 24.0f32 } else { 10.0f32 };
     let gap = 4.0f32;
 
@@ -3086,8 +3100,13 @@ pub(super) fn layout_slots(st: &mut DockState) {
     }
 }
 
-/// Menu-bar layout for the top status bar: Start + app title on the left, the clock
-/// centred, everything else packed to the right edge.
+/// Menu-bar layout for the top status bar: Start + app title + menus on the left,
+/// centre-zone widgets in the middle, everything else packed to the right edge.
+///
+/// Responsive: when everything does not fit, widgets switch to their tight form
+/// one by one (biggest saving first), then the app title shortens, then widgets
+/// are left out, starting with the ones furthest from the right edge, as in a
+/// macOS menu bar.
 fn layout_top_bar_zones(st: &mut DockState, bar_x: f32, bar_y: f32) {
     let g = st.geometry.clone();
     let inset = 3.0;
@@ -3095,58 +3114,126 @@ fn layout_top_bar_zones(st: &mut DockState, bar_x: f32, bar_y: f32) {
     let y = bar_y + inset;
     let pad = 8.0;
     let gap = 2.0;
-    let is_left = |k: &SlotKind| match k {
-        SlotKind::Start | SlotKind::AppTitle { .. } | SlotKind::TopBarMenu { .. } => true,
-        SlotKind::Widget { id, .. } => {
-            st.settings.top_bar.effective_zone(id) == TopBarZone::Left
-        }
-        _ => false,
-    };
-    let is_center = |k: &SlotKind| {
-        matches!(k, SlotKind::Widget { id, .. } if st.settings.top_bar.effective_zone(id) == TopBarZone::Center)
-    };
+    let zones: Vec<TopBarZone> = st
+        .slots
+        .iter()
+        .map(|s| match &s.kind {
+            SlotKind::Start | SlotKind::AppTitle { .. } | SlotKind::TopBarMenu { .. } => {
+                TopBarZone::Left
+            }
+            SlotKind::Widget { id, .. } => st.settings.top_bar.effective_zone(id),
+            _ => TopBarZone::Right,
+        })
+        .collect();
+    let mut widths: Vec<f32> = st
+        .slots
+        .iter()
+        .map(|s| match s.kind {
+            SlotKind::Start => h + 6.0,
+            SlotKind::Search | SlotKind::Tray | SlotKind::ShowDesktop => h,
+            _ => s.base_len,
+        })
+        .collect();
+    let mut hidden = vec![false; st.slots.len()];
+    let available = g.bar_rect.width - pad * 2.0;
+    let fits = |widths: &[f32], hidden: &[bool]| top_bar_needed(&zones, widths, hidden, gap) <= available;
 
+    let mut tight = std::collections::HashSet::new();
+    if !fits(&widths, &hidden) {
+        // 1. Tight forms, biggest saving first.
+        let kinds: Vec<SlotKind> = st.slots.iter().map(|s| s.kind.clone()).collect();
+        let mut savings: Vec<(usize, f32)> = Vec::new();
+        for (i, k) in kinds.iter().enumerate() {
+            if let Some(tw) = paint::top_widget_tight_len(st, k) {
+                if tw + 0.5 < widths[i] {
+                    savings.push((i, tw));
+                }
+            }
+        }
+        savings.sort_by(|a, b| {
+            (widths[b.0] - b.1)
+                .partial_cmp(&(widths[a.0] - a.1))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        for (i, tw) in savings {
+            if fits(&widths, &hidden) {
+                break;
+            }
+            widths[i] = tw;
+            tight.insert(st.slots[i].key.clone());
+        }
+        // 2. Shorter app title.
+        let over = top_bar_needed(&zones, &widths, &hidden, gap) - available;
+        if over > 0.0 {
+            if let Some(i) = st
+                .slots
+                .iter()
+                .position(|s| matches!(s.kind, SlotKind::AppTitle { .. }))
+            {
+                let min_w = 72.0f32.min(widths[i]);
+                widths[i] = (widths[i] - over).max(min_w);
+            }
+        }
+        // 3. Leave widgets out: right zone from its left end, then centre, then left.
+        let mut order: Vec<usize> = Vec::new();
+        for zone in [TopBarZone::Right, TopBarZone::Center, TopBarZone::Left] {
+            for (i, s) in st.slots.iter().enumerate() {
+                if zones[i] == zone && matches!(s.kind, SlotKind::Widget { .. }) {
+                    order.push(i);
+                }
+            }
+        }
+        for i in order {
+            if fits(&widths, &hidden) {
+                break;
+            }
+            hidden[i] = true;
+        }
+    }
+    st.top_tight = tight;
+    st.top_hidden = st
+        .slots
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| hidden[*i])
+        .map(|(_, s)| s.key.clone())
+        .collect();
+
+    // Place.
     let mut x = bar_x + pad;
     let mut left_end = x;
-    for s in st.slots.iter_mut().filter(|s| is_left(&s.kind)) {
-        let w = match s.kind {
-            SlotKind::Start => h + 6.0,
-            _ => s.base_len,
-        };
+    for (i, s) in st.slots.iter_mut().enumerate() {
         s.scale = 1.0;
-        s.rect = RectF::new(x, y, w, h);
-        x += w + gap;
+        if hidden[i] {
+            s.rect = RectF::new(-10_000.0, y, 0.0, h);
+            continue;
+        }
+        if zones[i] != TopBarZone::Left {
+            continue;
+        }
+        s.rect = RectF::new(x, y, widths[i], h);
+        x += widths[i] + gap;
         left_end = x;
     }
 
     let mut rx = bar_x + g.bar_rect.width - pad;
     let mut right_start = rx;
-    for s in st
-        .slots
-        .iter_mut()
-        .rev()
-        .filter(|s| !is_left(&s.kind) && !is_center(&s.kind))
-    {
-        let w = match s.kind {
-            SlotKind::Search | SlotKind::Tray | SlotKind::ShowDesktop => h,
-            _ => s.base_len,
-        };
-        rx -= w;
-        s.scale = 1.0;
-        s.rect = RectF::new(rx, y, w, h);
+    for (i, s) in st.slots.iter_mut().enumerate().rev() {
+        if hidden[i] || zones[i] != TopBarZone::Right {
+            continue;
+        }
+        rx -= widths[i];
+        s.rect = RectF::new(rx, y, widths[i], h);
         rx -= gap;
         right_start = rx;
     }
 
-    let center_count = st.slots.iter().filter(|s| is_center(&s.kind)).count();
-    if center_count > 0 {
-        let total_w: f32 = st
-            .slots
-            .iter()
-            .filter(|s| is_center(&s.kind))
-            .map(|s| s.base_len)
-            .sum::<f32>()
-            + gap * (center_count.saturating_sub(1) as f32);
+    let centre_ids: Vec<usize> = (0..st.slots.len())
+        .filter(|i| !hidden[*i] && zones[*i] == TopBarZone::Center)
+        .collect();
+    if !centre_ids.is_empty() {
+        let total_w: f32 = centre_ids.iter().map(|i| widths[*i]).sum::<f32>()
+            + gap * (centre_ids.len().saturating_sub(1) as f32);
         let centre = bar_x + g.bar_rect.width * 0.5;
         let notch_merged = st.settings.dynamic_island_enabled
             && st.settings.top_bar.notch_merge_island;
@@ -3157,13 +3244,32 @@ fn layout_top_bar_zones(st: &mut DockState, bar_x: f32, bar_y: f32) {
             (centre - total_w * 0.5)
                 .clamp(left_end + 8.0, (right_start - 8.0 - total_w).max(left_end + 8.0))
         };
-        for s in st.slots.iter_mut().filter(|s| is_center(&s.kind)) {
-            let w = s.base_len;
-            s.scale = 1.0;
-            s.rect = RectF::new(cx, y, w, h);
+        for i in centre_ids {
+            let w = widths[i];
+            st.slots[i].rect = RectF::new(cx, y, w, h);
             cx += w + gap;
         }
     }
+}
+
+/// Width the top bar's visible slots need, gaps and zone spacing included.
+fn top_bar_needed(zones: &[TopBarZone], widths: &[f32], hidden: &[bool], gap: f32) -> f32 {
+    let mut total = 0.0;
+    let mut counts = [0usize; 3];
+    for (i, w) in widths.iter().enumerate() {
+        if hidden[i] {
+            continue;
+        }
+        total += w;
+        counts[match zones[i] {
+            TopBarZone::Left => 0,
+            TopBarZone::Center => 1,
+            TopBarZone::Right => 2,
+        }] += 1;
+    }
+    let gaps: usize = counts.iter().map(|c| c.saturating_sub(1)).sum();
+    let zone_gaps = counts.iter().filter(|c| **c > 0).count().saturating_sub(1) as f32 * 16.0;
+    total + gaps as f32 * gap + zone_gaps
 }
 
 unsafe extern "system" fn wnd_proc(
@@ -3599,8 +3705,9 @@ unsafe extern "system" fn wnd_proc(
             // Overflow edge chevron click handling
             let bar_lx = st.geometry.bar_rect.x - st.geometry.window_rect.x;
             let bar_rx = bar_lx + st.geometry.bar_rect.width;
-            let overflow_h =
-                !st.geometry.is_vertical && st.content_length > st.geometry.bar_rect.width - 20.0;
+            let overflow_h = !st.geometry.is_vertical
+                && st.role != BarRole::TopStatusBar
+                && st.content_length > st.geometry.bar_rect.width - 20.0;
             let container_len = (if st.geometry.is_vertical {
                 st.geometry.bar_rect.height
             } else {
@@ -4236,7 +4343,8 @@ fn handle_left_click(st: &mut DockState, px: f32, py: f32) {
                 if st.role == BarRole::TopStatusBar && media_active {
                     let btn = paint::compact_media_play_rect(
                         slot.rect,
-                        st.settings.taskbar_visualizer_enabled,
+                        st.settings.taskbar_visualizer_enabled
+                            && !st.top_tight.contains(&slot.key),
                     );
                     if slot.rect.contains(px, py)
                         && px >= btn.x - 2.0
@@ -4425,49 +4533,25 @@ unsafe fn handle_drop_files(st: &mut DockState, hdrop: HDROP) {
     }
 }
 
-/// Renders one or more widgets into an offscreen Direct2D dock pill RGBA image.
-pub fn render_widget_strip_image(
-    widget_ids: &[String],
-    settings: &AppSettings,
+/// Builds a window-less dock state that paints into an offscreen WIC target
+/// (gallery exports and design QA sheets).
+fn offscreen_state(
+    ctx: RenderContext,
+    cfg: AppSettings,
+    role: BarRole,
+    monitor: MonitorInfoData,
     tokens: &ThemeTokens,
     data: &WidgetDataContext<'_>,
     scale: f32,
-) -> Result<image::RgbaImage, String> {
-    let ctx = RenderContext::new().map_err(|e| format!("RenderContext: {e:?}"))?;
-    let mut cfg = settings.clone();
-    cfg.position = crate::config::DockPosition::Center;
-    cfg.edge = DockEdge::Bottom;
-    cfg.layout = DockLayout::Floating;
-    cfg.dock_width_mode = crate::config::DockWidthMode::Auto;
-    cfg.show_search_button = false;
-    cfg.show_task_view_button = false;
-    cfg.show_tray_button = false;
-    cfg.show_quick_settings_button = false;
-    cfg.show_desktop_button = false;
-    cfg.show_recycle_bin = false;
-    cfg.start_placement = StartButtonPlacement::Hidden;
-    cfg.stack_folders = Some(Vec::new());
-    cfg.pin_order = Vec::new();
-    cfg.widgets = widget_ids.to_vec();
-    cfg.dock_surface.opacity = if tokens.is_dark { 0.90 } else { 0.92 };
-    cfg.widget_surface.opacity = if tokens.is_dark { 0.24 } else { 0.62 };
-
-    let monitor = MonitorInfoData {
-        index: 0,
-        device_name: "EXPORT".into(),
-        is_primary: true,
-        bounds: RectF::new(0.0, 0.0, 2400.0 * scale, 1080.0 * scale),
-        work_area: RectF::new(0.0, 0.0, 2400.0 * scale, 1080.0 * scale),
-        dpi: (96.0 * scale).round() as u32,
-    };
-    let (tx, _rx) = std::sync::mpsc::channel();
+) -> Box<DockState> {
     let geom = DockMetrics::compute_geometry(&cfg, monitor.dip_bounds(), 320.0);
-    let mut st = Box::new(DockState {
+    let (tx, _rx) = std::sync::mpsc::channel();
+    Box::new(DockState {
         hwnd: HWND::default(),
         monitor_index: 0,
         monitor: monitor.clone(),
         is_primary: true,
-        role: BarRole::PrimaryDock,
+        role,
         settings: cfg.clone(),
         tokens: tokens.clone(),
         loc: crate::config::Localization::new(&cfg.language),
@@ -4530,10 +4614,50 @@ pub fn render_widget_strip_image(
         active_window_title: data.active_window_title.to_string(),
         active_app: None,
         top_tray_expanded: false,
+        top_tight: Default::default(),
+        top_hidden: Default::default(),
         liquid_glass: None,
         liquid_glass_occluded: false,
         liquid_glass_cache: Vec::new(),
-    });
+    })
+}
+
+/// Renders one or more widgets into an offscreen Direct2D dock pill RGBA image.
+pub fn render_widget_strip_image(
+    widget_ids: &[String],
+    settings: &AppSettings,
+    tokens: &ThemeTokens,
+    data: &WidgetDataContext<'_>,
+    scale: f32,
+) -> Result<image::RgbaImage, String> {
+    let ctx = RenderContext::new().map_err(|e| format!("RenderContext: {e:?}"))?;
+    let mut cfg = settings.clone();
+    cfg.position = crate::config::DockPosition::Center;
+    cfg.edge = DockEdge::Bottom;
+    cfg.layout = DockLayout::Floating;
+    cfg.dock_width_mode = crate::config::DockWidthMode::Auto;
+    cfg.show_search_button = false;
+    cfg.show_task_view_button = false;
+    cfg.show_tray_button = false;
+    cfg.show_quick_settings_button = false;
+    cfg.show_desktop_button = false;
+    cfg.show_recycle_bin = false;
+    cfg.start_placement = StartButtonPlacement::Hidden;
+    cfg.stack_folders = Some(Vec::new());
+    cfg.pin_order = Vec::new();
+    cfg.widgets = widget_ids.to_vec();
+    cfg.dock_surface.opacity = if tokens.is_dark { 0.90 } else { 0.92 };
+    cfg.widget_surface.opacity = if tokens.is_dark { 0.24 } else { 0.62 };
+
+    let monitor = MonitorInfoData {
+        index: 0,
+        device_name: "EXPORT".into(),
+        is_primary: true,
+        bounds: RectF::new(0.0, 0.0, 2400.0 * scale, 1080.0 * scale),
+        work_area: RectF::new(0.0, 0.0, 2400.0 * scale, 1080.0 * scale),
+        dpi: (96.0 * scale).round() as u32,
+    };
+    let mut st = offscreen_state(ctx, cfg, BarRole::PrimaryDock, monitor.clone(), tokens, data, scale);
     rebuild_slots(&mut st, &[], data);
     // Keep narrow widgets tight while preserving pill corner rounding.
     let raw_content: f32 = st.slots.iter().map(|s| s.base_len + 4.0).sum();
@@ -4559,6 +4683,48 @@ pub fn render_widget_strip_image(
     let bw = ((g.bar_rect.width * scale + pad_px * 2.0).ceil() as u32).min(full.width().saturating_sub(bx));
     let bh = ((g.bar_rect.height * scale + pad_px * 2.0).ceil() as u32).min(full.height().saturating_sub(by));
     Ok(image::imageops::crop_imm(&full, bx, by, bw.max(1), bh.max(1)).to_image())
+}
+
+/// Renders the whole top bar (menus, app name, widgets, tray, Quick Settings)
+/// offscreen at `width_dip`, for design QA. Touches no system state.
+pub fn render_top_bar_image(
+    settings: &AppSettings,
+    tokens: &ThemeTokens,
+    data: &WidgetDataContext<'_>,
+    width_dip: f32,
+    scale: f32,
+) -> Result<image::RgbaImage, String> {
+    let ctx = RenderContext::new().map_err(|e| format!("RenderContext: {e:?}"))?;
+    let cfg = effective_top_bar_settings(settings);
+    let monitor = MonitorInfoData {
+        index: 0,
+        device_name: "EXPORT".into(),
+        is_primary: true,
+        bounds: RectF::new(0.0, 0.0, width_dip * scale, 400.0 * scale),
+        work_area: RectF::new(0.0, 0.0, width_dip * scale, 400.0 * scale),
+        dpi: (96.0 * scale).round() as u32,
+    };
+    let mut st = offscreen_state(ctx, cfg, BarRole::TopStatusBar, monitor.clone(), tokens, data, scale);
+    st.active_app = Some(TopBarActiveApp {
+        hwnd_raw: 0,
+        pid: 0,
+        exe_path: String::new(),
+        app_name: data.active_window_app.to_string(),
+        title: data.active_window_title.to_string(),
+    });
+    rebuild_slots(&mut st, &[], data);
+    st.geometry = DockMetrics::compute_geometry(&st.settings, monitor.dip_bounds(), st.content_length);
+    layout_slots(&mut st);
+    let win_w = st.geometry.window_rect.width.ceil().max(1.0) as u32;
+    let win_h = st.geometry.window_rect.height.ceil().max(1.0) as u32;
+    st.target = st.ctx.create_wic_target(win_w, win_h, scale);
+    unsafe {
+        paint_dock(&mut st, None);
+    }
+    st.target
+        .as_ref()
+        .ok_or_else(|| "missing WIC target".to_string())?
+        .to_rgba_image()
 }
 
 /// Renders a single built-in widget's Medium and Small Direct2D pills side-by-side.
