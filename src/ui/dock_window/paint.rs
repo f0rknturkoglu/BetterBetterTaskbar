@@ -23,6 +23,32 @@ use windows::Win32::Graphics::Direct2D::{
 
 use super::*;
 
+/// Adaptive background/border alphas for the Top Status Bar: airy translucent on desktop,
+/// crisp high-contrast separation when a window is maximized behind it.
+pub fn adaptive_top_bar_alphas(
+    base_top_a: f32,
+    base_bot_a: f32,
+    dyn_state: crate::config::DynamicSurfaceState,
+    adaptive: bool,
+) -> (f32, f32, f32) {
+    if !adaptive {
+        return (base_top_a, base_bot_a, 0.55);
+    }
+    match dyn_state {
+        crate::config::DynamicSurfaceState::Desktop => (
+            (base_top_a * 0.48).clamp(0.18, 0.42),
+            (base_bot_a * 0.48).clamp(0.16, 0.40),
+            0.25,
+        ),
+        crate::config::DynamicSurfaceState::MaximizedWindow => (
+            base_top_a.max(0.88).min(0.96),
+            base_bot_a.max(0.90).min(0.97),
+            0.78,
+        ),
+        _ => (base_top_a, base_bot_a, 0.55),
+    }
+}
+
 pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
     let Some(ref mut target) = st.target else {
         return;
@@ -55,7 +81,7 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
         &st.active_exe_name,
         &st.active_window_title,
     );
-    let (top, bot, border, bt, vis, hint_vis, use_liquid_glass) = (
+    let (mut top, mut bot, mut border, bt, vis, hint_vis, use_liquid_glass) = (
         resolved.top,
         resolved.bot,
         resolved.border,
@@ -64,6 +90,24 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
         resolved.hint_visible,
         resolved.use_liquid_glass,
     );
+    let top_rim_alpha = if st.role == BarRole::TopStatusBar && vis {
+        let (ta, ba, ra) = adaptive_top_bar_alphas(
+            top.a,
+            bot.a,
+            st.dynamic_state,
+            st.settings.top_bar.adaptive_surface,
+        );
+        top.a = ta;
+        bot.a = ba;
+        if st.settings.top_bar.adaptive_surface
+            && st.dynamic_state == crate::config::DynamicSurfaceState::Desktop
+        {
+            border.a *= 0.45;
+        }
+        ra
+    } else {
+        0.55
+    };
 
     let radius = if st.settings.layout == DockLayout::FullWidth {
         0.0
@@ -321,18 +365,39 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                     is_hovered,
                 );
             }
-            SlotKind::AppTitle { title } => {
+            SlotKind::AppTitle { title, exe_path } => {
                 if is_hovered {
                     fill_compact_hover(&rt, st, slot.rect);
+                }
+                let show_icon = st.settings.top_bar.show_app_icon && !exe_path.is_empty();
+                let mut text_x = slot.rect.x + 8.0;
+                if show_icon {
+                    let isz = 14.0;
+                    let ir = RectF::new(
+                        slot.rect.x + 7.0,
+                        slot.rect.y + (slot.rect.height - isz) * 0.5,
+                        isz,
+                        isz,
+                    );
+                    let px_opt = st.icon_cache.get_or_load_exe_icon(exe_path, None).cloned();
+                    let key = format!("topapp:{}", exe_path.to_ascii_lowercase());
+                    if let (Some(ref px), Some(ref mut t)) = (px_opt, &mut st.target) {
+                        if let Some(bmp) =
+                            t.upload_bgra_bitmap(&key, px.width, px.height, &px.bgra_premul)
+                        {
+                            draw_bitmap_hq(&rt, dc.as_ref(), &bmp, ir);
+                            text_x = slot.rect.x + 25.0;
+                        }
+                    }
                 }
                 draw_text(
                     &mut st.ctx,
                     &rt,
                     title,
                     RectF::new(
-                        slot.rect.x + 8.0,
+                        text_x,
                         slot.rect.y,
-                        slot.rect.width - 12.0,
+                        (slot.rect.right() - text_x - 4.0).max(16.0),
                         slot.rect.height,
                     ),
                     &font,
@@ -342,6 +407,34 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                     st.tokens.text_primary,
                 );
             }
+            SlotKind::TopBarMenu { label, .. } => {
+                if is_hovered {
+                    fill_compact_hover(&rt, st, slot.rect);
+                }
+                draw_text(
+                    &mut st.ctx,
+                    &rt,
+                    label,
+                    slot.rect,
+                    &font,
+                    TOP_MENU_SIZE,
+                    TextWeight::Normal,
+                    TextAlign::Center,
+                    st.tokens.text_primary.with_alpha(0.92),
+                );
+            }
+            SlotKind::Search if top_bar => {
+                if is_hovered {
+                    fill_compact_hover(&rt, st, slot.rect);
+                }
+                let ir = RectF::new(
+                    slot.rect.x + (slot.rect.width - 14.0) * 0.5,
+                    slot.rect.y + (slot.rect.height - 14.0) * 0.5,
+                    14.0,
+                    14.0,
+                );
+                draw_glyph(&st.ctx.d2d_factory, &rt, ir, GlyphKind::Search, st.tokens.text_primary);
+            }
             SlotKind::Widget {
                 id,
                 primary,
@@ -349,12 +442,27 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                 progress,
                 glyph,
                 columns,
+                media_active,
+                media_playing,
+                viz_active,
                 visual,
-                ..
             } if top_bar => {
                 paint_widget_compact(
-                    st, &rt, slot.rect, is_hovered, id, primary, secondary, *progress, *glyph,
-                    columns, visual,
+                    st,
+                    &rt,
+                    dc.as_ref(),
+                    slot.rect,
+                    is_hovered,
+                    id,
+                    primary,
+                    secondary,
+                    *progress,
+                    *glyph,
+                    columns,
+                    *media_active,
+                    *media_playing,
+                    *viz_active,
+                    visual,
                 );
             }
             SlotKind::Start => {
@@ -405,11 +513,68 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                     is_hovered,
                 );
             }
+            SlotKind::TopTrayToggle { expanded } => {
+                let glyph = if *expanded {
+                    GlyphKind::ChevronRight
+                } else {
+                    GlyphKind::ChevronLeft
+                };
+                draw_icon_slot(
+                    &rt,
+                    st,
+                    slot.rect,
+                    SYS_GLYPH * 0.85,
+                    0.0,
+                    glyph,
+                    st.tokens.text_secondary,
+                    is_hovered,
+                );
+            }
+            SlotKind::TopBarStatus {
+                dnd_on,
+                night_light_on,
+                mic_muted,
+            } => {
+                if is_hovered {
+                    fill_capsule(&rt, st, slot.rect, st.tokens.widget_card_hover);
+                } else if vis {
+                    fill_capsule(&rt, st, slot.rect, st.tokens.widget_card.with_alpha(0.35));
+                }
+                let mut icons: Vec<(GlyphKind, ColorRgba)> = Vec::with_capacity(3);
+                if *dnd_on {
+                    icons.push((GlyphKind::Focus, st.tokens.accent));
+                }
+                if *night_light_on {
+                    icons.push((GlyphKind::NightLight, st.tokens.warning));
+                }
+                if *mic_muted {
+                    icons.push((GlyphKind::MicOff, st.tokens.danger));
+                }
+                if !icons.is_empty() {
+                    let gs = 11.5;
+                    let step = 16.0;
+                    let total_span = step * (icons.len() as f32 - 1.0);
+                    for (i, (gk, col)) in icons.iter().enumerate() {
+                        let off = -total_span * 0.5 + i as f32 * step;
+                        let cx = slot.rect.x + slot.rect.width * 0.5 + off;
+                        let cy = slot.rect.y + slot.rect.height * 0.5;
+                        draw_glyph(
+                            &st.ctx.d2d_factory,
+                            &rt,
+                            RectF::new(cx - gs * 0.5, cy - gs * 0.5, gs, gs),
+                            *gk,
+                            *col,
+                        );
+                    }
+                }
+            }
             SlotKind::QuickSettingsCluster {
                 wifi_on,
                 master_volume,
                 master_muted,
                 battery_pct,
+                battery_charging,
+                energy_saver,
                 night_light_on,
             } => {
                 if is_hovered {
@@ -429,38 +594,143 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                 } else {
                     GlyphKind::Network
                 };
-                let third_glyph = if battery_pct.is_some() {
-                    GlyphKind::Battery
-                } else if *night_light_on {
-                    GlyphKind::NightLight
-                } else {
-                    GlyphKind::Bluetooth
-                };
-                let glyphs = [wifi_glyph, vol_glyph, third_glyph];
                 let gs = SYS_GLYPH;
-                let step = if g.is_vertical { 18.0 } else { 23.0 };
-                let total_span = step * (glyphs.len() as f32 - 1.0);
-                for (gi, gk) in glyphs.iter().enumerate() {
-                    let off = -total_span * 0.5 + gi as f32 * step;
-                    let cx =
-                        slot.rect.x + slot.rect.width * 0.5 + if g.is_vertical { 0.0 } else { off };
-                    let cy = slot.rect.y
-                        + slot.rect.height * 0.5
-                        + if g.is_vertical { off } else { 0.0 };
-                    let col = if (gi == 0 && *wifi_on) || (gi == 2 && *night_light_on) {
-                        st.tokens.text_primary
-                    } else if gi == 1 && *master_muted {
-                        st.tokens.warning
+                if let Some(pct) = *battery_pct {
+                    let bat_col = battery_color(&st.tokens, Some(pct), *battery_charging, *energy_saver);
+                    let pct_text = format!("{pct}%");
+                    if g.is_vertical {
+                        let start_y = slot.rect.y + (slot.rect.height - 64.0) * 0.5;
+                        let cx = slot.rect.x + slot.rect.width * 0.5;
+                        draw_glyph(
+                            &st.ctx.d2d_factory,
+                            &rt,
+                            RectF::new(cx - gs * 0.5, start_y, gs, gs),
+                            wifi_glyph,
+                            st.tokens.text_primary,
+                        );
+                        draw_glyph(
+                            &st.ctx.d2d_factory,
+                            &rt,
+                            RectF::new(cx - gs * 0.5, start_y + 18.0, gs, gs),
+                            vol_glyph,
+                            if *master_muted {
+                                st.tokens.warning
+                            } else {
+                                st.tokens.text_primary
+                            },
+                        );
+                        draw_battery_gauge(
+                            &st.ctx.d2d_factory,
+                            &rt,
+                            RectF::new(cx - 9.0, start_y + 37.0, 18.0, 10.0),
+                            Some(pct),
+                            *battery_charging,
+                            st.tokens.text_primary,
+                            bat_col,
+                        );
+                        let font = st.tokens.interface_font.clone();
+                        draw_text(
+                            &mut st.ctx,
+                            &rt,
+                            &pct_text,
+                            RectF::new(slot.rect.x, start_y + 49.0, slot.rect.width, 14.0),
+                            &font,
+                            10.0,
+                            TextWeight::SemiBold,
+                            TextAlign::Center,
+                            if pct <= 15 && !*battery_charging {
+                                bat_col
+                            } else {
+                                st.tokens.text_primary
+                            },
+                        );
                     } else {
-                        st.tokens.text_primary
+                        let font = st.tokens.interface_font.clone();
+                        let cy = slot.rect.y + slot.rect.height * 0.5;
+                        let pct_w = st
+                            .ctx
+                            .measure_text("100%", &font, 11.0, TextWeight::SemiBold)
+                            .ceil();
+                        let content_w = gs + 9.0 + gs + 10.0 + 20.0 + 5.0 + pct_w;
+                        let mut x = slot.rect.x + (slot.rect.width - content_w) * 0.5;
+                        draw_glyph(
+                            &st.ctx.d2d_factory,
+                            &rt,
+                            RectF::new(x, cy - gs * 0.5, gs, gs),
+                            wifi_glyph,
+                            st.tokens.text_primary,
+                        );
+                        x += gs + 9.0;
+                        draw_glyph(
+                            &st.ctx.d2d_factory,
+                            &rt,
+                            RectF::new(x, cy - gs * 0.5, gs, gs),
+                            vol_glyph,
+                            if *master_muted {
+                                st.tokens.warning
+                            } else {
+                                st.tokens.text_primary
+                            },
+                        );
+                        x += gs + 10.0;
+                        draw_battery_gauge(
+                            &st.ctx.d2d_factory,
+                            &rt,
+                            RectF::new(x, cy - 5.5, 20.0, 11.0),
+                            Some(pct),
+                            *battery_charging,
+                            st.tokens.text_primary,
+                            bat_col,
+                        );
+                        x += 20.0 + 5.0;
+                        draw_text(
+                            &mut st.ctx,
+                            &rt,
+                            &pct_text,
+                            RectF::new(x, slot.rect.y, pct_w + 2.0, slot.rect.height),
+                            &font,
+                            11.0,
+                            TextWeight::SemiBold,
+                            TextAlign::Leading,
+                            if pct <= 15 && !*battery_charging {
+                                bat_col
+                            } else {
+                                st.tokens.text_primary
+                            },
+                        );
+                    }
+                } else {
+                    let third_glyph = if *night_light_on {
+                        GlyphKind::NightLight
+                    } else {
+                        GlyphKind::Bluetooth
                     };
-                    draw_glyph(
-                        &st.ctx.d2d_factory,
-                        &rt,
-                        RectF::new(cx - gs * 0.5, cy - gs * 0.5, gs, gs),
-                        *gk,
-                        col,
-                    );
+                    let glyphs = [wifi_glyph, vol_glyph, third_glyph];
+                    let step = if g.is_vertical { 18.0 } else { 23.0 };
+                    let total_span = step * (glyphs.len() as f32 - 1.0);
+                    for (gi, gk) in glyphs.iter().enumerate() {
+                        let off = -total_span * 0.5 + gi as f32 * step;
+                        let cx = slot.rect.x
+                            + slot.rect.width * 0.5
+                            + if g.is_vertical { 0.0 } else { off };
+                        let cy = slot.rect.y
+                            + slot.rect.height * 0.5
+                            + if g.is_vertical { off } else { 0.0 };
+                        let col = if (gi == 0 && *wifi_on) || (gi == 2 && *night_light_on) {
+                            st.tokens.text_primary
+                        } else if gi == 1 && *master_muted {
+                            st.tokens.warning
+                        } else {
+                            st.tokens.text_primary
+                        };
+                        draw_glyph(
+                            &st.ctx.d2d_factory,
+                            &rt,
+                            RectF::new(cx - gs * 0.5, cy - gs * 0.5, gs, gs),
+                            *gk,
+                            col,
+                        );
+                    }
                 }
             }
             SlotKind::TrayPin { item } => {
@@ -5216,6 +5486,26 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
         rt.PopAxisAlignedClip();
     }
 
+    // Crisp bottom hairline across the full-width top menu bar (macOS separation).
+    if st.role == BarRole::TopStatusBar && st.settings.layout == DockLayout::FullWidth && vis {
+        if let Ok(br) = rt.CreateSolidColorBrush(
+            &d2d_color(st.tokens.border_rim.with_alpha(top_rim_alpha)),
+            None,
+        ) {
+            let y = local_bar.bottom() - 0.5;
+            rt.DrawLine(
+                D2D_POINT_2F { x: local_bar.x, y },
+                D2D_POINT_2F {
+                    x: local_bar.right(),
+                    y,
+                },
+                &br,
+                1.0,
+                None,
+            );
+        }
+    }
+
     // Drag-to-unpin badge & floating hover tooltip (drawn outside clip in window headroom).
     if let Some(ref d) = st.drag {
         if d.unpin_armed {
@@ -5256,8 +5546,17 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                     SlotKind::Search => Some(st.loc.get_or("Search", "Search").into()),
                     SlotKind::TaskView => Some(st.loc.get_or("TaskView", "Task View").into()),
                     SlotKind::Tray => Some(st.loc.get_or("BackgroundApps", "System Tray").into()),
-                    SlotKind::QuickSettingsCluster { .. } => {
-                        Some(st.loc.get_or("QuickSettings", "Quick Settings").into())
+                    SlotKind::QuickSettingsCluster {
+                        battery_pct,
+                        battery_charging,
+                        ..
+                    } => {
+                        let base = st.loc.get_or("QuickSettings", "Quick Settings");
+                        Some(match battery_pct {
+                            Some(p) if *battery_charging => format!("{base} · {p}% ⚡"),
+                            Some(p) => format!("{base} · {p}%"),
+                            None => base.into(),
+                        })
                     }
                     SlotKind::ShowDesktop => {
                         Some(st.loc.get_or("ShowDesktop", "Show Desktop").into())
@@ -5279,7 +5578,41 @@ pub(super) unsafe fn paint_dock(st: &mut DockState, clip: Option<RectF>) {
                             None
                         }
                     }
-                    SlotKind::AppTitle { .. } => None,
+                    SlotKind::AppTitle { .. } | SlotKind::TopBarMenu { .. } => None,
+                    SlotKind::TopTrayToggle { expanded } => Some(if *expanded {
+                        st.loc.get_or("TopBar_TrayCollapse", "Hide tray icons").into()
+                    } else {
+                        st.loc
+                            .get_or("TopBar_TrayExpand", "Show pinned tray icons")
+                            .into()
+                    }),
+                    SlotKind::TopBarStatus {
+                        dnd_on,
+                        night_light_on,
+                        mic_muted,
+                    } => {
+                        let mut parts: Vec<String> = Vec::with_capacity(3);
+                        if *dnd_on {
+                            parts.push(
+                                st.loc
+                                    .get_or("TopMenu_DoNotDisturb", "Do Not Disturb")
+                                    .into(),
+                            );
+                        }
+                        if *night_light_on {
+                            parts.push(st.loc.get_or("TopMenu_NightLight", "Night Light").into());
+                        }
+                        if *mic_muted {
+                            parts.push(
+                                st.loc.get_or("TopBar_MicMuted", "Microphone Muted").into(),
+                            );
+                        }
+                        if parts.is_empty() {
+                            None
+                        } else {
+                            Some(parts.join(" · "))
+                        }
+                    }
                     SlotKind::Widget { id, visual, .. } => {
                         let compact = st
                             .settings
@@ -6380,12 +6713,26 @@ fn compact_secondary(id: &str, secondary: &str) -> bool {
     !secondary.is_empty() && secondary.chars().count() <= 22 && id != "Clock"
 }
 
+pub(super) fn compact_media_play_rect(r: RectF, viz_space: bool) -> RectF {
+    let right_reserved = if viz_space { 26.0 } else { 0.0 };
+    let btn_sz = (r.height - 6.0).clamp(16.0, 20.0);
+    RectF::new(
+        r.right() - C_PAD - right_reserved - btn_sz,
+        r.y + (r.height - btn_sz) * 0.5,
+        btn_sz,
+        btn_sz,
+    )
+}
+
 /// Single-line width for the top status bar: lead, primary and (short) secondary text.
 pub(super) fn measure_widget_compact(
     st: &mut DockState,
     tile: &crate::widgets::WidgetRenderText,
     glyph: Option<GlyphKind>,
     columns: &[WidgetColumn],
+    media_active: bool,
+    viz_active: bool,
+    visual: &WidgetVisual,
 ) -> f32 {
     let font = st.tokens.interface_font.clone();
     let ctx = &mut st.ctx;
@@ -6400,7 +6747,25 @@ pub(super) fn measure_widget_compact(
             + 6.0)
             .ceil();
     }
-    let lead = if glyph.is_some() || tile.progress_frac.is_some() {
+    if tile.id == "NetSpeed" {
+        let pw = ctx.measure_text("↓ 000.0 MB/s", &font, C_PRIMARY, TextWeight::SemiBold);
+        let sw = ctx.measure_text("↑ 000.0 MB/s", &font, C_SECONDARY, TextWeight::Normal);
+        return (C_PAD * 2.0 + C_LEAD + C_LEAD_GAP + pw + 6.0 + sw).ceil();
+    }
+    if tile.id == "Media" {
+        let title_w = ctx
+            .measure_text(&tile.primary, &font, C_PRIMARY, TextWeight::SemiBold)
+            .clamp(48.0, 132.0);
+        let art_w = 18.0 + 6.0;
+        let ctrl_w = if media_active { 24.0 } else { 0.0 };
+        let viz_w = if viz_active { 26.0 } else { 0.0 };
+        return (C_PAD * 2.0 + art_w + title_w + ctrl_w + viz_w).ceil();
+    }
+    let has_brand_lead = matches!(
+        visual,
+        WidgetVisual::AiQuota { .. } | WidgetVisual::Crypto { .. } | WidgetVisual::ColorPicker { .. }
+    ) || tile.id == "GitHubActivity";
+    let lead = if glyph.is_some() || tile.progress_frac.is_some() || has_brand_lead {
         C_LEAD + C_LEAD_GAP
     } else {
         0.0
@@ -6418,12 +6783,22 @@ pub(super) fn measure_widget_compact(
         }
         w
     } else {
-        let p = display_primary(&tile.id, &tile.primary, glyph.is_some());
+        let p = display_primary(&tile.id, &tile.primary, glyph.is_some() || has_brand_lead);
         let mut w = ctx.measure_text(&digit_template(&p), &font, C_PRIMARY, TextWeight::SemiBold);
         if p.ends_with('%') {
             w = w.max(ctx.measure_text("100%", &font, C_PRIMARY, TextWeight::SemiBold));
         }
-        if compact_secondary(&tile.id, &tile.secondary) {
+        if let WidgetVisual::Crypto {
+            has_data: true,
+            change_pct,
+            ..
+        } = visual
+        {
+            let delta = format!("{:+.1}%", change_pct);
+            w += 6.0 + ctx.measure_text(&delta, &font, C_SECONDARY, TextWeight::SemiBold);
+        } else if let WidgetVisual::VirtualDesktops { count, .. } = visual {
+            w += 6.0 + (*count).clamp(1, 6) as f32 * 6.0;
+        } else if compact_secondary(&tile.id, &tile.secondary) {
             w += 6.0
                 + ctx.measure_text(
                     &digit_template(&tile.secondary),
@@ -6465,6 +6840,7 @@ unsafe fn fill_compact_hover(
 unsafe fn paint_widget_compact(
     st: &mut DockState,
     rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    dc: Option<&ID2D1DeviceContext>,
     r: RectF,
     hovered: bool,
     id: &str,
@@ -6473,6 +6849,9 @@ unsafe fn paint_widget_compact(
     progress: Option<f32>,
     glyph: Option<GlyphKind>,
     columns: &[WidgetColumn],
+    media_active: bool,
+    media_playing: bool,
+    viz_active: bool,
     visual: &WidgetVisual,
 ) {
     if hovered {
@@ -6497,6 +6876,136 @@ unsafe fn paint_widget_compact(
         );
         return;
     }
+    if id == "Media" {
+        let tint = st.media_tint.unwrap_or(st.tokens.accent);
+        let art_sz = 18.0;
+        let art_rect = RectF::new(r.x + C_PAD, cy - art_sz * 0.5, art_sz, art_sz);
+        let art_rr = D2D1_ROUNDED_RECT {
+            rect: d2d_rect(art_rect.x, art_rect.y, art_rect.width, art_rect.height),
+            radiusX: 4.5,
+            radiusY: 4.5,
+        };
+        let mut art_drawn = false;
+        if let Some((tw, th, ref rgba)) = st.media_thumb_rgba {
+            if let Some(ref mut t) = st.target {
+                let bmp = t.get_cached_bitmap("dock_media_art").or_else(|| {
+                    let bgra = rgba_to_premul_bgra(rgba);
+                    t.upload_bgra_bitmap("dock_media_art", tw, th, &bgra)
+                });
+                if let Some(bmp) = bmp {
+                    let _ = dc;
+                    let props = D2D1_BITMAP_BRUSH_PROPERTIES {
+                        extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                        extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                        interpolationMode:
+                            windows::Win32::Graphics::Direct2D::D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    };
+                    if let Ok(bb) = rt.CreateBitmapBrush(&bmp, Some(&props), None) {
+                        let scale =
+                            (art_sz / tw.max(1) as f32).max(art_sz / th.max(1) as f32);
+                        let dx = art_rect.x + (art_sz - tw as f32 * scale) * 0.5;
+                        let dy = art_rect.y + (art_sz - th as f32 * scale) * 0.5;
+                        bb.SetTransform(&Matrix3x2 {
+                            M11: scale,
+                            M12: 0.0,
+                            M21: 0.0,
+                            M22: scale,
+                            M31: dx,
+                            M32: dy,
+                        });
+                        rt.FillRoundedRectangle(&art_rr, &bb);
+                        art_drawn = true;
+                    }
+                }
+            }
+        }
+        if !art_drawn {
+            if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(tint.with_alpha(0.22)), None) {
+                rt.FillRoundedRectangle(&art_rr, &br);
+            }
+            draw_glyph(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(art_rect.x + 3.5, art_rect.y + 3.5, art_sz - 7.0, art_sz - 7.0),
+                GlyphKind::Music,
+                tint,
+            );
+        }
+        if media_playing {
+            if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(st.tokens.success), None) {
+                rt.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F {
+                            x: art_rect.right() - 1.5,
+                            y: art_rect.bottom() - 1.5,
+                        },
+                        radiusX: 2.5,
+                        radiusY: 2.5,
+                    },
+                    &br,
+                );
+            }
+        }
+        let text_left = art_rect.right() + 6.0;
+        let mut text_right = r.right() - C_PAD;
+        if viz_active {
+            let viz_x = r.right() - C_PAD - 22.0;
+            text_right = viz_x - 4.0;
+            if st.viz_live && media_playing && !st.visualizer_bars.is_empty() {
+                let n = st.visualizer_bars.len();
+                for bi in 0..5 {
+                    let src_idx = (bi * n) / 5;
+                    let val = st.visualizer_bars.get(src_idx).copied().unwrap_or(0.0).clamp(0.12, 1.0);
+                    let bh = (val * 12.0).max(2.5);
+                    let bx = viz_x + bi as f32 * 4.5;
+                    if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(tint), None) {
+                        let rr = D2D1_ROUNDED_RECT {
+                            rect: d2d_rect(bx, cy - bh * 0.5, 2.5, bh),
+                            radiusX: 1.2,
+                            radiusY: 1.2,
+                        };
+                        rt.FillRoundedRectangle(&rr, &br);
+                    }
+                }
+            }
+        }
+        if media_active {
+            let btn = compact_media_play_rect(r, viz_active);
+            text_right = text_right.min(btn.x - 4.0);
+            let btn_hover = st.pointer_pos.is_some_and(|(px, py)| btn.contains(px, py));
+            if btn_hover {
+                fill_compact_hover(rt, st, btn);
+            }
+            let gk = if media_playing {
+                GlyphKind::Pause
+            } else {
+                GlyphKind::Play
+            };
+            let gcol = if media_playing { tint } else { fg };
+            draw_glyph(
+                &st.ctx.d2d_factory,
+                rt,
+                RectF::new(btn.x + (btn.width - 11.0) * 0.5, cy - 5.5, 11.0, 11.0),
+                gk,
+                gcol,
+            );
+        }
+        if text_right > text_left + 8.0 {
+            draw_text(
+                &mut st.ctx,
+                rt,
+                primary,
+                RectF::new(text_left, r.y, text_right - text_left, r.height),
+                &font,
+                C_PRIMARY,
+                TextWeight::SemiBold,
+                TextAlign::Leading,
+                fg,
+            );
+        }
+        return;
+    }
+
     let mut x = r.x + C_PAD;
     if let (WidgetVisual::SunriseSunset { is_daytime, .. }, Some(gk)) = (visual, glyph) {
         let col = if *is_daytime {
@@ -6530,6 +7039,89 @@ unsafe fn paint_widget_compact(
             col,
         );
         x += 20.0 + C_LEAD_GAP;
+    } else if let WidgetVisual::AiLimits {
+        peak_pct, peak_code, ..
+    } = visual
+    {
+        let frac = (*peak_pct / 100.0).clamp(0.0, 1.0);
+        let col = load_color(&st.tokens, frac, id);
+        draw_ring_meter(
+            &st.ctx.d2d_factory,
+            rt,
+            x + C_LEAD * 0.5,
+            cy,
+            C_LEAD * 0.5 - 0.5,
+            1.8,
+            frac,
+            fg2.with_alpha(0.25),
+            col,
+        );
+        if let Some(code) = peak_code {
+            draw_ai_badge(st, rt, &font, code, x + C_LEAD * 0.5, cy, 8.0, 6.5, fg);
+        }
+        x += C_LEAD + C_LEAD_GAP;
+    } else if let WidgetVisual::AiQuota {
+        code,
+        brand,
+        configured,
+        ..
+    } = visual
+    {
+        let col = if *configured { *brand } else { fg2 };
+        draw_ai_badge(st, rt, &font, code, x + C_LEAD * 0.5, cy, 13.0, 8.5, col);
+        x += C_LEAD + C_LEAD_GAP;
+    } else if let WidgetVisual::Crypto { sym, .. } = visual {
+        let brand = crate::render::svg_icon::BrandIcon::for_crypto(sym);
+        draw_glyph_or_brand(
+            st,
+            rt,
+            RectF::new(x, cy - C_LEAD * 0.5, C_LEAD, C_LEAD),
+            glyph.unwrap_or(GlyphKind::Chart),
+            brand,
+            fg,
+        );
+        x += C_LEAD + C_LEAD_GAP;
+    } else if id == "GitHubActivity" {
+        draw_glyph_or_brand(
+            st,
+            rt,
+            RectF::new(x, cy - C_LEAD * 0.5, C_LEAD, C_LEAD),
+            GlyphKind::Globe,
+            Some(crate::render::svg_icon::BrandIcon::GitHub),
+            fg,
+        );
+        x += C_LEAD + C_LEAD_GAP;
+    } else if let WidgetVisual::ColorPicker { swatch, .. } = visual {
+        let dot_col = swatch.unwrap_or(st.tokens.accent);
+        if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(dot_col), None) {
+            rt.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F {
+                        x: x + C_LEAD * 0.5,
+                        y: cy,
+                    },
+                    radiusX: 5.5,
+                    radiusY: 5.5,
+                },
+                &br,
+            );
+        }
+        if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(fg2.with_alpha(0.45)), None) {
+            rt.DrawEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F {
+                        x: x + C_LEAD * 0.5,
+                        y: cy,
+                    },
+                    radiusX: 5.5,
+                    radiusY: 5.5,
+                },
+                &br,
+                1.0,
+                None,
+            );
+        }
+        x += C_LEAD + C_LEAD_GAP;
     } else {
         match (progress, glyph) {
             (Some(frac), _) => {
@@ -6594,6 +7186,17 @@ unsafe fn paint_widget_compact(
                     }
                     WidgetVisual::OnScreenKeyboard { open, .. } if *open => st.tokens.accent,
                     WidgetVisual::Notifications { dnd_on, .. } if *dnd_on => st.tokens.warning,
+                    WidgetVisual::Microphone { muted, .. } => {
+                        if *muted {
+                            st.tokens.danger
+                        } else {
+                            st.tokens.success
+                        }
+                    }
+                    WidgetVisual::NightLight { enabled, .. } if *enabled => st.tokens.warning,
+                    WidgetVisual::DoNotDisturb { enabled, .. } if *enabled => st.tokens.accent,
+                    WidgetVisual::PowerToys { awake_on, .. } if *awake_on => st.tokens.success,
+                    _ if id == "Weather" => weather_tint(&st.tokens, gk),
                     _ => fg,
                 };
                 draw_glyph(
@@ -6657,10 +7260,20 @@ unsafe fn paint_widget_compact(
         return;
     }
 
-    let p = display_primary(id, primary, glyph.is_some());
+    let has_brand_lead = matches!(
+        visual,
+        WidgetVisual::AiQuota { .. } | WidgetVisual::Crypto { .. } | WidgetVisual::ColorPicker { .. }
+    ) || id == "GitHubActivity";
+    let p = display_primary(id, primary, glyph.is_some() || has_brand_lead);
     let mut pw = st
         .ctx
         .measure_text(&p, &font, C_PRIMARY, TextWeight::SemiBold);
+    if id == "NetSpeed" {
+        pw = pw.max(
+            st.ctx
+                .measure_text("↓ 000.0 MB/s", &font, C_PRIMARY, TextWeight::SemiBold),
+        );
+    }
     if p.ends_with('%') {
         pw = pw.max(
             st.ctx
@@ -6679,7 +7292,57 @@ unsafe fn paint_widget_compact(
         fg,
     );
     x += pw + 6.0;
-    if compact_secondary(id, secondary) && x < right {
+    if let WidgetVisual::Crypto {
+        has_data: true,
+        change_pct,
+        ..
+    } = visual
+    {
+        if x < right {
+            let delta = format!("{:+.1}%", change_pct);
+            let dcol = if *change_pct >= 0.0 {
+                st.tokens.success
+            } else {
+                st.tokens.danger
+            };
+            draw_text(
+                &mut st.ctx,
+                rt,
+                &delta,
+                RectF::new(x, r.y, right - x, r.height),
+                &font,
+                C_SECONDARY,
+                TextWeight::SemiBold,
+                TextAlign::Leading,
+                dcol,
+            );
+        }
+    } else if let WidgetVisual::VirtualDesktops { index, count, .. } = visual {
+        let n = (*count).clamp(1, 6);
+        for di in 1..=n {
+            if x + 4.0 > right {
+                break;
+            }
+            let active = di == *index;
+            let rad = if active { 2.4 } else { 1.8 };
+            let dcol = if active {
+                st.tokens.accent
+            } else {
+                fg2.with_alpha(0.45)
+            };
+            if let Ok(br) = rt.CreateSolidColorBrush(&d2d_color(dcol), None) {
+                rt.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F { x: x + 2.5, y: cy },
+                        radiusX: rad,
+                        radiusY: rad,
+                    },
+                    &br,
+                );
+            }
+            x += 6.0;
+        }
+    } else if compact_secondary(id, secondary) && x < right {
         draw_text(
             &mut st.ctx,
             rt,

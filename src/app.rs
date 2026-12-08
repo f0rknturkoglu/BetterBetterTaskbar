@@ -25,25 +25,28 @@ use crate::platform::recovery::{
 };
 use crate::platform::shell::{
     close_virtual_desktop, is_scheduled_task_installed, lock_workstation, new_virtual_desktop,
-    open_clipboard_history, open_folder, open_notifications_center, open_recent_files_folder,
-    open_recycle_bin, open_snipping_tool, open_task_manager, open_task_view, open_touch_keyboard,
-    open_url, read_clipboard_preview, restart_workstation, sample_cursor_pixel_hex,
-    set_scheduled_task_autostart, set_startup_enabled, shutdown_workstation, sleep_workstation,
-    switch_virtual_desktop, toggle_on_screen_keyboard, toggle_show_desktop,
+    open_clipboard_history, open_folder, open_ms_settings, open_notifications_center,
+    open_recent_files_folder, open_recycle_bin, open_snipping_tool, open_task_manager,
+    open_task_view, open_touch_keyboard, open_url, read_clipboard_preview, restart_workstation,
+    sample_cursor_pixel_hex, set_scheduled_task_autostart, set_startup_enabled,
+    shutdown_workstation, sleep_workstation, switch_virtual_desktop, toggle_on_screen_keyboard,
+    toggle_show_desktop,
 };
 use crate::platform::taskbar::{AppBarRegistration, TaskbarReplacementSession};
 use crate::platform::tray::{discover_tray_apps, OwnTrayIcon, TrayAppItem};
 use crate::platform::windows::{
-    activate_or_toggle_window, enumerate_taskbar_windows, launch_app, move_window_to_rect,
-    project_running_apps, query_virtual_desktop_state, snap_window_half, start_win_event_listener,
-    toggle_maximize_window, toggle_window_always_on_top, TrackedWindow, WindowTrackerEvent,
+    activate_or_toggle_window, center_window_in_rect, close_window, enumerate_taskbar_windows,
+    launch_app, minimize_window, move_window_to_rect, open_file_location, project_running_apps,
+    query_virtual_desktop_state, snap_window_half, start_win_event_listener,
+    terminate_process_by_pid, toggle_maximize_window, toggle_window_always_on_top, TrackedWindow,
+    WindowTrackerEvent,
 };
 use crate::productivity::{
     calendar::{next_upcoming_event, sync_ical_feeds, CalendarEvent},
     NotesStore, ScreenTimeTracker, SmartCommand, TodoStore,
 };
 use crate::theme::{ThemeManager, ThemeTokens};
-use crate::ui::dock_window::{BarRole, DockAction, DockWindow};
+use crate::ui::dock_window::{BarRole, DockAction, DockWindow, TopBarActiveApp};
 use crate::ui::dynamic_island::DynamicIslandWindow;
 use crate::ui::launcher::LauncherWindow;
 use crate::ui::lockkeys_flyout::LockKeysFlyoutWindow;
@@ -430,7 +433,12 @@ pub fn run_interactive(open_settings_on_start: bool) {
         last_autohide_hidden: false,
         autohide_leave_since: None,
         autohide_timer_on: false,
+        top_bar_fs_hover_since: None,
+        top_bar_fs_leave_since: None,
+        top_bar_fs_revealed: false,
+        last_top_bar_hidden: false,
         tracked_windows: enumerate_taskbar_windows(own_pid, false),
+        last_fg_window: None,
         flashing_hwnds: std::collections::HashSet::new(),
         color_pick_due: None,
         last_wireless_poll: Instant::now() - Duration::from_secs(60),
@@ -599,7 +607,12 @@ struct AppController {
     last_autohide_hidden: bool,
     autohide_leave_since: Option<Instant>,
     autohide_timer_on: bool,
+    top_bar_fs_hover_since: Option<Instant>,
+    top_bar_fs_leave_since: Option<Instant>,
+    top_bar_fs_revealed: bool,
+    last_top_bar_hidden: bool,
     tracked_windows: Vec<TrackedWindow>,
+    last_fg_window: Option<TopBarActiveApp>,
     flashing_hwnds: std::collections::HashSet<usize>,
     color_pick_due: Option<Instant>,
     last_wireless_poll: Instant,
@@ -865,7 +878,18 @@ impl AppController {
                         if let Some(ref mut sp) = self.stack_popup {
                             sp.hide();
                         }
-                        if pop.is_shown_for(&id) {
+                        if let Some(ref mut tp) = self.tray_popup {
+                            tp.hide();
+                        }
+                        if let Some(ref mut mf) = self.media_flyout {
+                            mf.hide();
+                        }
+                        if let Some(ref mut vf) = self.volume_flyout {
+                            vf.hide();
+                        }
+                        if pop.is_shown_for(&id)
+                            && (pop.current_anchor().y - anchor.y).abs() < 60.0
+                        {
                             pop.hide();
                         } else {
                             pop.open(
@@ -912,8 +936,17 @@ impl AppController {
                     if let Some(ref mut sp) = self.stack_popup {
                         sp.hide();
                     }
+                    if let Some(ref mut pop) = self.widget_popover {
+                        pop.hide();
+                    }
+                    if let Some(ref mut mf) = self.media_flyout {
+                        mf.hide();
+                    }
+                    if let Some(ref mut vf) = self.volume_flyout {
+                        vf.hide();
+                    }
                     if let Some(ref mut tp) = self.tray_popup {
-                        tp.toggle(anchor, &self.settings, &self.tokens);
+                        tp.toggle(anchor, &self.monitors, &self.settings, &self.tokens);
                     }
                 }
                 DockAction::ToggleStackPopup {
@@ -925,9 +958,10 @@ impl AppController {
                         pop.hide();
                     }
                     if let Some(ref mut tp) = self.tray_popup {
-                        if tp.is_visible() {
-                            tp.toggle(anchor, &self.settings, &self.tokens);
-                        }
+                        tp.hide();
+                    }
+                    if let Some(ref mut mf) = self.media_flyout {
+                        mf.hide();
                     }
                     if let Some(ref mut vf) = self.volume_flyout {
                         vf.hide();
@@ -948,20 +982,52 @@ impl AppController {
                         }
                     }
                 }
-                DockAction::OpenMediaFlyout => {
-                    // Clicking one dock widget dismisses the other widget's flyout so
-                    // the two never overlap.
+                DockAction::OpenMediaFlyout(opt_anchor) => {
+                    // Clicking one dock widget dismisses other open popups/flyouts so
+                    // two never overlap.
+                    if let Some(ref mut sp) = self.stack_popup {
+                        sp.hide();
+                    }
+                    if let Some(ref mut pop) = self.widget_popover {
+                        pop.hide();
+                    }
+                    if let Some(ref mut tp) = self.tray_popup {
+                        tp.hide();
+                    }
                     if let Some(ref mut vf) = self.volume_flyout {
                         vf.hide();
                     }
+                    let anchor = opt_anchor.or(self.media_anchor);
                     if let Some(ref mut mf) = self.media_flyout {
-                        mf.show(&self.monitors, self.media_anchor);
+                        let same_bar = mf
+                            .current_anchor()
+                            .zip(anchor)
+                            .is_none_or(|(a, b)| (a.y - b.y).abs() < 60.0);
+                        if mf.current_rect().is_some() && same_bar {
+                            mf.hide();
+                        } else {
+                            mf.show(&self.monitors, anchor);
+                        }
                     }
                 }
-                DockAction::OpenVolumeFlyout => {
+                DockAction::OpenVolumeFlyout(opt_anchor) => {
+                    let anchor = opt_anchor.or(self.audio_anchor);
+                    if let Some(ref mut sp) = self.stack_popup {
+                        sp.hide();
+                    }
+                    if let Some(ref mut pop) = self.widget_popover {
+                        pop.hide();
+                    }
+                    if let Some(ref mut tp) = self.tray_popup {
+                        tp.hide();
+                    }
                     // Second click on the Audio widget closes the mixer.
                     if let Some(ref mut vf) = self.volume_flyout {
-                        if vf.is_visible() {
+                        let same_bar = vf
+                            .current_anchor()
+                            .zip(anchor)
+                            .is_none_or(|(a, b)| (a.y - b.y).abs() < 60.0);
+                        if vf.is_visible() && same_bar {
                             vf.hide();
                             continue;
                         }
@@ -976,7 +1042,7 @@ impl AppController {
                     let mf_rc = self.media_flyout.as_ref().and_then(|m| m.current_rect());
                     if let Some(ref mut vf) = self.volume_flyout {
                         vf.refresh_bluetooth(&self.wireless);
-                        vf.show(true, &self.monitors, mf_rc, self.audio_anchor);
+                        vf.show(true, &self.monitors, mf_rc, anchor);
                     }
                 }
                 DockAction::Media(cmd) => self.smtc.send(cmd),
@@ -2437,39 +2503,155 @@ impl AppController {
                 return;
             }
             "aw" => {
-                if let Some(fg) = self
+                let target = self
                     .tracked_windows
                     .iter()
-                    .find(|w| w.is_foreground)
-                    .map(|w| w.hwnd_raw)
-                {
+                    .find(|w| w.is_foreground && w.pid != std::process::id())
+                    .map(|w| TopBarActiveApp {
+                        hwnd_raw: w.hwnd_raw,
+                        pid: w.pid,
+                        exe_path: w.exe_path.clone(),
+                        app_name: w.exe_name.clone(),
+                        title: w.title.clone(),
+                    })
+                    .or_else(|| self.last_fg_window.clone());
+                if let Some(fg) = target {
                     match val {
-                        "maximize" => toggle_maximize_window(fg),
+                        "minimize" => minimize_window(fg.hwnd_raw),
+                        "maximize" => toggle_maximize_window(fg.hwnd_raw),
+                        "center" => {
+                            let idx = monitor_with_cursor(&self.monitors);
+                            if let Some(mon) = self.monitors.get(idx).or_else(|| self.monitors.first())
+                            {
+                                center_window_in_rect(fg.hwnd_raw, mon.work_area);
+                            }
+                        }
                         "snap_left" => {
                             let idx = monitor_with_cursor(&self.monitors);
                             if let Some(mon) = self.monitors.get(idx).or_else(|| self.monitors.first())
                             {
-                                snap_window_half(fg, mon.work_area, true);
+                                snap_window_half(fg.hwnd_raw, mon.work_area, true);
                             }
                         }
                         "snap_right" => {
                             let idx = monitor_with_cursor(&self.monitors);
                             if let Some(mon) = self.monitors.get(idx).or_else(|| self.monitors.first())
                             {
-                                snap_window_half(fg, mon.work_area, false);
+                                snap_window_half(fg.hwnd_raw, mon.work_area, false);
                             }
                         }
                         "next_mon" => {
-                            if let Some(next_mon) = self.monitors.get(1).or_else(|| self.monitors.first())
-                            {
-                                move_window_to_rect(fg, next_mon.work_area);
+                            if self.monitors.len() > 1 {
+                                let cur_idx = monitor_with_cursor(&self.monitors);
+                                let next_idx = (cur_idx + 1) % self.monitors.len();
+                                if let Some(next_mon) = self.monitors.get(next_idx) {
+                                    move_window_to_rect(fg.hwnd_raw, next_mon.work_area);
+                                }
                             }
                         }
                         "topmost" => {
-                            let _ = toggle_window_always_on_top(fg);
+                            let _ = toggle_window_always_on_top(fg.hwnd_raw);
+                        }
+                        "new_window" => {
+                            if !fg.exe_path.is_empty() {
+                                launch_app(&fg.exe_path);
+                            }
+                        }
+                        "open_location" => {
+                            if !fg.exe_path.is_empty() {
+                                open_file_location(&fg.exe_path);
+                            }
+                        }
+                        "close" => close_window(fg.hwnd_raw),
+                        "force_quit" => {
+                            let is_shell = fg.app_name.eq_ignore_ascii_case("explorer.exe")
+                                || fg.app_name.eq_ignore_ascii_case("explorer");
+                            if fg.pid != 0 && fg.pid != std::process::id() && !is_shell {
+                                let _ = terminate_process_by_pid(fg.pid);
+                            }
                         }
                         _ => {}
                     }
+                }
+                return;
+            }
+            "sys" => {
+                match val {
+                    "about" => open_ms_settings("ms-settings:about"),
+                    "settings" => open_ms_settings("ms-settings:"),
+                    "bt_settings" => {
+                        let mon_opt = self
+                            .monitors
+                            .iter()
+                            .find(|m| m.is_primary)
+                            .or_else(|| self.monitors.first());
+                        if let (Some(ref mut sw), Some(mon)) = (&mut self.settings_win, mon_opt) {
+                            sw.open(mon, &self.settings, &self.tokens);
+                        }
+                    }
+                    "taskmgr" => open_task_manager(),
+                    "force_quit" => {
+                        if let Some(fg) = self.last_fg_window.as_ref() {
+                            let is_shell = fg.app_name.eq_ignore_ascii_case("explorer.exe")
+                                || fg.app_name.eq_ignore_ascii_case("explorer");
+                            if fg.pid != 0 && fg.pid != std::process::id() && !is_shell {
+                                let _ = terminate_process_by_pid(fg.pid);
+                            }
+                        }
+                    }
+                    "lock" => lock_workstation(),
+                    "sleep" => sleep_workstation(),
+                    "restart" => restart_workstation(),
+                    "shutdown" => shutdown_workstation(),
+                    _ => {}
+                }
+                return;
+            }
+            "view" => {
+                match val {
+                    "task_view" => open_task_view(),
+                    "show_desktop" => toggle_show_desktop(),
+                    "vd_prev" | "vd_next" => {
+                        let next = val == "vd_next";
+                        switch_virtual_desktop(next);
+                        let cnt = self.virtual_desktop_count.max(1);
+                        self.virtual_desktop_index = if next {
+                            (self.virtual_desktop_index % cnt) + 1
+                        } else if self.virtual_desktop_index <= 1 {
+                            cnt
+                        } else {
+                            self.virtual_desktop_index - 1
+                        };
+                    }
+                    "vd_new" => new_virtual_desktop(),
+                    "dnd" => {
+                        self.dnd_enabled = !self.dnd_enabled;
+                        self.settings.focus_mode_enabled = self.dnd_enabled;
+                        let _ = SettingsStore::save(&self.settings);
+                        self.refresh_all(false);
+                    }
+                    "night_light" => {
+                        crate::hardware::quick_settings::toggle_night_light_or_open_settings();
+                        self.refresh_all(false);
+                    }
+                    "always_awake" => {
+                        let on = crate::platform::powertoys::toggle_always_awake();
+                        self.settings.powertoys_always_awake = on;
+                        self.settings.validate();
+                        let _ = SettingsStore::save(&self.settings);
+                        for isl in &mut self.islands {
+                            isl.show_osd(
+                                if on {
+                                    "Always Awake On"
+                                } else {
+                                    "Always Awake Off"
+                                },
+                                if on { 1.0 } else { 0.0 },
+                            );
+                        }
+                        self.refresh_all(false);
+                    }
+                    _ => {}
                 }
                 return;
             }
@@ -2653,12 +2835,6 @@ impl AppController {
                 }
                 return;
             }
-            "sys" => {
-                if val == "taskmgr" {
-                    open_task_manager();
-                }
-                return;
-            }
             "osk" => {
                 match val {
                     "toggle" => toggle_on_screen_keyboard(),
@@ -2718,6 +2894,12 @@ impl AppController {
                         self.apply_updated_settings(s);
                         self.refresh_ai_popover_if_open();
                     }
+                }
+                return;
+            }
+            "tb" => {
+                if val == "refresh" {
+                    self.refresh_all(false);
                 }
                 return;
             }
@@ -2924,7 +3106,8 @@ impl AppController {
     }
 
     fn sync_autohide_timer(&mut self) {
-        let needed = self.settings.auto_hide != crate::config::AutoHideMode::Disabled;
+        let needed = self.settings.auto_hide != crate::config::AutoHideMode::Disabled
+            || (self.settings.top_bar.enabled && self.settings.top_bar.fullscreen_reveal);
         if needed == self.autohide_timer_on {
             return;
         }
@@ -2935,9 +3118,94 @@ impl AppController {
                 let _ = KillTimer(self._ctrl_hwnd, TIMER_AUTOHIDE);
                 self.autohide_leave_since = None;
                 self.last_autohide_hidden = false;
+                self.top_bar_fs_hover_since = None;
+                self.top_bar_fs_leave_since = None;
+                self.top_bar_fs_revealed = false;
+                self.last_top_bar_hidden = false;
             }
         }
         self.autohide_timer_on = needed;
+    }
+
+    fn update_top_bar_fullscreen_hidden(&mut self, fs_active: bool) -> bool {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+        if !fs_active || !self.settings.top_bar.enabled {
+            self.top_bar_fs_hover_since = None;
+            self.top_bar_fs_leave_since = None;
+            self.top_bar_fs_revealed = false;
+            self.last_top_bar_hidden = false;
+            return false;
+        }
+        if !self.settings.top_bar.fullscreen_reveal {
+            self.top_bar_fs_hover_since = None;
+            self.top_bar_fs_leave_since = None;
+            self.top_bar_fs_revealed = false;
+            self.last_top_bar_hidden = true;
+            return true;
+        }
+
+        let mut pt = POINT::default();
+        let has_cursor = unsafe { GetCursorPos(&mut pt) }.is_ok();
+        let (px, py) = (pt.x as f32, pt.y as f32);
+
+        let at_top_edge = has_cursor
+            && self.monitors.iter().any(|mon| {
+                let trig_px = (4.0 * mon.scale_factor()).max(4.0);
+                px >= mon.bounds.x
+                    && px <= mon.bounds.right()
+                    && py >= mon.bounds.y
+                    && py <= mon.bounds.y + trig_px
+            });
+
+        let popup_open = self
+            .widget_popover
+            .as_ref()
+            .is_some_and(|p| p.open_widget().is_some())
+            || self.tray_popup.as_ref().is_some_and(|t| t.is_visible());
+        let over_bar = has_cursor
+            && self.top_bar_fs_revealed
+            && self.top_bars.iter().any(|tb| {
+                let b = tb.bar_screen_rect();
+                px >= b.x - 4.0 && px <= b.right() + 4.0 && py >= b.y && py <= b.bottom() + 10.0
+            });
+        let over_bar_or_popup = over_bar || popup_open;
+
+        let dwell_ms = if at_top_edge {
+            self.top_bar_fs_hover_since
+                .get_or_insert_with(Instant::now)
+                .elapsed()
+                .as_millis()
+        } else {
+            self.top_bar_fs_hover_since = None;
+            0
+        };
+        let leave_ms = if self.top_bar_fs_revealed && !at_top_edge && !over_bar_or_popup {
+            self.top_bar_fs_leave_since
+                .get_or_insert_with(Instant::now)
+                .elapsed()
+                .as_millis()
+        } else {
+            self.top_bar_fs_leave_since = None;
+            0
+        };
+
+        let hidden = crate::ui::dock_window::evaluate_top_bar_fullscreen_hidden(
+            fs_active,
+            true,
+            at_top_edge,
+            over_bar_or_popup,
+            dwell_ms,
+            leave_ms,
+            self.top_bar_fs_revealed,
+        );
+        self.top_bar_fs_revealed = !hidden;
+        if hidden {
+            self.top_bar_fs_leave_since = None;
+        }
+        self.last_top_bar_hidden = hidden;
+        hidden
     }
 
     fn update_autohide_inputs(&mut self, fs_active: bool) -> bool {
@@ -3346,6 +3614,12 @@ impl AppController {
         }
     }
 
+    fn has_active_widget<F: Fn(&str) -> bool>(&self, pred: F) -> bool {
+        self.settings.widgets.iter().any(|w| pred(w))
+            || (self.settings.top_bar.enabled
+                && self.settings.top_bar.widgets.iter().any(|w| pred(w)))
+    }
+
     fn refresh_all(&mut self, tick_1hz: bool) {
         let prof = tick_1hz && std::env::var_os("BETTERTASKBAR_FRAME_STATS").is_some();
         let t_start = std::time::Instant::now();
@@ -3436,7 +3710,7 @@ impl AppController {
 
             self.hw_snap = self
                 .hw_reader
-                .sample(self.settings.widgets.iter().any(|w| w == "Storage"));
+                .sample(self.has_active_widget(|w| w == "Storage"));
 
             let mult = AutomationEngine::poll_multiplier(
                 &self.settings.automations,
@@ -3444,32 +3718,28 @@ impl AppController {
             );
 
             if self.last_proc_poll.elapsed() >= Duration::from_secs(3 * mult)
-                && self
-                    .settings
-                    .widgets
-                    .iter()
-                    .any(|w| w == "TopCpu" || w == "TopRam")
+                && self.has_active_widget(|w| w == "TopCpu" || w == "TopRam")
             {
                 self.last_proc_poll = Instant::now();
                 self.top_procs = self.proc_sampler.sample();
             }
 
             if self.last_usb_poll.elapsed() >= Duration::from_secs(5 * mult)
-                && self.settings.widgets.iter().any(|w| w == "UsbEject")
+                && self.has_active_widget(|w| w == "UsbEject")
             {
                 self.last_usb_poll = Instant::now();
                 self.usb_drives = list_removable_usb_drives();
             }
 
             if self.last_recent_poll.elapsed() >= Duration::from_secs(30 * mult)
-                && self.settings.widgets.iter().any(|w| w == "RecentFiles")
+                && self.has_active_widget(|w| w == "RecentFiles")
             {
                 self.last_recent_poll = Instant::now();
                 self.recent_files_cache = crate::platform::shell::list_recent_files(8);
             }
 
             if self.last_clip_poll.elapsed() >= Duration::from_secs(2 * mult)
-                && self.settings.widgets.iter().any(|w| w == "ClipboardQuick")
+                && self.has_active_widget(|w| w == "ClipboardQuick")
             {
                 self.last_clip_poll = Instant::now();
                 self.clipboard_preview = read_clipboard_preview(24);
@@ -3488,12 +3758,10 @@ impl AppController {
                 Duration::from_secs(self.settings.wireless_battery_poll_seconds as u64 * mult)
             };
             if self.last_wireless_poll.elapsed() >= wireless_every
-                && (self
-                    .settings
-                    .widgets
-                    .iter()
-                    .any(|w| w == "BluetoothBattery" || w == "QuickSettings" || w == "Audio")
-                    || self.settings.show_quick_settings_button
+                && (self.has_active_widget(|w| {
+                    w == "BluetoothBattery" || w == "QuickSettings" || w == "Audio"
+                }) || self.settings.show_quick_settings_button
+                    || (self.settings.top_bar.enabled && self.settings.top_bar.show_quick_settings)
                     || vf_open)
             {
                 self.refresh_wireless();
@@ -3534,12 +3802,12 @@ impl AppController {
 
             if self.last_ai_poll.elapsed() >= Duration::from_secs(60 * mult)
                 && !self.ai_poll_in_flight
-                && self.settings.widgets.iter().any(|w| w.starts_with("Ai"))
+                && self.has_active_widget(|w| w.starts_with("Ai"))
             {
                 self.trigger_ai_quota_poll();
             }
 
-            if self.settings.widgets.iter().any(|w| w == "CustomScript")
+            if self.has_active_widget(|w| w == "CustomScript")
                 && !self.settings.custom_script_command.trim().is_empty()
                 && !self.script_poll_in_flight
                 && self.last_script_poll.elapsed()
@@ -3580,7 +3848,7 @@ impl AppController {
                 }
             }
 
-            if self.settings.widgets.iter().any(|w| w == "VirtualDesktops") {
+            if self.has_active_widget(|w| w == "VirtualDesktops") {
                 let (idx, cnt) = query_virtual_desktop_state();
                 self.virtual_desktop_index = idx;
                 self.virtual_desktop_count = cnt;
@@ -3589,7 +3857,7 @@ impl AppController {
             let city_changed = self.settings.weather_city != self.last_weather_city;
             if (city_changed
                 || self.last_weather_poll.elapsed() >= Duration::from_secs(1800 * mult))
-                && self.settings.widgets.iter().any(|w| w == "Weather")
+                && self.has_active_widget(|w| w == "Weather")
             {
                 self.last_weather_poll = Instant::now();
                 self.last_weather_city = self.settings.weather_city.clone();
@@ -3609,18 +3877,16 @@ impl AppController {
             }
 
             if self.last_market_poll.elapsed() >= Duration::from_secs(60 * mult)
-                && self
-                    .settings
-                    .widgets
-                    .iter()
-                    .any(|w| w == "Crypto" || w == "Currency" || w == "GitHubActivity")
+                && self.has_active_widget(|w| {
+                    w == "Crypto" || w == "Currency" || w == "GitHubActivity"
+                })
             {
                 self.trigger_market_poll();
             }
 
             if self.last_cal_poll.elapsed() >= Duration::from_secs(300 * mult)
                 && !self.settings.ical_urls.is_empty()
-                && self.settings.widgets.iter().any(|w| w == "Calendar")
+                && self.has_active_widget(|w| w == "Calendar")
             {
                 self.last_cal_poll = Instant::now();
                 let urls = self.settings.ical_urls.clone();
@@ -3773,9 +4039,10 @@ impl AppController {
             sw.sync_external(&self.settings, &self.tokens);
         }
 
+        let media_in_widgets = self.has_active_widget(|w| w == "Media");
         let viz_needed = self.settings.taskbar_visualizer_enabled
             && self.settings.taskbar_widget_enabled
-            && self.settings.widgets.iter().any(|w| w == "Media")
+            && media_in_widgets
             && media_snap
                 .active()
                 .is_some_and(|a| a.status == MediaPlaybackState::Playing);
@@ -3794,6 +4061,7 @@ impl AppController {
             .resolve_dock_surface_full(&self.settings, global_dyn, &fg_app_name, &fg_title)
             .force_hide;
         let autohide_hidden = self.update_autohide_inputs(fs_active);
+        let top_bar_hidden = self.update_top_bar_fullscreen_hidden(fs_active);
 
         let t_pre = t_start.elapsed();
         let data_ctx = WidgetDataContext {
@@ -3837,6 +4105,21 @@ impl AppController {
             let cname = String::from_utf16_lossy(&cls[..len.max(0) as usize]);
             cname == "Progman" || cname == "WorkerW" || fg.0.is_null()
         };
+        if desktop_fg {
+            self.last_fg_window = None;
+        } else if let Some(fg) = self
+            .tracked_windows
+            .iter()
+            .find(|w| w.is_foreground && w.pid != std::process::id())
+        {
+            self.last_fg_window = Some(TopBarActiveApp {
+                hwnd_raw: fg.hwnd_raw,
+                pid: fg.pid,
+                exe_path: fg.exe_path.clone(),
+                app_name: fg.exe_name.clone(),
+                title: fg.title.clone(),
+            });
+        }
 
         // A timer started from the launcher shows up in the dock even when its widget is
         // not added, until it has finished (plus a short moment to see "00:00").
@@ -3945,7 +4228,8 @@ impl AppController {
                     &fg_app_name,
                 );
                 tb.set_pinned_tray_items(self.pinned_tray_items.clone());
-                if self.settings.dock_surface.background
+                tb.set_active_app(self.last_fg_window.clone());
+                if self.settings.top_bar.surface.background
                     == crate::config::SurfaceBackground::LiquidGlass
                 {
                     let occluded = crate::platform::windows::does_any_window_cover_rect(
@@ -3960,7 +4244,7 @@ impl AppController {
                     &self.tokens,
                     &[],
                     &data_ctx,
-                    fs_active,
+                    top_bar_hidden,
                     dyn_state,
                 );
             }
@@ -3976,10 +4260,12 @@ impl AppController {
         self.media_anchor = self
             .docks
             .iter()
+            .chain(self.top_bars.iter())
             .find_map(|d| d.slot_anchor("widget:Media"));
         self.audio_anchor = self
             .docks
             .iter()
+            .chain(self.top_bars.iter())
             .find_map(|d| d.slot_anchor("widget:Audio"))
             .or_else(|| self.osd_center_anchor());
         for (i, isl) in self.islands.iter_mut().enumerate() {
@@ -4038,6 +4324,9 @@ unsafe extern "system" fn ctrl_wnd_proc(
                 for dock in app.docks.iter_mut() {
                     dock.set_visualizer_bars(&snap.bars);
                 }
+                for tb in app.top_bars.iter_mut() {
+                    tb.set_visualizer_bars(&snap.bars);
+                }
             }
             LRESULT(0)
         }
@@ -4048,9 +4337,11 @@ unsafe extern "system" fn ctrl_wnd_proc(
         }
         WM_TIMER if wparam.0 == TIMER_AUTOHIDE => {
             let prev = app.last_autohide_hidden;
+            let prev_tb = app.last_top_bar_hidden;
             let fs = is_fullscreen_app_running(std::process::id());
             let next = app.update_autohide_inputs(fs);
-            if next != prev {
+            let next_tb = app.update_top_bar_fullscreen_hidden(fs);
+            if next != prev || next_tb != prev_tb {
                 app.refresh_all(false);
             }
             LRESULT(0)

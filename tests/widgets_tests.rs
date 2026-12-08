@@ -1022,6 +1022,7 @@ fn brand_icon_paths_all_parse() {
         BrandIcon::Claude,
         BrandIcon::Anthropic,
         BrandIcon::Gemini,
+        BrandIcon::Antigravity,
         BrandIcon::OpenAi,
         BrandIcon::Copilot,
         BrandIcon::Cursor,
@@ -1039,6 +1040,9 @@ fn brand_icon_paths_all_parse() {
         let segs = parse_path(b.path_data());
         assert!(segs.len() > 3, "{b:?} parsed to {} segments", segs.len());
         assert!(matches!(segs[0], Seg::Move(..)), "{b:?} must start with a moveto");
+        if matches!(b, BrandIcon::Antigravity) {
+            assert_eq!(BrandIcon::for_ai_badge("AG"), Some(BrandIcon::Antigravity));
+        }
         // Every on-curve point lands inside the 24x24 view box (curve control
         // points may sit a little outside it).
         for s in &segs {

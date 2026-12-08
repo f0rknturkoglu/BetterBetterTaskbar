@@ -594,6 +594,26 @@ pub fn move_window_to_rect(hwnd_raw: usize, target_work_area: crate::layout::Rec
     }
 }
 
+pub fn minimize_window(hwnd_raw: usize) {
+    unsafe {
+        let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+        if IsWindow(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_MINIMIZE);
+        }
+    }
+}
+
+pub fn is_window_maximized(hwnd_raw: usize) -> bool {
+    unsafe {
+        let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+        IsWindow(hwnd).as_bool() && IsZoomed(hwnd).as_bool()
+    }
+}
+
+pub fn center_window_in_rect(hwnd_raw: usize, work_area: crate::layout::RectF) {
+    move_window_to_rect(hwnd_raw, work_area);
+}
+
 pub fn cycle_app_window(windows: &[TrackedWindow], forward: bool) {
     if windows.len() <= 1 {
         return;

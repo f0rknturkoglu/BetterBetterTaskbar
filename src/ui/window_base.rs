@@ -442,6 +442,37 @@ pub fn compute_flyout_rect(
 
 /// Places a flyout next to the dock item it belongs to: centred on the item and
 /// pushed off the dock edge, clamped so it never leaves the monitor.
+/// Resolves the edge of the bar that owns `anchor`.
+/// When a secondary Top Status Bar sits near the top of a monitor while the primary dock sits
+/// at the bottom (or left/right), `anchor` is pinned to the top edge rather than `settings.edge`.
+pub fn effective_anchor_edge(
+    anchor: RectF,
+    monitors: &[MonitorInfoData],
+    edge: crate::config::DockEdge,
+) -> crate::config::DockEdge {
+    use crate::config::DockEdge;
+    if edge == DockEdge::Top {
+        return DockEdge::Top;
+    }
+    let cx = anchor.x + anchor.width * 0.5;
+    let cy = anchor.y + anchor.height * 0.5;
+    let sc = scale_at_point(cx, cy);
+    let b = monitors
+        .iter()
+        .find(|m| m.bounds.contains(cx, cy))
+        .or_else(|| monitors.first())
+        .map(|m| m.bounds)
+        .unwrap_or(RectF::new(0.0, 0.0, 1920.0, 1080.0));
+    if (anchor.y - b.y) <= 72.0 * sc
+        && anchor.height <= 80.0 * sc
+        && (anchor.bottom() - b.y) < (b.bottom() - anchor.y)
+    {
+        DockEdge::Top
+    } else {
+        edge
+    }
+}
+
 pub fn anchor_flyout_rect(
     anchor: RectF,
     monitors: &[MonitorInfoData],
@@ -450,6 +481,7 @@ pub fn anchor_flyout_rect(
     h: f32,
 ) -> RectF {
     use crate::config::DockEdge;
+    let eff = effective_anchor_edge(anchor, monitors, edge);
     let cx = anchor.x + anchor.width * 0.5;
     let cy = anchor.y + anchor.height * 0.5;
     let sc = scale_at_point(cx, cy);
@@ -460,13 +492,29 @@ pub fn anchor_flyout_rect(
         .or_else(|| monitors.first())
         .map(|m| m.bounds)
         .unwrap_or(RectF::new(0.0, 0.0, 1920.0, 1080.0));
-    let gap = 10.0 * sc;
+    let gap = if eff == DockEdge::Top {
+        8.0 * sc
+    } else {
+        10.0 * sc
+    };
     let margin = 8.0 * sc;
     let clamp_x = |x: f32| x.clamp(b.x + margin, (b.right() - w - margin).max(b.x + margin));
     let clamp_y = |y: f32| y.clamp(b.y + margin, (b.bottom() - h - margin).max(b.y + margin));
-    let (x, y) = match edge {
-        DockEdge::Bottom => (clamp_x(cx - w * 0.5), clamp_y(anchor.y - h - gap)),
-        DockEdge::Top => (clamp_x(cx - w * 0.5), clamp_y(anchor.bottom() + gap)),
+    let (x, y) = match eff {
+        DockEdge::Bottom => {
+            let pref_y = anchor.y - h - gap;
+            let y = if pref_y < b.y + margin && anchor.bottom() + gap + h <= b.bottom() - margin {
+                anchor.bottom() + gap
+            } else {
+                clamp_y(pref_y)
+            };
+            (clamp_x(cx - w * 0.5), y)
+        }
+        DockEdge::Top => {
+            let min_y = anchor.bottom() + gap;
+            let max_y = (b.bottom() - h - margin).max(min_y);
+            (clamp_x(cx - w * 0.5), min_y.min(max_y))
+        }
         DockEdge::Left => (clamp_x(anchor.right() + gap), clamp_y(cy - h * 0.5)),
         DockEdge::Right => (clamp_x(anchor.x - w - gap), clamp_y(cy - h * 0.5)),
     };

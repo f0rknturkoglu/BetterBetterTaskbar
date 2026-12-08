@@ -22,8 +22,8 @@ use std::time::Instant;
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_BITMAP_BRUSH_PROPERTIES, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_EXTEND_MODE_CLAMP,
-    D2D1_ROUNDED_RECT,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_BRUSH_PROPERTIES,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_EXTEND_MODE_CLAMP, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, InvalidateRect, ValidateRect, PAINTSTRUCT,
@@ -313,15 +313,28 @@ fn stop_anim_timer(st: &mut IslandState) {
     }
 }
 
+fn is_notch_merged(settings: &AppSettings) -> bool {
+    settings.top_bar.enabled
+        && settings.top_bar.notch_merge_island
+        && settings.edge != crate::config::DockEdge::Top
+}
+
 fn island_size(st: &IslandState) -> (f32, f32) {
     let t = st.expand_anim.current.clamp(0.0, 1.0);
+    let merged = is_notch_merged(&st.settings);
     let compact_w = if st.osd_notice.is_some() {
-        260.0
+        if merged { 230.0 } else { 260.0 }
+    } else if merged {
+        (158.0 + (st.primary_text.chars().count() as f32) * 6.0).clamp(190.0, 276.0)
     } else {
         (170.0 + (st.primary_text.chars().count() as f32) * 6.8).clamp(210.0, 320.0)
     };
     let expanded_w = 356.0;
-    let compact_h = 38.0;
+    let compact_h = if merged {
+        (st.settings.top_bar.height_px + 4.0).clamp(32.0, 44.0)
+    } else {
+        38.0
+    };
     let expanded_h = if st.media_active || st.focus_active {
         112.0
     } else {
@@ -336,15 +349,21 @@ fn island_size(st: &IslandState) -> (f32, f32) {
 fn reposition_island(st: &mut IslandState) {
     let (w, h) = island_size(st);
     let sc = st.scale.max(1.0);
-    let top_bar_offset =
-        if st.settings.top_bar.enabled && st.settings.edge != crate::config::DockEdge::Top {
-            st.settings.top_bar.height_px + 6.0
-        } else {
-            0.0
-        };
+    let merged = is_notch_merged(&st.settings);
+    let y_px = if merged {
+        st.mon_bounds.y
+    } else {
+        let top_bar_offset =
+            if st.settings.top_bar.enabled && st.settings.edge != crate::config::DockEdge::Top {
+                st.settings.top_bar.height_px + 6.0
+            } else {
+                0.0
+            };
+        st.mon_bounds.y + (6.0 + top_bar_offset) * sc
+    };
     let rect = RectF::new(
         (st.mon_bounds.x + (st.mon_bounds.width - w * sc) * 0.5).round(),
-        st.mon_bounds.y + (6.0 + top_bar_offset) * sc,
+        y_px,
         (w * sc).round(),
         (h * sc).round(),
     );
@@ -506,17 +525,36 @@ unsafe fn paint_island(st: &mut IslandState) {
     } else {
         st.tokens.border_rim
     };
-    let rad = (sz.height * 0.5).min(24.0);
-    draw_glass_surface(
-        &rt,
-        RectF::new(1.0, 1.0, sz.width - 2.0, sz.height - 2.0),
-        rad,
-        bg,
-        bg,
-        rim,
-        1.0,
-        None,
-    );
+    if is_notch_merged(&st.settings) {
+        let rad = 15.0;
+        rt.PushAxisAlignedClip(
+            &d2d_rect(0.0, 0.0, sz.width, sz.height),
+            D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        );
+        draw_glass_surface(
+            &rt,
+            RectF::new(1.0, -rad, sz.width - 2.0, sz.height + rad - 1.0),
+            rad,
+            bg,
+            bg,
+            rim,
+            1.0,
+            None,
+        );
+        rt.PopAxisAlignedClip();
+    } else {
+        let rad = (sz.height * 0.5).min(24.0);
+        draw_glass_surface(
+            &rt,
+            RectF::new(1.0, 1.0, sz.width - 2.0, sz.height - 2.0),
+            rad,
+            bg,
+            bg,
+            rim,
+            1.0,
+            None,
+        );
+    }
 
     let font = st.tokens.interface_font.clone();
     let fg = ColorRgba::new(0.96, 0.98, 1.0, 1.0);

@@ -54,6 +54,7 @@ struct MediaFlyoutState {
     ctx: RenderContext,
     hide_at: Option<Instant>,
     last_rect: RectF,
+    last_anchor: Option<RectF>,
     visible: bool,
     action_tx: Sender<MediaFlyoutAction>,
     btn_prev: RectF,
@@ -93,6 +94,7 @@ impl MediaFlyoutWindow {
             ctx,
             hide_at: None,
             last_rect: RectF::new(-4000.0, -4000.0, 380.0, 152.0),
+            last_anchor: None,
             visible: false,
             action_tx,
             btn_prev: RectF::default(),
@@ -165,12 +167,19 @@ impl MediaFlyoutWindow {
             });
 
         let (w, h) = flyout_size(&self.state.settings);
-        // Slide toward the screen edge the flyout lives on (up from a bottom dock).
+        // Slide toward the screen edge the flyout lives on (down from a top bar, up from a bottom dock).
         let from_top = match anchor {
-            Some(_) => self.state.settings.edge == crate::config::DockEdge::Top,
+            Some(a) => {
+                crate::ui::window_base::effective_anchor_edge(
+                    a,
+                    monitors,
+                    self.state.settings.edge,
+                ) == crate::config::DockEdge::Top
+            }
             None => self.state.settings.flyout_position.is_top(),
         };
         self.state.slide = if from_top { -10.0 } else { 10.0 } * mon.scale_factor();
+        self.state.last_anchor = anchor;
         let rect = match anchor {
             Some(a) => anchor_flyout_rect(a, monitors, self.state.settings.edge, w, h),
             None => {
@@ -228,6 +237,10 @@ impl MediaFlyoutWindow {
         } else {
             None
         }
+    }
+
+    pub fn current_anchor(&self) -> Option<RectF> {
+        self.state.last_anchor
     }
 
     pub fn hide(&mut self) {

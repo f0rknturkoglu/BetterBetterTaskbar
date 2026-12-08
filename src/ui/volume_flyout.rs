@@ -70,6 +70,8 @@ struct VolumeState {
     last_tick: Instant,
     base_rect: RectF,
     work_area_top: f32,
+    anchored_top: bool,
+    last_anchor: Option<RectF>,
     mute_rect: RectF,
     master_slider_rect: RectF,
     mic_mute_rect: RectF,
@@ -127,6 +129,8 @@ impl VolumeFlyoutWindow {
             last_tick: Instant::now(),
             base_rect: RectF::new(-4000.0, -4000.0, 356.0, HEAD_H),
             work_area_top: 0.0,
+            anchored_top: false,
+            last_anchor: None,
             mute_rect: RectF::default(),
             master_slider_rect: RectF::default(),
             mic_mute_rect: RectF::default(),
@@ -243,6 +247,11 @@ impl VolumeFlyoutWindow {
         } else {
             None
         };
+        self.state.last_anchor = anchor;
+        self.state.anchored_top = anchor.is_some_and(|a| {
+            crate::ui::window_base::effective_anchor_edge(a, monitors, self.state.settings.edge)
+                == crate::config::DockEdge::Top
+        });
         let rect = match (above, anchor) {
             (Some(_), _) | (None, None) => compute_flyout_rect(pos, &mon, w, h, 16.0, above),
             (None, Some(a)) => anchor_flyout_rect(a, monitors, self.state.settings.edge, w, h),
@@ -290,6 +299,10 @@ impl VolumeFlyoutWindow {
 
     pub fn is_visible(&self) -> bool {
         self.state.visible
+    }
+
+    pub fn current_anchor(&self) -> Option<RectF> {
+        self.state.last_anchor
     }
 
     pub fn hide(&mut self) {
@@ -677,7 +690,9 @@ unsafe fn fit_window(st: &mut VolumeState, hwnd: HWND) {
     if dy.abs() < 0.5 {
         return;
     }
-    st.base_rect.y = (st.base_rect.y - dy).max(st.work_area_top + 8.0 * sc);
+    if !st.anchored_top {
+        st.base_rect.y = (st.base_rect.y - dy).max(st.work_area_top + 8.0 * sc);
+    }
     st.base_rect.height = new_h * sc;
     if let Some(ref mut t) = st.target {
         t.resize((st.base_rect.width / sc) as u32, new_h as u32);
@@ -1478,6 +1493,8 @@ pub fn render_volume_flyout_png(
         last_tick: Instant::now(),
         base_rect: RectF::new(0.0, 0.0, 356.0, HEAD_H),
         work_area_top: 0.0,
+        anchored_top: false,
+        last_anchor: None,
         mute_rect: RectF::default(),
         master_slider_rect: RectF::default(),
         mic_mute_rect: RectF::default(),

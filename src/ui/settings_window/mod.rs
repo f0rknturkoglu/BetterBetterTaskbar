@@ -2,7 +2,8 @@ use crate::config::profiles;
 use crate::config::{
     AppFilterMode, AppSettings, AppTheme, AutoHideMode, DockContentAlignment, DockEdge, DockLayout,
     DockPosition, DockSize, FlyoutPosition, HotkeyChoice, Localization, SettingsStore,
-    StartButtonAction, SurfaceBackground, TemperatureUnit,
+    StartButtonAction, SurfaceBackground, TemperatureUnit, TopBarClockPosition, TopBarStartAction,
+    TopBarWheelAction,
 };
 use crate::layout::RectF;
 use crate::platform::backdrop::{apply_window_backdrop, BackdropKind, CornerKind};
@@ -39,6 +40,7 @@ pub enum SettingsSection {
     Appearance,
     Themes,
     Layout,
+    TopBar,
     Widgets,
     DynamicIsland,
     MediaFlyout,
@@ -57,6 +59,7 @@ pub(super) const SECTIONS: &[(SettingsSection, &str)] = &[
     (SettingsSection::Appearance, "NavAppearance"),
     (SettingsSection::Themes, "NavThemes"),
     (SettingsSection::Layout, "NavLayout"),
+    (SettingsSection::TopBar, "NavTopBar"),
     (SettingsSection::Widgets, "NavWidgets"),
     (SettingsSection::DynamicIsland, "NavDynamicIsland"),
     (SettingsSection::MediaFlyout, "NavMediaFlyout"),
@@ -662,6 +665,7 @@ pub(super) fn section_glyph(sec: SettingsSection) -> GlyphKind {
         SettingsSection::Appearance => GlyphKind::Picture,
         SettingsSection::Themes => GlyphKind::Palette,
         SettingsSection::Layout => GlyphKind::TaskView,
+        SettingsSection::TopBar => GlyphKind::ShowDesktop,
         SettingsSection::Widgets => GlyphKind::Chart,
         SettingsSection::DynamicIsland => GlyphKind::Focus,
         SettingsSection::MediaFlyout => GlyphKind::Music,
@@ -935,6 +939,61 @@ fn apply_row_click(st: &mut SettingsState, id: &str, click_frac: Option<f32>) {
         "top_bar_hide_bottom_widgets" => {
             s.top_bar.hide_widgets_on_bottom_dock = !s.top_bar.hide_widgets_on_bottom_dock;
         }
+        "top_bar_start_action" => {
+            s.top_bar.start_action = match s.top_bar.start_action {
+                TopBarStartAction::SystemMenu => TopBarStartAction::WindowsStart,
+                TopBarStartAction::WindowsStart => TopBarStartAction::SystemMenu,
+            };
+        }
+        "top_bar_clock_position" => {
+            s.top_bar.clock_position = match s.top_bar.clock_position {
+                TopBarClockPosition::Right => TopBarClockPosition::Center,
+                TopBarClockPosition::Center => TopBarClockPosition::Right,
+            };
+            s.top_bar.widget_zones.remove("Clock");
+        }
+        "top_bar_show_app_menus" => s.top_bar.show_app_menus = !s.top_bar.show_app_menus,
+        "top_bar_show_app_icon" => s.top_bar.show_app_icon = !s.top_bar.show_app_icon,
+        "top_bar_show_search" => s.top_bar.show_search = !s.top_bar.show_search,
+        "top_bar_show_tray" => s.top_bar.show_tray = !s.top_bar.show_tray,
+        "top_bar_show_quick_settings" => {
+            s.top_bar.show_quick_settings = !s.top_bar.show_quick_settings
+        }
+        "top_bar_bg" => {
+            s.top_bar.surface.background = match s.top_bar.surface.background {
+                SurfaceBackground::Glass => SurfaceBackground::Solid,
+                SurfaceBackground::Solid => SurfaceBackground::None,
+                SurfaceBackground::None => SurfaceBackground::LiquidGlass,
+                SurfaceBackground::LiquidGlass => SurfaceBackground::Glass,
+            };
+        }
+        "top_bar_opacity" => {
+            if let Some(f) = click_frac {
+                s.top_bar.surface.opacity = f as f64;
+            }
+        }
+        "top_bar_adaptive_surface" => s.top_bar.adaptive_surface = !s.top_bar.adaptive_surface,
+        "top_bar_fs_reveal" => s.top_bar.fullscreen_reveal = !s.top_bar.fullscreen_reveal,
+        "top_bar_notch_merge" => {
+            s.top_bar.notch_merge_island = !s.top_bar.notch_merge_island
+        }
+        "top_bar_collapsible_tray" => {
+            s.top_bar.collapsible_tray = !s.top_bar.collapsible_tray
+        }
+        "top_bar_status_indicators" => {
+            s.top_bar.show_status_indicators = !s.top_bar.show_status_indicators
+        }
+        "top_bar_dbl_max" => {
+            s.top_bar.double_click_maximize = !s.top_bar.double_click_maximize
+        }
+        "top_bar_wheel_action" => {
+            s.top_bar.wheel_action = match s.top_bar.wheel_action {
+                TopBarWheelAction::Volume => TopBarWheelAction::VirtualDesktop,
+                TopBarWheelAction::VirtualDesktop => TopBarWheelAction::Brightness,
+                TopBarWheelAction::Brightness => TopBarWheelAction::Off,
+                TopBarWheelAction::Off => TopBarWheelAction::Volume,
+            };
+        }
         "weather_unit" => {
             s.weather_unit = match s.weather_unit {
                 TemperatureUnit::Celsius => TemperatureUnit::Fahrenheit,
@@ -1124,6 +1183,8 @@ fn apply_row_click(st: &mut SettingsState, id: &str, click_frac: Option<f32>) {
                 } else {
                     s.widgets.push(wid.to_string());
                 }
+            } else if let Some(wid) = other.strip_prefix("tb_widget:") {
+                s.top_bar.cycle_widget_zone(wid);
             } else if let Some(wid) = other.strip_prefix("di_assign:") {
                 if s.dynamic_island_placements.contains_key(wid) {
                     s.dynamic_island_placements.remove(wid);

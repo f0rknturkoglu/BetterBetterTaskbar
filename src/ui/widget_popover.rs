@@ -652,6 +652,10 @@ impl WidgetPopover {
         self.state.visible.then_some(self.state.widget_id.as_str())
     }
 
+    pub fn current_anchor(&self) -> RectF {
+        self.state.anchor
+    }
+
     pub fn hide(&mut self) {
         close(&mut self.state);
     }

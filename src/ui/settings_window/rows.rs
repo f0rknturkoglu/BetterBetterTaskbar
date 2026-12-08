@@ -1,7 +1,9 @@
 use super::{
     control_id, font_label, format_world_clocks, SettingRow, SettingsSection, SettingsState,
 };
-use crate::config::Localization;
+use crate::config::{
+    Localization, TopBarClockPosition, TopBarStartAction, TopBarWheelAction, TopBarZone,
+};
 use crate::theme::ThemeManager;
 use crate::widgets::WIDGET_CATALOG;
 
@@ -26,6 +28,12 @@ pub(super) fn row_group(loc: &Localization, id: &str) -> (u8, String) {
             );
         }
         return (30, loc.get_or("GroupMoreWidgets", "More widgets").into());
+    }
+    if id.starts_with("tb_widget:") {
+        return (
+            10,
+            loc.get_or("GroupTopBarWidgets", "Top bar widgets").into(),
+        );
     }
     if id.starts_with("di_assign:") {
         return (1, loc.get_or("GroupIslandContent", "Island content").into());
@@ -64,13 +72,35 @@ pub(super) fn row_group(loc: &Localization, id: &str) -> (u8, String) {
         "theme_icons" => (0, loc.get_or("GroupIcons", "Icons").into()),
         "edge" | "layout" | "position" => (0, loc.get_or("GroupPlacement", "Placement").into()),
         "size" | "dock_scale" => (1, loc.get_or("GroupSize", "Size").into()),
-        "autohide"
-        | "all_monitors"
-        | "cur_desktop"
-        | "top_bar_enabled"
+        "autohide" | "all_monitors" | "cur_desktop" => {
+            (2, loc.get_or("GroupVisibility", "Visibility").into())
+        }
+        "top_bar_enabled"
         | "top_bar_layout"
         | "top_bar_height"
-        | "top_bar_hide_bottom_widgets" => (2, loc.get_or("GroupVisibility", "Visibility").into()),
+        | "top_bar_hide_bottom_widgets"
+        | "top_bar_fs_reveal"
+        | "top_bar_notch_merge"
+        | "top_bar_dbl_max"
+        | "top_bar_wheel_action" => {
+            (0, loc.get_or("GroupTopBarGeneral", "Top bar").into())
+        }
+        "top_bar_start_action"
+        | "top_bar_clock_position"
+        | "top_bar_show_app_menus"
+        | "top_bar_show_app_icon"
+        | "top_bar_show_search"
+        | "top_bar_show_tray"
+        | "top_bar_collapsible_tray"
+        | "top_bar_status_indicators"
+        | "top_bar_show_quick_settings" => (
+            1,
+            loc.get_or("GroupTopBarMenu", "Menu bar & controls").into(),
+        ),
+        "top_bar_bg" | "top_bar_opacity" | "top_bar_adaptive_surface" => (
+            2,
+            loc.get_or("GroupTopBarSurface", "Surface & material").into(),
+        ),
         "hc_mode" | "hc_tl" | "hc_tr" | "hc_bl" | "hc_br" => {
             (3, loc.get_or("GroupHotCorners", "Hot corners").into())
         }
@@ -618,43 +648,6 @@ pub(super) fn build_rows_for_state(st: &SettingsState) -> Vec<SettingRow> {
                 s.current_desktop_only,
                 "cur_desktop",
             ),
-            SettingRow::toggle(
-                loc.get_or(
-                    "SetTitle_top_bar_enabled",
-                    "Dual Bar Mode (Top Status Bar + Bottom Dock)",
-                ),
-                loc.get_or(
-                    "SetSub_top_bar_enabled",
-                    "Shows an independent slim top system bar alongside your floating dock",
-                ),
-                s.top_bar.enabled,
-                "top_bar_enabled",
-            ),
-            SettingRow::cycle(
-                loc.get_or("SetTitle_top_bar_layout", "Top Status Bar Layout"),
-                loc.get_or("SetSub_top_bar_layout", "FullWidth / Floating"),
-                format!("{:?}", s.top_bar.layout),
-                "top_bar_layout",
-            ),
-            SettingRow::slider(
-                loc.get_or("SetTitle_top_bar_height", "Top Status Bar Height"),
-                loc.get_or("SetSub_top_bar_height", "Slim bar thickness (26px - 44px)"),
-                ((s.top_bar.height_px - 26.0) / 18.0).clamp(0.0, 1.0),
-                format!("{:.0}px", s.top_bar.height_px),
-                "top_bar_height",
-            ),
-            SettingRow::toggle(
-                loc.get_or(
-                    "SetTitle_top_bar_hide_bottom",
-                    "Move Widgets & Tray to Top Bar",
-                ),
-                loc.get_or(
-                    "SetSub_top_bar_hide_bottom",
-                    "Keeps bottom dock as pure app launcher when Dual Bar is active",
-                ),
-                s.top_bar.hide_widgets_on_bottom_dock,
-                "top_bar_hide_bottom_widgets",
-            ),
             SettingRow::cycle(
                 loc.get_or("SetTitle_hc_mode", "Hot Corners"),
                 loc.get_or(
@@ -822,6 +815,247 @@ pub(super) fn build_rows_for_state(st: &SettingsState) -> Vec<SettingRow> {
         ));
     }
     push_all(SettingsSection::Widgets, widget_rows);
+
+    let mut top_bar_rows = vec![
+        SettingRow::toggle(
+            loc.get_or(
+                "SetTitle_top_bar_enabled",
+                "Dual Bar Mode (Top Status Bar + Bottom Dock)",
+            ),
+            loc.get_or(
+                "SetSub_top_bar_enabled",
+                "Shows an independent slim top system bar alongside your floating dock",
+            ),
+            s.top_bar.enabled,
+            "top_bar_enabled",
+        ),
+        SettingRow::cycle(
+            loc.get_or("SetTitle_top_bar_layout", "Top Status Bar Layout"),
+            loc.get_or("SetSub_top_bar_layout", "FullWidth / Floating"),
+            format!("{:?}", s.top_bar.layout),
+            "top_bar_layout",
+        ),
+        SettingRow::slider(
+            loc.get_or("SetTitle_top_bar_height", "Top Status Bar Height"),
+            loc.get_or("SetSub_top_bar_height", "Slim bar thickness (26px - 44px)"),
+            ((s.top_bar.height_px - 26.0) / 18.0).clamp(0.0, 1.0),
+            format!("{:.0}px", s.top_bar.height_px),
+            "top_bar_height",
+        ),
+        SettingRow::toggle(
+            loc.get_or(
+                "SetTitle_top_bar_hide_bottom",
+                "Move Bottom Dock Widgets to Top Bar",
+            ),
+            loc.get_or(
+                "SetSub_top_bar_hide_bottom",
+                "When enabled, removes widgets & tray from bottom dock while top bar is active; off keeps both",
+            ),
+            s.top_bar.hide_widgets_on_bottom_dock,
+            "top_bar_hide_bottom_widgets",
+        ),
+        SettingRow::toggle(
+            loc.get_or(
+                "SetTitle_top_bar_fs_reveal",
+                "Fullscreen Auto-Hide & Top-Edge Reveal",
+            ),
+            loc.get_or(
+                "SetSub_top_bar_fs_reveal",
+                "Hide in fullscreen apps and reveal by resting pointer at the top edge",
+            ),
+            s.top_bar.fullscreen_reveal,
+            "top_bar_fs_reveal",
+        ),
+        SettingRow::toggle(
+            loc.get_or(
+                "SetTitle_top_bar_notch_merge",
+                "Merge Dynamic Island as Top Notch",
+            ),
+            loc.get_or(
+                "SetSub_top_bar_notch_merge",
+                "Fuse Dynamic Island flush into the top bar center like a MacBook notch",
+            ),
+            s.top_bar.notch_merge_island,
+            "top_bar_notch_merge",
+        ),
+        SettingRow::toggle(
+            loc.get_or(
+                "SetTitle_top_bar_dbl_max",
+                "Double-Click Empty Space to Maximize",
+            ),
+            loc.get_or(
+                "SetSub_top_bar_dbl_max",
+                "Double-clicking empty top bar area maximizes or restores active window",
+            ),
+            s.top_bar.double_click_maximize,
+            "top_bar_dbl_max",
+        ),
+        SettingRow::cycle(
+            loc.get_or("SetTitle_top_bar_wheel_action", "Top Bar Scroll Wheel"),
+            loc.get_or(
+                "SetSub_top_bar_wheel_action",
+                "Scrolling anywhere over top bar adjusts volume, desktops, or brightness",
+            ),
+            match s.top_bar.wheel_action {
+                TopBarWheelAction::Volume => {
+                    loc.get_or("TopBarWheelVolume", "Master Volume").to_string()
+                }
+                TopBarWheelAction::VirtualDesktop => {
+                    loc.get_or("TopBarWheelDesktop", "Switch Desktop").to_string()
+                }
+                TopBarWheelAction::Brightness => {
+                    loc.get_or("TopBarWheelBrightness", "Brightness").to_string()
+                }
+                TopBarWheelAction::Off => loc.get_or("TopBarWheelOff", "Off").to_string(),
+            },
+            "top_bar_wheel_action",
+        ),
+        SettingRow::cycle(
+            loc.get_or("SetTitle_top_bar_start_action", "Top Bar Left Button"),
+            loc.get_or(
+                "SetSub_top_bar_start_action",
+                "System Menu (macOS style) or Windows Start menu",
+            ),
+            match s.top_bar.start_action {
+                TopBarStartAction::SystemMenu => {
+                    loc.get_or("TopMenu_SystemMenuOpt", "System Menu").to_string()
+                }
+                TopBarStartAction::WindowsStart => {
+                    loc.get_or("TopMenu_WinStartOpt", "Windows Start").to_string()
+                }
+            },
+            "top_bar_start_action",
+        ),
+        SettingRow::cycle(
+            loc.get_or("SetTitle_top_bar_clock_pos", "Top Bar Clock Position"),
+            loc.get_or(
+                "SetSub_top_bar_clock_pos",
+                "Right edge (macOS style) or centered in top bar",
+            ),
+            match s.top_bar.clock_position {
+                TopBarClockPosition::Right => loc.get_or("EdgeRight", "Right").to_string(),
+                TopBarClockPosition::Center => loc.get_or("AlignCenter", "Center").to_string(),
+            },
+            "top_bar_clock_position",
+        ),
+        SettingRow::toggle(
+            loc.get_or("SetTitle_top_bar_app_menus", "Top Bar Window & View Menus"),
+            loc.get_or(
+                "SetSub_top_bar_app_menus",
+                "Show macOS-style Window and View dropdown menus beside active app",
+            ),
+            s.top_bar.show_app_menus,
+            "top_bar_show_app_menus",
+        ),
+        SettingRow::toggle(
+            loc.get_or("SetTitle_top_bar_app_icon", "Top Bar Active App Icon"),
+            loc.get_or(
+                "SetSub_top_bar_app_icon",
+                "Show the foreground app's icon next to its name in the top bar",
+            ),
+            s.top_bar.show_app_icon,
+            "top_bar_show_app_icon",
+        ),
+        SettingRow::toggle(
+            loc.get_or("SetTitle_top_bar_search", "Top Bar Search Button"),
+            loc.get_or(
+                "SetSub_top_bar_search",
+                "Show Spotlight-style launcher trigger beside Quick Settings",
+            ),
+            s.top_bar.show_search,
+            "top_bar_show_search",
+        ),
+        SettingRow::toggle(
+            loc.get_or("SetTitle_top_bar_tray", "Top Bar System Tray"),
+            loc.get_or(
+                "SetSub_top_bar_tray",
+                "Show tray overflow chevron and pinned tray icons in the top bar",
+            ),
+            s.top_bar.show_tray,
+            "top_bar_show_tray",
+        ),
+        SettingRow::toggle(
+            loc.get_or("SetTitle_top_bar_qs", "Top Bar Quick Settings"),
+            loc.get_or(
+                "SetSub_top_bar_qs",
+                "Show Wi-Fi, volume and battery cluster in the top bar",
+            ),
+            s.top_bar.show_quick_settings,
+            "top_bar_show_quick_settings",
+        ),
+        SettingRow::toggle(
+            loc.get_or("SetTitle_top_bar_collapsible_tray", "Collapsible Pinned Tray"),
+            loc.get_or(
+                "SetSub_top_bar_collapsible_tray",
+                "Bartender-style chevron to hide and reveal pinned tray icons",
+            ),
+            s.top_bar.collapsible_tray,
+            "top_bar_collapsible_tray",
+        ),
+        SettingRow::toggle(
+            loc.get_or("SetTitle_top_bar_status_indicators", "Live Status Indicators"),
+            loc.get_or(
+                "SetSub_top_bar_status_indicators",
+                "Show compact Focus, Night Light and muted microphone pills when active",
+            ),
+            s.top_bar.show_status_indicators,
+            "top_bar_status_indicators",
+        ),
+        SettingRow::cycle(
+            loc.get_or("SetTitle_top_bar_bg", "Top Bar Surface Material"),
+            loc.get_or(
+                "SetSub_top_bar_bg",
+                "Glass / Solid / Transparent (Clear) / Liquid Glass",
+            ),
+            match s.top_bar.surface.background {
+                crate::config::SurfaceBackground::Glass => {
+                    loc.get_or("SurfaceGlass", "Glass").to_string()
+                }
+                crate::config::SurfaceBackground::Solid => {
+                    loc.get_or("SurfaceSolid", "Solid").to_string()
+                }
+                crate::config::SurfaceBackground::None => {
+                    loc.get_or("SurfaceClear", "Transparent (Clear)").to_string()
+                }
+                crate::config::SurfaceBackground::LiquidGlass => {
+                    loc.get_or("SurfaceLiquidGlass", "Liquid Glass (GPU)").to_string()
+                }
+            },
+            "top_bar_bg",
+        ),
+        SettingRow::slider(
+            loc.get_or("SetTitle_top_bar_opacity", "Top Bar Opacity"),
+            loc.get_or("SetSub_top_bar_opacity", "0% – 100% alpha"),
+            s.top_bar.surface.opacity as f32,
+            format!("{:.0}%", s.top_bar.surface.opacity * 100.0),
+            "top_bar_opacity",
+        ),
+        SettingRow::toggle(
+            loc.get_or("SetTitle_top_bar_adaptive", "Adaptive Top Bar Surface"),
+            loc.get_or(
+                "SetSub_top_bar_adaptive",
+                "Light translucent glass on desktop, crisp high-contrast bar under maximized windows",
+            ),
+            s.top_bar.adaptive_surface,
+            "top_bar_adaptive_surface",
+        ),
+    ];
+    for desc in WIDGET_CATALOG {
+        let cat_label = loc.get_or(desc.category.label(), desc.category.label());
+        let zone_label = match s.top_bar.widget_zone_if_enabled(desc.id) {
+            None => loc.get_or("TopBarZoneOff", "Off"),
+            Some(TopBarZone::Right) => loc.get_or("TopBarZoneRight", "Right"),
+            Some(TopBarZone::Center) => loc.get_or("TopBarZoneCenter", "Center"),
+            Some(TopBarZone::Left) => loc.get_or("TopBarZoneLeft", "Left"),
+        };
+        top_bar_rows.push(SettingRow::cycle(
+            loc.get_or(desc.label_key, desc.label_key),
+            cat_label,
+            zone_label.to_string(),
+            format!("tb_widget:{}", desc.id),
+        ));
+    }
+    push_all(SettingsSection::TopBar, top_bar_rows);
 
     push_all(
         SettingsSection::DynamicIsland,

@@ -1,6 +1,6 @@
 use crate::config::{
     AppSettings, DockEdge, DockLayout, DynamicSurfaceState, ScrollVolumeMode, StartButtonAction,
-    StartButtonPlacement,
+    StartButtonPlacement, TopBarStartAction, TopBarWheelAction, TopBarZone,
 };
 use crate::layout::{DockGeometry, DockMetrics, FisheyeLayout, RectF};
 use crate::media::MediaCommand;
@@ -53,6 +53,8 @@ const DOCK_CLASS: &str = "BBTaskbar_Dock";
 
 mod menu;
 mod paint;
+
+pub use paint::adaptive_top_bar_alphas;
 use menu::handle_right_click;
 use paint::{
     ai_refresh_rect, audio_mute_rect, measure_widget_compact, measure_widget_width,
@@ -129,6 +131,21 @@ impl VsyncPump {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TopBarActiveApp {
+    pub hwnd_raw: usize,
+    pub pid: u32,
+    pub exe_path: String,
+    pub app_name: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TopBarMenuKind {
+    Window,
+    View,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BarRole {
     PrimaryDock,
@@ -145,8 +162,8 @@ pub enum DockAction {
         anchor: RectF,
         edge: crate::config::DockEdge,
     },
-    OpenMediaFlyout,
-    OpenVolumeFlyout,
+    OpenMediaFlyout(Option<RectF>),
+    OpenVolumeFlyout(Option<RectF>),
     Media(MediaCommand),
     AdjustMasterVolume(f32),
     AdjustBrightness(i32),
@@ -451,6 +468,8 @@ pub(super) enum SlotKind {
         master_volume: f32,
         master_muted: bool,
         battery_pct: Option<u8>,
+        battery_charging: bool,
+        energy_saver: bool,
         night_light_on: bool,
     },
     TrayPin {
@@ -489,6 +508,22 @@ pub(super) enum SlotKind {
     /// Top status bar only: the foreground app's name, menu-bar style.
     AppTitle {
         title: String,
+        exe_path: String,
+    },
+    /// Top status bar dropdown menus ("Window", "View").
+    TopBarMenu {
+        kind: TopBarMenuKind,
+        label: String,
+    },
+    /// Bartender / Ice style collapsible tray toggle on TopStatusBar.
+    TopTrayToggle {
+        expanded: bool,
+    },
+    /// Live status indicator pills (DND / Night Light / Mic Muted) on TopStatusBar.
+    TopBarStatus {
+        dnd_on: bool,
+        night_light_on: bool,
+        mic_muted: bool,
     },
 }
 
@@ -602,6 +637,10 @@ pub(super) struct DockState {
     /// Executable name of the current foreground window (for per-app surface rules).
     pub(super) active_exe_name: String,
     pub(super) active_window_title: String,
+    /// Detailed active foreground window for the Top Status Bar's App/System/Window menus.
+    pub(super) active_app: Option<TopBarActiveApp>,
+    /// Bartender / Ice style collapsible tray expansion state on TopStatusBar.
+    pub(super) top_tray_expanded: bool,
     /// Optional opt-in D3D11/HLSL Refractive Liquid Glass engine (None unless LiquidGlass is selected).
     pub(super) liquid_glass: Option<crate::render::liquid_glass::LiquidGlassEngine>,
     /// A real window sits behind the bar, so the wallpaper-based refraction would be
@@ -734,24 +773,44 @@ pub struct DockWindow {
     state: Box<DockState>,
 }
 
+/// Pure evaluation for top status bar fullscreen auto-hide and top-edge dwell reveal.
+pub fn evaluate_top_bar_fullscreen_hidden(
+    fs_active: bool,
+    reveal_enabled: bool,
+    at_top_edge: bool,
+    over_bar_or_popup: bool,
+    dwell_ms: u128,
+    leave_ms: u128,
+    currently_revealed: bool,
+) -> bool {
+    if !fs_active {
+        return false;
+    }
+    if !reveal_enabled {
+        return true;
+    }
+    if currently_revealed {
+        !(at_top_edge || over_bar_or_popup || leave_ms < 300)
+    } else {
+        !(at_top_edge && dwell_ms >= 180)
+    }
+}
+
 /// Font size of the foreground-app title in the top status bar.
 pub(super) const TOP_TITLE_SIZE: f32 = 12.5;
+pub(super) const TOP_MENU_SIZE: f32 = 12.0;
 
-/// "Code.exe" -> "Code", "msedge.exe" -> "Msedge"; empty -> "Desktop".
-pub(super) fn top_bar_app_title(app: &str) -> String {
+/// "Code.exe" -> "VS Code", "msedge.exe" -> "Edge", "explorer.exe" / "" -> "Desktop".
+pub fn top_bar_app_title(app: &str) -> String {
     let base = app.trim();
-    let base = base
+    let stem = base
         .strip_suffix(".exe")
         .or_else(|| base.strip_suffix(".EXE"))
         .unwrap_or(base);
-    if base.is_empty() || base.eq_ignore_ascii_case("explorer") {
+    if stem.is_empty() || stem.eq_ignore_ascii_case("explorer") {
         return "Desktop".to_string();
     }
-    let mut c = base.chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-        None => "Desktop".to_string(),
-    }
+    crate::productivity::screentime::friendly_app_name(base)
 }
 
 fn effective_top_bar_settings(settings: &AppSettings) -> AppSettings {
@@ -766,7 +825,7 @@ fn effective_top_bar_settings(settings: &AppSettings) -> AppSettings {
     s.show_quick_settings_button = settings.top_bar.show_quick_settings;
     s.show_recycle_bin = false;
     s.show_desktop_button = false;
-    s.show_search_button = false;
+    s.show_search_button = settings.top_bar.show_search;
     s.show_task_view_button = false;
     s.start_placement = StartButtonPlacement::Start;
     s.magnification_enabled = false;
@@ -881,6 +940,8 @@ impl DockWindow {
             powertoys_exe: None,
             active_exe_name: String::new(),
             active_window_title: String::new(),
+            active_app: None,
+            top_tray_expanded: false,
             liquid_glass: None,
             liquid_glass_occluded: false,
             liquid_glass_cache: Vec::new(),
@@ -1155,6 +1216,11 @@ impl DockWindow {
         }
     }
 
+    /// Updates the foreground app metadata shown in the top status bar menus.
+    pub fn set_active_app(&mut self, app: Option<TopBarActiveApp>) {
+        self.state.active_app = app;
+    }
+
     /// Whether a window currently sits behind the bar (Liquid Glass falls back to the
     /// Direct2D glass while it does).
     pub fn set_backdrop_occluded(&mut self, occluded: bool) {
@@ -1261,21 +1327,64 @@ pub(super) fn rebuild_slots(
         });
     }
     if st.role == BarRole::TopStatusBar {
-        let title = top_bar_app_title(data.active_window_app);
+        let exe_path = st
+            .active_app
+            .as_ref()
+            .map(|a| a.exe_path.clone())
+            .unwrap_or_default();
+        let raw_name = st
+            .active_app
+            .as_ref()
+            .map(|a| a.app_name.as_str())
+            .unwrap_or(data.active_window_app);
+        let title = if raw_name.trim().is_empty()
+            || raw_name.trim().eq_ignore_ascii_case("explorer")
+            || raw_name.trim().eq_ignore_ascii_case("explorer.exe")
+        {
+            st.loc.get_or("TopMenu_Desktop", "Desktop").to_string()
+        } else {
+            top_bar_app_title(raw_name)
+        };
         let font = st.tokens.interface_font.clone();
+        let has_icon = st.settings.top_bar.show_app_icon && !exe_path.is_empty();
+        let icon_extra = if has_icon { 18.0 } else { 0.0 };
         let w = st
             .ctx
             .measure_text(&title, &font, TOP_TITLE_SIZE, TextWeight::Bold)
-            .min(240.0);
+            .min(220.0);
         slots.push(DockSlot {
             key: "apptitle".into(),
-            kind: SlotKind::AppTitle { title },
-            base_len: (w + 16.0).ceil(),
+            kind: SlotKind::AppTitle { title, exe_path },
+            base_len: (w + 16.0 + icon_extra).ceil(),
             rect: RectF::default(),
             scale: 1.0,
         });
+        if st.settings.top_bar.show_app_menus {
+            for (key, kind, fallback) in [
+                ("topmenu:window", TopBarMenuKind::Window, "TopMenu_Window"),
+                ("topmenu:view", TopBarMenuKind::View, "TopMenu_View"),
+            ] {
+                let default_lbl = if kind == TopBarMenuKind::Window {
+                    "Window"
+                } else {
+                    "View"
+                };
+                let label = st.loc.get_or(fallback, default_lbl).to_string();
+                let mw = st
+                    .ctx
+                    .measure_text(&label, &font, TOP_MENU_SIZE, TextWeight::Normal)
+                    .max(24.0);
+                slots.push(DockSlot {
+                    key: key.into(),
+                    kind: SlotKind::TopBarMenu { kind, label },
+                    base_len: (mw + 16.0).ceil(),
+                    rect: RectF::default(),
+                    scale: 1.0,
+                });
+            }
+        }
     }
-    if st.settings.show_search_button {
+    if st.role != BarRole::TopStatusBar && st.settings.show_search_button {
         slots.push(DockSlot {
             key: "search".into(),
             kind: SlotKind::Search,
@@ -1485,7 +1594,7 @@ pub(super) fn rebuild_slots(
             ));
             let vertical = matches!(st.settings.edge, DockEdge::Left | DockEdge::Right);
             let measured = if st.role == BarRole::TopStatusBar {
-                measure_widget_compact(st, &w_render, glyph, &columns)
+                0.0
             } else if vertical {
                 let card_w = DockMetrics::compute_bar_thickness(
                     &st.settings,
@@ -2336,6 +2445,19 @@ pub(super) fn rebuild_slots(
                 }
                 _ => WidgetVisual::None,
             };
+            let measured = if st.role == BarRole::TopStatusBar {
+                measure_widget_compact(
+                    st,
+                    &w_render,
+                    glyph,
+                    &columns,
+                    media_active,
+                    viz_active,
+                    &visual,
+                )
+            } else {
+                measured
+            };
             slots.push(DockSlot {
                 key: format!("widget:{wid}"),
                 kind: SlotKind::Widget {
@@ -2367,48 +2489,150 @@ pub(super) fn rebuild_slots(
         });
     }
 
-    if !dual_top_owns_widgets && st.settings.show_quick_settings_button {
-        slots.push(DockSlot {
-            key: "quicksettings".into(),
-            kind: SlotKind::QuickSettingsCluster {
-                wifi_on: crate::hardware::quick_settings::is_wifi_connected(),
-                master_volume: data.master_volume,
-                master_muted: data.master_muted,
-                battery_pct: data.hw.battery_percent,
-                night_light_on: data.night_light_on,
-            },
-            base_len: if matches!(st.settings.edge, DockEdge::Left | DockEdge::Right) {
-                icon_slot
-            } else {
-                80.0
-            },
-            rect: RectF::default(),
-            scale: 1.0,
-        });
-    }
+    if st.role == BarRole::TopStatusBar {
+        if st.settings.top_bar.collapsible_tray && !st.pinned_tray_items.is_empty() {
+            if st.top_tray_expanded {
+                for item in &st.pinned_tray_items {
+                    slots.push(DockSlot {
+                        key: format!("traypin:{}", item.id),
+                        kind: SlotKind::TrayPin { item: item.clone() },
+                        base_len: (icon_slot * 0.80).max(26.0),
+                        rect: RectF::default(),
+                        scale: 1.0,
+                    });
+                }
+            }
+            slots.push(DockSlot {
+                key: "toptray:toggle".into(),
+                kind: SlotKind::TopTrayToggle {
+                    expanded: st.top_tray_expanded,
+                },
+                base_len: 20.0,
+                rect: RectF::default(),
+                scale: 1.0,
+            });
+        } else {
+            for item in &st.pinned_tray_items {
+                slots.push(DockSlot {
+                    key: format!("traypin:{}", item.id),
+                    kind: SlotKind::TrayPin { item: item.clone() },
+                    base_len: (icon_slot * 0.80).max(26.0),
+                    rect: RectF::default(),
+                    scale: 1.0,
+                });
+            }
+        }
+        if st.settings.show_tray_button {
+            slots.push(DockSlot {
+                key: "tray".into(),
+                kind: SlotKind::Tray,
+                base_len: 28.0,
+                rect: RectF::default(),
+                scale: 1.0,
+            });
+        }
+        let dnd_on = st.settings.focus_mode_enabled;
+        let status_count = (dnd_on as usize)
+            + (data.night_light_on as usize)
+            + (data.mic_muted as usize);
+        if st.settings.top_bar.show_status_indicators && status_count > 0 {
+            let status_w = (status_count as f32 * 16.0 + 10.0).max(26.0);
+            slots.push(DockSlot {
+                key: "topbar:status".into(),
+                kind: SlotKind::TopBarStatus {
+                    dnd_on,
+                    night_light_on: data.night_light_on,
+                    mic_muted: data.mic_muted,
+                },
+                base_len: status_w,
+                rect: RectF::default(),
+                scale: 1.0,
+            });
+        }
+        if st.settings.show_search_button {
+            slots.push(DockSlot {
+                key: "search".into(),
+                kind: SlotKind::Search,
+                base_len: 28.0,
+                rect: RectF::default(),
+                scale: 1.0,
+            });
+        }
+        if st.settings.show_quick_settings_button {
+            slots.push(DockSlot {
+                key: "quicksettings".into(),
+                kind: SlotKind::QuickSettingsCluster {
+                    wifi_on: crate::hardware::quick_settings::is_wifi_connected(),
+                    master_volume: data.master_volume,
+                    master_muted: data.master_muted,
+                    battery_pct: data.hw.battery_percent,
+                    battery_charging: data.hw.battery_charging,
+                    energy_saver: data.hw.energy_saver_active,
+                    night_light_on: data.night_light_on,
+                },
+                base_len: if data.hw.battery_percent.is_some() {
+                    114.0
+                } else {
+                    70.0
+                },
+                rect: RectF::default(),
+                scale: 1.0,
+            });
+        }
+        if st.settings.top_bar.effective_zone("Clock") == TopBarZone::Right {
+            if let Some(pos) = slots.iter().position(|s| s.key == "widget:Clock") {
+                let clock_slot = slots.remove(pos);
+                slots.push(clock_slot);
+            }
+        }
+    } else {
+        if !dual_top_owns_widgets && st.settings.show_quick_settings_button {
+            slots.push(DockSlot {
+                key: "quicksettings".into(),
+                kind: SlotKind::QuickSettingsCluster {
+                    wifi_on: crate::hardware::quick_settings::is_wifi_connected(),
+                    master_volume: data.master_volume,
+                    master_muted: data.master_muted,
+                    battery_pct: data.hw.battery_percent,
+                    battery_charging: data.hw.battery_charging,
+                    energy_saver: data.hw.energy_saver_active,
+                    night_light_on: data.night_light_on,
+                },
+                base_len: if matches!(st.settings.edge, DockEdge::Left | DockEdge::Right) {
+                    icon_slot
+                } else if data.hw.battery_percent.is_some() {
+                    118.0
+                } else {
+                    80.0
+                },
+                rect: RectF::default(),
+                scale: 1.0,
+            });
+        }
 
-    if !dual_top_owns_widgets && st.settings.show_tray_button {
-        slots.push(DockSlot {
-            key: "tray".into(),
-            kind: SlotKind::Tray,
-            base_len: 30.0,
-            rect: RectF::default(),
-            scale: 1.0,
-        });
-    }
+        if !dual_top_owns_widgets && st.settings.show_tray_button {
+            slots.push(DockSlot {
+                key: "tray".into(),
+                kind: SlotKind::Tray,
+                base_len: 30.0,
+                rect: RectF::default(),
+                scale: 1.0,
+            });
+        }
 
-    for item in st
-        .pinned_tray_items
-        .iter()
-        .filter(|_| !dual_top_owns_widgets)
-    {
-        slots.push(DockSlot {
-            key: format!("traypin:{}", item.id),
-            kind: SlotKind::TrayPin { item: item.clone() },
-            base_len: (icon_slot * 0.80).max(28.0),
-            rect: RectF::default(),
-            scale: 1.0,
-        });
+        for item in st
+            .pinned_tray_items
+            .iter()
+            .filter(|_| !dual_top_owns_widgets)
+        {
+            slots.push(DockSlot {
+                key: format!("traypin:{}", item.id),
+                kind: SlotKind::TrayPin { item: item.clone() },
+                base_len: (icon_slot * 0.80).max(28.0),
+                rect: RectF::default(),
+                scale: 1.0,
+            });
+        }
     }
 
     if st.settings.show_recycle_bin {
@@ -2748,6 +2972,8 @@ pub(super) fn is_right_pill(k: &SlotKind) -> bool {
             | SlotKind::QuickSettingsCluster { .. }
             | SlotKind::Tray
             | SlotKind::TrayPin { .. }
+            | SlotKind::TopTrayToggle { .. }
+            | SlotKind::TopBarStatus { .. }
             | SlotKind::RecycleBin { .. }
             | SlotKind::ShowDesktop
     )
@@ -2802,7 +3028,11 @@ pub(super) fn layout_slots(st: &mut DockState) {
         bases[i] = slot.base_len as f64;
         let center = cursor + slot.base_len * 0.5;
         let target_scale = match (&slot.kind, pointer_axis) {
-            (SlotKind::Widget { .. }, _) | (SlotKind::ShowDesktop, _) | (SlotKind::Tray, _) => 1.0,
+            (SlotKind::Widget { .. }, _)
+            | (SlotKind::ShowDesktop, _)
+            | (SlotKind::Tray, _)
+            | (SlotKind::TopTrayToggle { .. }, _)
+            | (SlotKind::TopBarStatus { .. }, _) => 1.0,
             (_, Some(pa)) => FisheyeLayout::compute_target_scale(
                 (pa - center) as f64,
                 (g.icon_size * 2.6) as f64,
@@ -2865,8 +3095,16 @@ fn layout_top_bar_zones(st: &mut DockState, bar_x: f32, bar_y: f32) {
     let y = bar_y + inset;
     let pad = 8.0;
     let gap = 2.0;
-    let is_left = |k: &SlotKind| matches!(k, SlotKind::Start | SlotKind::AppTitle { .. });
-    let is_center = |k: &SlotKind| matches!(k, SlotKind::Widget { id, .. } if id == "Clock");
+    let is_left = |k: &SlotKind| match k {
+        SlotKind::Start | SlotKind::AppTitle { .. } | SlotKind::TopBarMenu { .. } => true,
+        SlotKind::Widget { id, .. } => {
+            st.settings.top_bar.effective_zone(id) == TopBarZone::Left
+        }
+        _ => false,
+    };
+    let is_center = |k: &SlotKind| {
+        matches!(k, SlotKind::Widget { id, .. } if st.settings.top_bar.effective_zone(id) == TopBarZone::Center)
+    };
 
     let mut x = bar_x + pad;
     let mut left_end = x;
@@ -2890,8 +3128,7 @@ fn layout_top_bar_zones(st: &mut DockState, bar_x: f32, bar_y: f32) {
         .filter(|s| !is_left(&s.kind) && !is_center(&s.kind))
     {
         let w = match s.kind {
-            SlotKind::QuickSettingsCluster { .. } => 70.0,
-            SlotKind::Tray | SlotKind::ShowDesktop => h,
+            SlotKind::Search | SlotKind::Tray | SlotKind::ShowDesktop => h,
             _ => s.base_len,
         };
         rx -= w;
@@ -2901,14 +3138,31 @@ fn layout_top_bar_zones(st: &mut DockState, bar_x: f32, bar_y: f32) {
         right_start = rx;
     }
 
-    let centre = bar_x + g.bar_rect.width * 0.5;
-    for s in st.slots.iter_mut().filter(|s| is_center(&s.kind)) {
-        let w = s.base_len;
-        // Keep the clock centred unless the side groups would collide with it.
-        let cx =
-            (centre - w * 0.5).clamp(left_end + 8.0, (right_start - 8.0 - w).max(left_end + 8.0));
-        s.scale = 1.0;
-        s.rect = RectF::new(cx, y, w, h);
+    let center_count = st.slots.iter().filter(|s| is_center(&s.kind)).count();
+    if center_count > 0 {
+        let total_w: f32 = st
+            .slots
+            .iter()
+            .filter(|s| is_center(&s.kind))
+            .map(|s| s.base_len)
+            .sum::<f32>()
+            + gap * (center_count.saturating_sub(1) as f32);
+        let centre = bar_x + g.bar_rect.width * 0.5;
+        let notch_merged = st.settings.dynamic_island_enabled
+            && st.settings.top_bar.notch_merge_island;
+        let mut cx = if notch_merged {
+            let notch_r = centre + 115.0 + 8.0;
+            notch_r.clamp(left_end + 8.0, (right_start - 8.0 - total_w).max(left_end + 8.0))
+        } else {
+            (centre - total_w * 0.5)
+                .clamp(left_end + 8.0, (right_start - 8.0 - total_w).max(left_end + 8.0))
+        };
+        for s in st.slots.iter_mut().filter(|s| is_center(&s.kind)) {
+            let w = s.base_len;
+            s.scale = 1.0;
+            s.rect = RectF::new(cx, y, w, h);
+            cx += w + gap;
+        }
     }
 }
 
@@ -3259,7 +3513,15 @@ unsafe extern "system" fn wnd_proc(
                 st.geometry.bar_rect.height,
             );
             if local_bar.contains(px, py) && !st.slots.iter().any(|s| s.rect.contains(px, py)) {
-                let _ = st.action_tx.send(DockAction::EmptySpaceDoubleClick);
+                if st.role == BarRole::TopStatusBar {
+                    if st.settings.top_bar.double_click_maximize {
+                        let _ = st
+                            .action_tx
+                            .send(DockAction::SettingCommand("aw:maximize".into()));
+                    }
+                } else {
+                    let _ = st.action_tx.send(DockAction::EmptySpaceDoubleClick);
+                }
             }
             LRESULT(0)
         }
@@ -3489,6 +3751,22 @@ unsafe extern "system" fn wnd_proc(
                 st.scroll_offset -= delta * step;
                 layout_slots(st);
                 let _ = InvalidateRect(hwnd, None, false);
+            } else if st.role == BarRole::TopStatusBar {
+                match st.settings.top_bar.wheel_action {
+                    TopBarWheelAction::Volume => {
+                        let _ = st.action_tx.send(DockAction::AdjustMasterVolume(delta));
+                    }
+                    TopBarWheelAction::VirtualDesktop => {
+                        let _ = st
+                            .action_tx
+                            .send(DockAction::CycleVirtualDesktop(delta < 0.0));
+                    }
+                    TopBarWheelAction::Brightness => {
+                        let step = if delta > 0.0 { 5 } else { -5 };
+                        let _ = st.action_tx.send(DockAction::AdjustBrightness(step));
+                    }
+                    TopBarWheelAction::Off => {}
+                }
             } else if st.settings.wheel_volume_enabled {
                 let _ = st.action_tx.send(DockAction::AdjustMasterVolume(delta));
             }
@@ -3665,42 +3943,37 @@ fn handle_left_click(st: &mut DockState, px: f32, py: f32) {
     };
     match slot.kind {
         SlotKind::Start => {
-            if st.settings.start_action == StartButtonAction::Launcher {
+            if st.role == BarRole::TopStatusBar
+                && st.settings.top_bar.start_action == TopBarStartAction::SystemMenu
+            {
+                unsafe {
+                    menu::show_top_bar_dropdown(
+                        st.hwnd,
+                        st,
+                        slot.rect,
+                        menu::TopBarDropdown::System,
+                    );
+                }
+            } else if st.settings.start_action == StartButtonAction::Launcher {
                 let _ = st.action_tx.send(DockAction::ToggleLauncher);
             } else {
                 open_windows_start();
             }
         }
-        SlotKind::Search => open_windows_search(),
+        SlotKind::Search => {
+            if st.role == BarRole::TopStatusBar {
+                let _ = st.action_tx.send(DockAction::ToggleLauncher);
+            } else {
+                open_windows_search();
+            }
+        }
         SlotKind::TaskView => open_task_view(),
         SlotKind::Tray => {
-            let anchor = RectF::new(
-                st.geometry.window_rect.x + slot.rect.x + slot.rect.width * 0.5,
-                st.geometry.window_rect.y + slot.rect.y,
-                slot.rect.width,
-                slot.rect.height,
-            )
-            .scaled(st.scale);
+            let anchor = slot_screen_anchor(st, slot.rect);
             let _ = st.action_tx.send(DockAction::ToggleTrayPopup(anchor));
         }
         SlotKind::QuickSettingsCluster { .. } => {
-            let g = &st.geometry;
-            let anchor = if g.is_vertical {
-                RectF::new(
-                    g.bar_rect.x,
-                    g.window_rect.y + slot.rect.y,
-                    g.bar_rect.width,
-                    slot.rect.height,
-                )
-            } else {
-                RectF::new(
-                    g.window_rect.x + slot.rect.x,
-                    g.bar_rect.y,
-                    slot.rect.width,
-                    g.bar_rect.height,
-                )
-            }
-            .scaled(st.scale);
+            let anchor = slot_screen_anchor(st, slot.rect);
             let _ = st.action_tx.send(DockAction::OpenWidgetPopover {
                 id: "QuickSettings".into(),
                 anchor,
@@ -3793,7 +4066,42 @@ fn handle_left_click(st: &mut DockState, px: f32, py: f32) {
             }
             launch_app(&exe_path);
         }
-        SlotKind::AppTitle { .. } => open_task_view(),
+        SlotKind::AppTitle { .. } => unsafe {
+            menu::show_top_bar_dropdown(st.hwnd, st, slot.rect, menu::TopBarDropdown::App);
+        },
+        SlotKind::TopBarMenu { kind, .. } => unsafe {
+            menu::show_top_bar_dropdown(st.hwnd, st, slot.rect, menu::TopBarDropdown::Menu(kind));
+        },
+        SlotKind::TopTrayToggle { .. } => {
+            st.top_tray_expanded = !st.top_tray_expanded;
+            let _ = st
+                .action_tx
+                .send(DockAction::SettingCommand("tb:refresh".into()));
+        }
+        SlotKind::TopBarStatus {
+            dnd_on,
+            night_light_on,
+            mic_muted,
+        } => {
+            let mut active: Vec<&'static str> = Vec::with_capacity(3);
+            if dnd_on {
+                active.push("view:dnd");
+            }
+            if night_light_on {
+                active.push("view:night_light");
+            }
+            if mic_muted {
+                active.push("mic:toggle");
+            }
+            if !active.is_empty() {
+                let seg_w = (slot.rect.width / active.len() as f32).max(1.0);
+                let idx = (((px - slot.rect.x) / seg_w).floor() as isize)
+                    .clamp(0, active.len() as isize - 1) as usize;
+                let _ = st
+                    .action_tx
+                    .send(DockAction::SettingCommand(active[idx].into()));
+            }
+        }
         SlotKind::Widget {
             id,
             media_active,
@@ -3925,6 +4233,19 @@ fn handle_left_click(st: &mut DockState, px: f32, py: f32) {
                 }
             }
             if id == "Media" {
+                if st.role == BarRole::TopStatusBar && media_active {
+                    let btn = paint::compact_media_play_rect(
+                        slot.rect,
+                        st.settings.taskbar_visualizer_enabled,
+                    );
+                    if slot.rect.contains(px, py)
+                        && px >= btn.x - 2.0
+                        && px <= btn.right() + 2.0
+                    {
+                        let _ = st.action_tx.send(DockAction::Media(MediaCommand::PlayPause));
+                        return;
+                    }
+                }
                 // Inline prev / play / next hit zones (same geometry as the painter).
                 if st.settings.taskbar_widget_controls_enabled
                     && media_active
@@ -3948,9 +4269,10 @@ fn handle_left_click(st: &mut DockState, px: f32, py: f32) {
                 }
                 // The tile opens the media controls; clicking the controls card then
                 // jumps to the player app.
+                let anchor = slot_screen_anchor(st, slot.rect);
                 let _ = st
                     .action_tx
-                    .send(DockAction::SettingCommand("media:flyout".into()));
+                    .send(DockAction::OpenMediaFlyout(Some(anchor)));
             } else if id == "Audio" {
                 if !is_small && !st.geometry.is_vertical && st.role != BarRole::TopStatusBar {
                     let btn = audio_mute_rect(widget_card_rect(slot.rect));
@@ -3961,7 +4283,10 @@ fn handle_left_click(st: &mut DockState, px: f32, py: f32) {
                         return;
                     }
                 }
-                let _ = st.action_tx.send(DockAction::OpenVolumeFlyout);
+                let anchor = slot_screen_anchor(st, slot.rect);
+                let _ = st
+                    .action_tx
+                    .send(DockAction::OpenVolumeFlyout(Some(anchor)));
             } else if matches!(
                 id.as_str(),
                 "Weather"
@@ -3999,23 +4324,7 @@ fn handle_left_click(st: &mut DockState, px: f32, py: f32) {
             ) || id.starts_with("AiUsage")
                 || id.starts_with("custom:")
             {
-                let g = &st.geometry;
-                let anchor = if g.is_vertical {
-                    RectF::new(
-                        g.bar_rect.x,
-                        g.window_rect.y + slot.rect.y,
-                        g.bar_rect.width,
-                        slot.rect.height,
-                    )
-                } else {
-                    RectF::new(
-                        g.window_rect.x + slot.rect.x,
-                        g.bar_rect.y,
-                        slot.rect.width,
-                        g.bar_rect.height,
-                    )
-                }
-                .scaled(st.scale);
+                let anchor = slot_screen_anchor(st, slot.rect);
                 let _ = st
                     .action_tx
                     .send(DockAction::OpenWidgetPopover { id, anchor });
@@ -4024,6 +4333,26 @@ fn handle_left_click(st: &mut DockState, px: f32, py: f32) {
             }
         }
     }
+}
+
+fn slot_screen_anchor(st: &DockState, slot_rect: RectF) -> RectF {
+    let g = &st.geometry;
+    if g.is_vertical {
+        RectF::new(
+            g.bar_rect.x,
+            g.window_rect.y + slot_rect.y,
+            g.bar_rect.width,
+            slot_rect.height,
+        )
+    } else {
+        RectF::new(
+            g.window_rect.x + slot_rect.x,
+            g.bar_rect.y,
+            slot_rect.width,
+            g.bar_rect.height,
+        )
+    }
+    .scaled(st.scale)
 }
 
 unsafe fn handle_drop_files(st: &mut DockState, hdrop: HDROP) {
@@ -4199,6 +4528,8 @@ pub fn render_widget_strip_image(
         powertoys_exe: None,
         active_exe_name: data.active_window_app.to_string(),
         active_window_title: data.active_window_title.to_string(),
+        active_app: None,
+        top_tray_expanded: false,
         liquid_glass: None,
         liquid_glass_occluded: false,
         liquid_glass_cache: Vec::new(),

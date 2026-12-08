@@ -404,6 +404,37 @@ pub struct SurfaceStateMatrix {
     pub battery_saver: SurfaceStateProfile,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum TopBarStartAction {
+    #[default]
+    SystemMenu,
+    WindowsStart,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum TopBarClockPosition {
+    #[default]
+    Right,
+    Center,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum TopBarZone {
+    Left,
+    Center,
+    #[default]
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum TopBarWheelAction {
+    #[default]
+    Volume,
+    VirtualDesktop,
+    Brightness,
+    Off,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct TopBarConfig {
@@ -411,10 +442,23 @@ pub struct TopBarConfig {
     pub height_px: f32,
     pub layout: DockLayout,
     pub widgets: Vec<String>,
+    pub widget_zones: BTreeMap<String, TopBarZone>,
     pub show_tray: bool,
     pub show_quick_settings: bool,
     pub surface: SurfaceStyle,
     pub hide_widgets_on_bottom_dock: bool,
+    pub start_action: TopBarStartAction,
+    pub show_app_menus: bool,
+    pub show_app_icon: bool,
+    pub show_search: bool,
+    pub clock_position: TopBarClockPosition,
+    pub adaptive_surface: bool,
+    pub fullscreen_reveal: bool,
+    pub notch_merge_island: bool,
+    pub collapsible_tray: bool,
+    pub show_status_indicators: bool,
+    pub double_click_maximize: bool,
+    pub wheel_action: TopBarWheelAction,
 }
 
 impl Default for TopBarConfig {
@@ -429,10 +473,77 @@ impl Default for TopBarConfig {
                 "SystemStats".to_string(),
                 "AiLimits".to_string(),
             ],
+            widget_zones: BTreeMap::new(),
             show_tray: true,
             show_quick_settings: true,
             surface: SurfaceStyle::default(),
-            hide_widgets_on_bottom_dock: true,
+            hide_widgets_on_bottom_dock: false,
+            start_action: TopBarStartAction::SystemMenu,
+            show_app_menus: true,
+            show_app_icon: true,
+            show_search: true,
+            clock_position: TopBarClockPosition::Right,
+            adaptive_surface: true,
+            fullscreen_reveal: true,
+            notch_merge_island: true,
+            collapsible_tray: true,
+            show_status_indicators: true,
+            double_click_maximize: true,
+            wheel_action: TopBarWheelAction::Volume,
+        }
+    }
+}
+
+impl TopBarConfig {
+    pub fn effective_zone(&self, widget_id: &str) -> TopBarZone {
+        if let Some(&z) = self.widget_zones.get(widget_id) {
+            return z;
+        }
+        if widget_id == "Clock" {
+            return match self.clock_position {
+                TopBarClockPosition::Center => TopBarZone::Center,
+                TopBarClockPosition::Right => TopBarZone::Right,
+            };
+        }
+        TopBarZone::Right
+    }
+
+    pub fn widget_zone_if_enabled(&self, widget_id: &str) -> Option<TopBarZone> {
+        self.widgets
+            .iter()
+            .any(|w| w == widget_id)
+            .then(|| self.effective_zone(widget_id))
+    }
+
+    pub fn cycle_widget_zone(&mut self, widget_id: &str) -> Option<TopBarZone> {
+        if !self.widgets.iter().any(|w| w == widget_id) {
+            self.widgets.push(widget_id.to_string());
+            self.widget_zones
+                .insert(widget_id.to_string(), TopBarZone::Right);
+            if widget_id == "Clock" {
+                self.clock_position = TopBarClockPosition::Right;
+            }
+            return Some(TopBarZone::Right);
+        }
+        match self.effective_zone(widget_id) {
+            TopBarZone::Right => {
+                self.widget_zones
+                    .insert(widget_id.to_string(), TopBarZone::Center);
+                if widget_id == "Clock" {
+                    self.clock_position = TopBarClockPosition::Center;
+                }
+                Some(TopBarZone::Center)
+            }
+            TopBarZone::Center => {
+                self.widget_zones
+                    .insert(widget_id.to_string(), TopBarZone::Left);
+                Some(TopBarZone::Left)
+            }
+            TopBarZone::Left => {
+                self.widgets.retain(|w| w != widget_id);
+                self.widget_zones.remove(widget_id);
+                None
+            }
         }
     }
 }

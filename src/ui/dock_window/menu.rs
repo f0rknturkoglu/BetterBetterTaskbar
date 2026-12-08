@@ -1360,3 +1360,395 @@ pub(super) unsafe fn handle_right_click(hwnd: HWND, st: &mut DockState, px: f32,
         _ => {}
     }
 }
+
+pub(super) enum TopBarDropdown {
+    System,
+    App,
+    Menu(TopBarMenuKind),
+}
+
+/// Opens a macOS/MyDockFinder-style dropdown menu flush beneath a top status bar item.
+pub(super) unsafe fn show_top_bar_dropdown(
+    hwnd: HWND,
+    st: &mut DockState,
+    slot_rect: RectF,
+    which: TopBarDropdown,
+) {
+    use crate::platform::windows::{is_window_maximized, is_window_topmost};
+    use windows::Win32::UI::WindowsAndMessaging::MF_GRAYED;
+
+    let Ok(menu) = CreatePopupMenu() else {
+        return;
+    };
+    let mut cmds: Vec<String> = Vec::new();
+    let app = st.active_app.clone();
+    let active_valid = app.as_ref().is_some_and(|a| {
+        let is_shell = a.app_name.eq_ignore_ascii_case("explorer.exe")
+            || a.app_name.eq_ignore_ascii_case("explorer");
+        a.hwnd_raw != 0 && !is_shell
+    });
+
+    match which {
+        TopBarDropdown::System => {
+            cmd_item(
+                menu,
+                &mut cmds,
+                st.loc.get_or("TopMenu_AboutPc", "About This PC"),
+                "sys:about",
+                false,
+            );
+            cmd_item(
+                menu,
+                &mut cmds,
+                st.loc.get_or("TopMenu_SystemSettings", "System Settings…"),
+                "sys:settings",
+                false,
+            );
+            cmd_item(
+                menu,
+                &mut cmds,
+                st.loc
+                    .get_or("TopMenu_BtSettings", "BetterTaskbar Settings…"),
+                "sys:bt_settings",
+                false,
+            );
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            cmd_item(
+                menu,
+                &mut cmds,
+                st.loc.get_or("TaskManager", "Task Manager"),
+                "sys:taskmgr",
+                false,
+            );
+            if let Some(ref a) = app {
+                let is_shell = a.app_name.eq_ignore_ascii_case("explorer.exe")
+                    || a.app_name.eq_ignore_ascii_case("explorer");
+                if !is_shell && a.pid != 0 {
+                    let friendly = top_bar_app_title(&a.app_name);
+                    let fq = format!(
+                        "{} {friendly}…",
+                        st.loc.get_or("TopMenu_ForceQuitPrefix", "Force Quit")
+                    );
+                    cmd_item(menu, &mut cmds, &fq, "sys:force_quit", false);
+                } else {
+                    let _ = AppendMenuW(
+                        menu,
+                        MF_STRING | MF_GRAYED,
+                        0,
+                        &HSTRING::from(st.loc.get_or("TopMenu_ForceQuit", "Force Quit App…")),
+                    );
+                }
+            } else {
+                let _ = AppendMenuW(
+                    menu,
+                    MF_STRING | MF_GRAYED,
+                    0,
+                    &HSTRING::from(st.loc.get_or("TopMenu_ForceQuit", "Force Quit App…")),
+                );
+            }
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            cmd_item(
+                menu,
+                &mut cmds,
+                st.loc.get_or("Sleep", "Sleep"),
+                "sys:sleep",
+                false,
+            );
+            cmd_item(
+                menu,
+                &mut cmds,
+                st.loc.get_or("Restart", "Restart"),
+                "sys:restart",
+                false,
+            );
+            cmd_item(
+                menu,
+                &mut cmds,
+                st.loc.get_or("Shutdown", "Shut Down"),
+                "sys:shutdown",
+                false,
+            );
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            cmd_item(
+                menu,
+                &mut cmds,
+                st.loc.get_or("LockScreen", "Lock Screen"),
+                "sys:lock",
+                false,
+            );
+        }
+        TopBarDropdown::App => {
+            if let Some(ref a) = app {
+                if active_valid {
+                    let friendly = top_bar_app_title(&a.app_name);
+                    let header = if a.title.trim().is_empty() {
+                        friendly.clone()
+                    } else {
+                        let clean = crate::widgets::window_title_without_app(&a.title);
+                        let short: String = clean.chars().take(40).collect();
+                        if clean.chars().count() > 40 {
+                            format!("{friendly} — {short}…")
+                        } else {
+                            format!("{friendly} — {short}")
+                        }
+                    };
+                    let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &HSTRING::from(header));
+                    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+                    if !a.exe_path.is_empty() {
+                        cmd_item(
+                            menu,
+                            &mut cmds,
+                            st.loc.get_or("NewWindow", "New Window"),
+                            "aw:new_window",
+                            false,
+                        );
+                        cmd_item(
+                            menu,
+                            &mut cmds,
+                            st.loc.get_or("OpenLocation", "Open File Location"),
+                            "aw:open_location",
+                            false,
+                        );
+                        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+                    }
+                    cmd_item(
+                        menu,
+                        &mut cmds,
+                        st.loc.get_or("TopMenu_Minimize", "Minimize"),
+                        "aw:minimize",
+                        false,
+                    );
+                    let max_lbl = if is_window_maximized(a.hwnd_raw) {
+                        st.loc.get_or("TopMenu_Restore", "Restore")
+                    } else {
+                        st.loc.get_or("TopMenu_Maximize", "Maximize")
+                    };
+                    cmd_item(menu, &mut cmds, max_lbl, "aw:maximize", false);
+                    cmd_item(
+                        menu,
+                        &mut cmds,
+                        st.loc.get_or("AlwaysOnTop", "Always on Top"),
+                        "aw:topmost",
+                        is_window_topmost(a.hwnd_raw),
+                    );
+                    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+                    cmd_item(
+                        menu,
+                        &mut cmds,
+                        st.loc.get_or("TopMenu_CloseWindow", "Close Window"),
+                        "aw:close",
+                        false,
+                    );
+                    if a.pid != 0 {
+                        let fq = format!(
+                            "{} {friendly}",
+                            st.loc.get_or("TopMenu_ForceQuitPrefix", "Force Quit")
+                        );
+                        cmd_item(menu, &mut cmds, &fq, "aw:force_quit", false);
+                    }
+                } else {
+                    append_desktop_app_menu(menu, st, &mut cmds);
+                }
+            } else {
+                append_desktop_app_menu(menu, st, &mut cmds);
+            }
+        }
+        TopBarDropdown::Menu(TopBarMenuKind::Window) => {
+            if let Some(ref a) = app.filter(|_| active_valid) {
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    st.loc.get_or("TopMenu_Minimize", "Minimize"),
+                    "aw:minimize",
+                    false,
+                );
+                let max_lbl = if is_window_maximized(a.hwnd_raw) {
+                    st.loc.get_or("TopMenu_Restore", "Restore")
+                } else {
+                    st.loc.get_or("TopMenu_Maximize", "Maximize")
+                };
+                cmd_item(menu, &mut cmds, max_lbl, "aw:maximize", false);
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    st.loc.get_or("SnapLeft", "Snap Window Left"),
+                    "aw:snap_left",
+                    false,
+                );
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    st.loc.get_or("SnapRight", "Snap Window Right"),
+                    "aw:snap_right",
+                    false,
+                );
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    st.loc.get_or("TopMenu_CenterWindow", "Center Window"),
+                    "aw:center",
+                    false,
+                );
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    st.loc.get_or("MoveNextMonitor", "Move to Next Monitor"),
+                    "aw:next_mon",
+                    false,
+                );
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    st.loc.get_or("AlwaysOnTop", "Always on Top"),
+                    "aw:topmost",
+                    is_window_topmost(a.hwnd_raw),
+                );
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    st.loc.get_or("TopMenu_CloseWindow", "Close Window"),
+                    "aw:close",
+                    false,
+                );
+            } else {
+                let _ = AppendMenuW(
+                    menu,
+                    MF_STRING | MF_GRAYED,
+                    0,
+                    &HSTRING::from(st.loc.get_or("TopMenu_NoActiveWindow", "No Active Window")),
+                );
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+                cmd_item(
+                    menu,
+                    &mut cmds,
+                    st.loc.get_or("TopMenu_TaskView", "Task View"),
+                    "view:task_view",
+                    false,
+                );
+            }
+        }
+        TopBarDropdown::Menu(TopBarMenuKind::View) => {
+            cmd_item(
+                menu,
+                &mut cmds,
+                st.loc.get_or("TopMenu_TaskView", "Task View"),
+                "view:task_view",
+                false,
+            );
+            cmd_item(
+                menu,
+                &mut cmds,
+                st.loc.get_or("ShowDesktop", "Show Desktop"),
+                "view:show_desktop",
+                false,
+            );
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            cmd_item(
+                menu,
+                &mut cmds,
+                st.loc.get_or("TopMenu_PrevDesktop", "Previous Desktop"),
+                "view:vd_prev",
+                false,
+            );
+            cmd_item(
+                menu,
+                &mut cmds,
+                st.loc.get_or("TopMenu_NextDesktop", "Next Desktop"),
+                "view:vd_next",
+                false,
+            );
+            cmd_item(
+                menu,
+                &mut cmds,
+                st.loc.get_or("TopMenu_NewDesktop", "New Desktop"),
+                "view:vd_new",
+                false,
+            );
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            cmd_item(
+                menu,
+                &mut cmds,
+                st.loc.get_or("DoNotDisturb", "Do Not Disturb"),
+                "view:dnd",
+                st.settings.focus_mode_enabled,
+            );
+            cmd_item(
+                menu,
+                &mut cmds,
+                st.loc.get_or("NightLight", "Night light"),
+                "view:night_light",
+                crate::hardware::quick_settings::is_night_light_enabled(),
+            );
+            cmd_item(
+                menu,
+                &mut cmds,
+                st.loc.get_or("TopMenu_AlwaysAwake", "Always Awake"),
+                "view:always_awake",
+                st.settings.powertoys_always_awake,
+            );
+        }
+    }
+
+    let bar = st.geometry.bar_rect.scaled(st.scale);
+    let mx = ((st.geometry.window_rect.x + slot_rect.x) * st.scale).round() as i32;
+    let my = (bar.bottom() + 2.0 * st.scale).round() as i32;
+    crate::ui::window_base::force_foreground(hwnd);
+    let cmd = TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN,
+        mx,
+        my,
+        0,
+        hwnd,
+        None,
+    );
+    let _ = DestroyMenu(menu);
+
+    let id = cmd.0 as usize;
+    let _ = PostMessageW(hwnd, 0, WPARAM(0), LPARAM(0));
+    if id >= CMD_BASE {
+        if let Some(c) = cmds.get(id - CMD_BASE) {
+            let _ = st.action_tx.send(DockAction::SettingCommand(c.clone()));
+        }
+    }
+}
+
+unsafe fn append_desktop_app_menu(
+    menu: windows::Win32::UI::WindowsAndMessaging::HMENU,
+    st: &DockState,
+    cmds: &mut Vec<String>,
+) {
+    use windows::Win32::UI::WindowsAndMessaging::MF_GRAYED;
+    let _ = AppendMenuW(
+        menu,
+        MF_STRING | MF_GRAYED,
+        0,
+        &HSTRING::from(st.loc.get_or("TopMenu_Desktop", "Desktop")),
+    );
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+    cmd_item(
+        menu,
+        cmds,
+        st.loc.get_or("ShowDesktop", "Show Desktop"),
+        "view:show_desktop",
+        false,
+    );
+    cmd_item(
+        menu,
+        cmds,
+        st.loc.get_or("TopMenu_TaskView", "Task View"),
+        "view:task_view",
+        false,
+    );
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+    cmd_item(
+        menu,
+        cmds,
+        st.loc
+            .get_or("TopMenu_BtSettings", "BetterTaskbar Settings…"),
+        "sys:bt_settings",
+        false,
+    );
+}

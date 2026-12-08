@@ -1,6 +1,7 @@
 use crate::config::{AppSettings, Localization, SurfaceKind};
 use crate::layout::RectF;
 use crate::platform::backdrop::{apply_window_backdrop, BackdropKind, CornerKind};
+use crate::platform::monitors::MonitorInfoData;
 use crate::platform::tray::{
     discover_tray_apps, open_tray_app_context_menu, terminate_process_by_pid,
     trigger_native_tray_context_menu, TrayAppItem,
@@ -47,6 +48,7 @@ struct TrayPopupState {
     hover: Option<(f32, f32)>,
     width: f32,
     menu_open: bool,
+    last_anchor: Option<RectF>,
 }
 
 const MAX_ROWS: usize = 10;
@@ -80,6 +82,7 @@ impl TrayPopupWindow {
             hover: None,
             width: 320.0,
             menu_open: false,
+            last_anchor: None,
         });
         let ptr = (&mut *state as *mut TrayPopupState) as isize;
         let hwnd = create_popup_window(
@@ -98,11 +101,28 @@ impl TrayPopupWindow {
         self.state.visible
     }
 
-    pub fn toggle(&mut self, anchor: RectF, settings: &AppSettings, tokens: &ThemeTokens) {
+    pub fn hide(&mut self) {
         if self.state.visible {
             self.state.visible = false;
             crate::ui::window_base::light_dismiss_unwatch(self.hwnd);
             hide_window(self.hwnd);
+        }
+    }
+
+    pub fn toggle(
+        &mut self,
+        anchor: RectF,
+        monitors: &[MonitorInfoData],
+        settings: &AppSettings,
+        tokens: &ThemeTokens,
+    ) {
+        if self.state.visible
+            && self
+                .state
+                .last_anchor
+                .is_some_and(|a| (a.y - anchor.y).abs() < 60.0)
+        {
+            self.hide();
             return;
         }
         self.state.settings = settings.clone();
@@ -116,13 +136,9 @@ impl TrayPopupWindow {
         let h = HEADER_H + rows * ROW_H + 6.0;
         self.state.width = w;
         self.state.hover = None;
-        let sc = crate::ui::window_base::scale_at_point(anchor.x, anchor.y);
-        let rect = RectF::new(
-            (anchor.x - w * sc * 0.5).max(8.0),
-            (anchor.y - (h + 10.0) * sc).max(8.0),
-            w * sc,
-            h * sc,
-        );
+        self.state.last_anchor = Some(anchor);
+        let rect =
+            crate::ui::window_base::anchor_flyout_rect(anchor, monitors, settings.edge, w, h);
         if let Some(ref mut t) = self.state.target {
             t.resize(w as u32, h as u32);
         }

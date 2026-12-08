@@ -1131,3 +1131,257 @@ fn liquid_glass_tone_is_full_only_where_glyphs_need_it() {
     assert_eq!(GlassAdapt::dock(true), GlassAdapt::Dark(DOCK_GLASS_TONE_DARK));
     assert_eq!(GlassAdapt::dock(false), GlassAdapt::Light(DOCK_GLASS_TONE_LIGHT));
 }
+
+#[test]
+fn top_bar_phase1_defaults_and_roundtrip() {
+    use bettertaskbar::config::{AppSettings, TopBarClockPosition, TopBarConfig, TopBarStartAction};
+
+    let def = TopBarConfig::default();
+    assert_eq!(def.start_action, TopBarStartAction::SystemMenu);
+    assert_eq!(def.clock_position, TopBarClockPosition::Right);
+    assert!(def.show_app_menus);
+    assert!(def.show_app_icon);
+    assert!(def.show_search);
+
+    let legacy: AppSettings =
+        serde_json::from_str(r#"{"top_bar":{"enabled":true,"height_px":36}}"#).unwrap();
+    assert!(legacy.top_bar.enabled);
+    assert_eq!(legacy.top_bar.height_px, 36.0);
+    assert_eq!(legacy.top_bar.start_action, TopBarStartAction::SystemMenu);
+    assert_eq!(legacy.top_bar.clock_position, TopBarClockPosition::Right);
+    assert!(legacy.top_bar.show_app_menus);
+    assert!(legacy.top_bar.show_app_icon);
+    assert!(legacy.top_bar.show_search);
+
+    let mut modified = AppSettings::default();
+    modified.top_bar.start_action = TopBarStartAction::WindowsStart;
+    modified.top_bar.clock_position = TopBarClockPosition::Center;
+    modified.top_bar.show_app_menus = false;
+    modified.top_bar.show_app_icon = false;
+    modified.top_bar.show_search = false;
+    let json = serde_json::to_string(&modified).unwrap();
+    let rt: AppSettings = serde_json::from_str(&json).unwrap();
+    assert_eq!(rt.top_bar, modified.top_bar);
+}
+
+#[test]
+fn top_bar_friendly_app_title_and_tr_localization() {
+    use bettertaskbar::config::Localization;
+    use bettertaskbar::ui::dock_window::top_bar_app_title;
+
+    assert_eq!(top_bar_app_title("Code.exe"), "VS Code");
+    assert_eq!(top_bar_app_title("msedge.exe"), "Edge");
+    assert_eq!(top_bar_app_title("WindowsTerminal.exe"), "Terminal");
+    assert_eq!(top_bar_app_title(""), "Desktop");
+    assert_eq!(top_bar_app_title("explorer.exe"), "Desktop");
+
+    let tr = Localization::new("tr-TR");
+    assert_eq!(tr.get("TopMenu_Window"), "Pencere");
+    assert_eq!(tr.get("TopMenu_View"), "Görünüm");
+    assert_eq!(tr.get("TopMenu_AboutPc"), "Bu PC Hakkında");
+    assert_eq!(tr.get("SetTitle_top_bar_clock_pos"), "Üst bar saat konumu");
+}
+
+#[test]
+fn top_bar_phase2_zone_cycling_and_roundtrip() {
+    use bettertaskbar::config::{AppSettings, Localization, TopBarClockPosition, TopBarConfig, TopBarZone};
+
+    let mut cfg = TopBarConfig::default();
+    assert_eq!(cfg.effective_zone("Clock"), TopBarZone::Right);
+    assert_eq!(cfg.effective_zone("NetSpeed"), TopBarZone::Right);
+    assert_eq!(cfg.widget_zone_if_enabled("Clock"), Some(TopBarZone::Right));
+    assert_eq!(cfg.widget_zone_if_enabled("Media"), None);
+
+    // Cycle Clock: Right -> Center -> Left -> None -> Right
+    assert_eq!(cfg.cycle_widget_zone("Clock"), Some(TopBarZone::Center));
+    assert_eq!(cfg.clock_position, TopBarClockPosition::Center);
+    assert_eq!(cfg.effective_zone("Clock"), TopBarZone::Center);
+
+    assert_eq!(cfg.cycle_widget_zone("Clock"), Some(TopBarZone::Left));
+    assert_eq!(cfg.cycle_widget_zone("Clock"), None);
+    assert_eq!(cfg.widget_zone_if_enabled("Clock"), None);
+
+    assert_eq!(cfg.cycle_widget_zone("Clock"), Some(TopBarZone::Right));
+    assert_eq!(cfg.clock_position, TopBarClockPosition::Right);
+
+    // Assign Media -> Right -> Center -> Left
+    assert_eq!(cfg.cycle_widget_zone("Media"), Some(TopBarZone::Right));
+    assert_eq!(cfg.cycle_widget_zone("Media"), Some(TopBarZone::Center));
+    assert_eq!(cfg.cycle_widget_zone("VirtualDesktops"), Some(TopBarZone::Right));
+    assert_eq!(cfg.cycle_widget_zone("VirtualDesktops"), Some(TopBarZone::Center));
+    assert_eq!(cfg.cycle_widget_zone("VirtualDesktops"), Some(TopBarZone::Left));
+
+    let mut s = AppSettings::default();
+    s.top_bar = cfg.clone();
+    let json = serde_json::to_string(&s).unwrap();
+    let rt: AppSettings = serde_json::from_str(&json).unwrap();
+    assert_eq!(rt.top_bar, cfg);
+    assert_eq!(rt.top_bar.widget_zone_if_enabled("VirtualDesktops"), Some(TopBarZone::Left));
+    assert_eq!(rt.top_bar.widget_zone_if_enabled("Media"), Some(TopBarZone::Center));
+
+    let tr = Localization::new("tr-TR");
+    assert_eq!(tr.get("NavTopBar"), "Üst Bar");
+    assert_eq!(tr.get("TopBarZoneLeft"), "Sol");
+    assert_eq!(tr.get("TopBarZoneCenter"), "Orta");
+    assert_eq!(tr.get("TopBarZoneRight"), "Sağ");
+    assert_eq!(tr.get("SetTitle_top_bar_bg"), "Üst bar yüzey materyali");
+
+    let en = Localization::new("en-US");
+    assert_eq!(en.get("NavTopBar"), "Top Bar");
+    assert_eq!(en.get("TopBarZoneLeft"), "Left");
+    assert_eq!(en.get("TopBarZoneCenter"), "Center");
+    assert_eq!(en.get("TopBarZoneRight"), "Right");
+}
+
+#[test]
+fn top_bar_phase3_adaptive_surface_fullscreen_and_notch() {
+    use bettertaskbar::config::{AppSettings, DynamicSurfaceState, Localization, TopBarConfig};
+    use bettertaskbar::ui::dock_window::{
+        adaptive_top_bar_alphas, evaluate_top_bar_fullscreen_hidden,
+    };
+
+    let def = TopBarConfig::default();
+    assert!(def.adaptive_surface);
+    assert!(def.fullscreen_reveal);
+    assert!(def.notch_merge_island);
+
+    let legacy: AppSettings = serde_json::from_str(r#"{"top_bar":{"enabled":true}}"#).unwrap();
+    assert!(legacy.top_bar.adaptive_surface);
+    assert!(legacy.top_bar.fullscreen_reveal);
+    assert!(legacy.top_bar.notch_merge_island);
+
+    let mut s = AppSettings::default();
+    s.top_bar.adaptive_surface = false;
+    s.top_bar.fullscreen_reveal = false;
+    s.top_bar.notch_merge_island = false;
+    let json = serde_json::to_string(&s).unwrap();
+    let rt: AppSettings = serde_json::from_str(&json).unwrap();
+    assert_eq!(rt.top_bar, s.top_bar);
+
+    // Adaptive surface alphas: desktop is airier, maximized is crisper, disabled preserves base.
+    let (desk_t, _, desk_r) =
+        adaptive_top_bar_alphas(0.75, 0.72, DynamicSurfaceState::Desktop, true);
+    let (norm_t, _, norm_r) =
+        adaptive_top_bar_alphas(0.75, 0.72, DynamicSurfaceState::NormalWindow, true);
+    let (max_t, _, max_r) =
+        adaptive_top_bar_alphas(0.75, 0.72, DynamicSurfaceState::MaximizedWindow, true);
+    let (off_t, _, off_r) =
+        adaptive_top_bar_alphas(0.75, 0.72, DynamicSurfaceState::Desktop, false);
+    assert!(desk_t < norm_t);
+    assert!(max_t > norm_t);
+    assert!(desk_r < norm_r && max_r > norm_r);
+    assert!((off_t - 0.75).abs() < 1e-6 && (off_r - 0.55).abs() < 1e-6);
+
+    // Fullscreen reveal rules:
+    assert!(!evaluate_top_bar_fullscreen_hidden(false, true, false, false, 0, 0, false));
+    assert!(evaluate_top_bar_fullscreen_hidden(true, false, true, true, 500, 0, false));
+    assert!(evaluate_top_bar_fullscreen_hidden(true, true, true, false, 100, 0, false));
+    assert!(!evaluate_top_bar_fullscreen_hidden(true, true, true, false, 180, 0, false));
+    assert!(!evaluate_top_bar_fullscreen_hidden(true, true, false, true, 0, 0, true));
+    assert!(!evaluate_top_bar_fullscreen_hidden(true, true, false, false, 0, 200, true));
+    assert!(evaluate_top_bar_fullscreen_hidden(true, true, false, false, 0, 300, true));
+
+    let tr = Localization::new("tr-TR");
+    assert_eq!(tr.get("SetTitle_top_bar_adaptive"), "Uyarlanabilir üst bar yüzeyi");
+    assert_eq!(tr.get("SetTitle_top_bar_fs_reveal"), "Tam ekranda üst kenardan aç");
+    assert_eq!(
+        tr.get("SetTitle_top_bar_notch_merge"),
+        "Dynamic Island'ı çentik olarak birleştir"
+    );
+}
+
+#[test]
+fn top_bar_phase4_tray_status_and_micro_interactions() {
+    use bettertaskbar::config::{AppSettings, Localization, TopBarConfig, TopBarWheelAction};
+
+    let def = TopBarConfig::default();
+    assert!(def.collapsible_tray);
+    assert!(def.show_status_indicators);
+    assert!(def.double_click_maximize);
+    assert_eq!(def.wheel_action, TopBarWheelAction::Volume);
+
+    let legacy: AppSettings = serde_json::from_str(r#"{"top_bar":{"enabled":true}}"#).unwrap();
+    assert!(legacy.top_bar.collapsible_tray);
+    assert!(legacy.top_bar.show_status_indicators);
+    assert!(legacy.top_bar.double_click_maximize);
+    assert_eq!(legacy.top_bar.wheel_action, TopBarWheelAction::Volume);
+
+    for action in [
+        TopBarWheelAction::Volume,
+        TopBarWheelAction::VirtualDesktop,
+        TopBarWheelAction::Brightness,
+        TopBarWheelAction::Off,
+    ] {
+        let mut s = AppSettings::default();
+        s.top_bar.collapsible_tray = false;
+        s.top_bar.show_status_indicators = false;
+        s.top_bar.double_click_maximize = false;
+        s.top_bar.wheel_action = action;
+        let json = serde_json::to_string(&s).unwrap();
+        let rt: AppSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(rt.top_bar, s.top_bar);
+    }
+
+    let tr = Localization::new("tr-TR");
+    assert_eq!(tr.get("SetTitle_top_bar_collapsible_tray"), "Katlanabilir sabit tepsi");
+    assert_eq!(tr.get("SetTitle_top_bar_status_indicators"), "Canlı durum göstergeleri");
+    assert_eq!(tr.get("SetTitle_top_bar_dbl_max"), "Boş alana çift tıklayınca büyüt");
+    assert_eq!(tr.get("SetTitle_top_bar_wheel_action"), "Üst bar fare tekerleği");
+    assert_eq!(tr.get("TopBar_TrayExpand"), "Sabitlenmiş tepsi simgelerini göster");
+    assert_eq!(tr.get("TopBar_TrayCollapse"), "Sabitlenmiş tepsi simgelerini gizle");
+    assert_eq!(tr.get("TopBar_MicMuted"), "Mikrofon Sessizde");
+    assert_eq!(tr.get("TopBarWheelDesktop"), "Masaüstü Değiştir");
+}
+
+#[test]
+fn top_bar_flyouts_open_below_and_preserve_bottom_widgets() {
+    use bettertaskbar::config::{AppSettings, DockEdge, Localization, TopBarConfig};
+    use bettertaskbar::layout::RectF;
+    use bettertaskbar::platform::monitors::MonitorInfoData;
+    use bettertaskbar::ui::window_base::{anchor_flyout_rect, effective_anchor_edge};
+
+    let mons = vec![MonitorInfoData {
+        index: 0,
+        device_name: "DISPLAY1".into(),
+        is_primary: true,
+        bounds: RectF::new(0.0, 0.0, 1920.0, 1080.0),
+        work_area: RectF::new(0.0, 32.0, 1920.0, 1048.0),
+        dpi: 96,
+    }];
+    let top_anchor = RectF::new(1650.0, 0.0, 96.0, 32.0);
+    assert_eq!(
+        effective_anchor_edge(top_anchor, &mons, DockEdge::Bottom),
+        DockEdge::Top
+    );
+    let r_top = anchor_flyout_rect(top_anchor, &mons, DockEdge::Bottom, 360.0, 280.0);
+    assert!(
+        r_top.y >= top_anchor.bottom(),
+        "top bar flyout overlapped top bar: {r_top:?}"
+    );
+    assert!(r_top.x >= 0.0 && r_top.right() <= 1920.0);
+
+    let bot_anchor = RectF::new(1200.0, 1016.0, 96.0, 52.0);
+    assert_eq!(
+        effective_anchor_edge(bot_anchor, &mons, DockEdge::Bottom),
+        DockEdge::Bottom
+    );
+    let r_bot = anchor_flyout_rect(bot_anchor, &mons, DockEdge::Bottom, 360.0, 280.0);
+    assert!(
+        r_bot.bottom() <= bot_anchor.y,
+        "bottom dock flyout overlapped bottom dock: {r_bot:?}"
+    );
+
+    let def = TopBarConfig::default();
+    assert!(!def.hide_widgets_on_bottom_dock);
+    let mut s = AppSettings::default();
+    s.top_bar.hide_widgets_on_bottom_dock = true;
+    let json = serde_json::to_string(&s).unwrap();
+    let rt: AppSettings = serde_json::from_str(&json).unwrap();
+    assert!(rt.top_bar.hide_widgets_on_bottom_dock);
+
+    let tr = Localization::new("tr-TR");
+    assert_eq!(
+        tr.get("SetTitle_top_bar_hide_bottom"),
+        "Üst bar açılınca alt bar widgetlarını taşı"
+    );
+}
