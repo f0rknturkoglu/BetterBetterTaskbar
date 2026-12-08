@@ -631,11 +631,8 @@ $$(".copy").forEach((b) => b.addEventListener("click", async () => {
 
 /* ------------------------------------------------------------------ film */
 {
-  const video = $("#film-video"), play = $("#film-play"), fig = video && video.closest(".film");
-  if (video && play) {
-    play.addEventListener("click", () => { video.muted = false; video.play().catch(() => {}); video.focus(); });
-    video.addEventListener("play", () => fig.classList.add("playing"));
-    video.addEventListener("ended", () => fig.classList.remove("playing"));
+  const video = $("#film-video");
+  if (video) {
     // Leaving the section pauses the film instead of letting it play to nobody.
     new IntersectionObserver(([en]) => { if (!en.isIntersecting && !video.paused) video.pause(); }, { threshold: 0.15 }).observe(video);
   }
